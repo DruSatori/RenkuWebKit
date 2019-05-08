@@ -1,6 +1,6 @@
 /*
  * Copyright (C) 2012 Samsung Electronics
- * Copyright (C) 2014 Haiku, inc.
+ * Copyright (C) 2014,2019,2026 Haiku, inc.
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions
@@ -27,71 +27,46 @@
 #include "config.h"
 #include "ProcessExecutablePath.h"
 
-#include "NotImplemented.h"
-#include <libgen.h>
-#include <unistd.h>
-#include <wtf/FileSystem.h>
+#include <Path.h>
+#include <PathFinder.h>
+#include <String.h>
 #include <wtf/NeverDestroyed.h>
-#include <wtf/StdLibExtras.h>
-#include <wtf/text/CString.h>
+#include <wtf/text/MakeString.h>
 
 namespace WebKit {
 
-// We initially look for the process in WEBKIT_EXEC_PATH, then proceed to try the working
-// directory of the running process, and finally we try LIBEXECDIR (usually /usr/local/bin).
-static String findProcessPath(const char* processName)
+// Get the app directory from the currently running binary
+static String executableDirectory()
 {
-    String executablePath;
-    static const char* execDirectory = getenv("WEBKIT_EXEC_PATH");
-    if (execDirectory) {
-        executablePath = FileSystem::pathByAppendingComponent(String::fromUTF8(execDirectory), processName);
-        if (FileSystem::fileExists(executablePath))
-            return executablePath;
-    }
+    BPath imagePath;
 
-#if OS(UNIX)
-    char readLinkBuffer[PATH_MAX] = {0};
+    // B_FIND_PATH_IMAGE_PATH returns the full path of the currently running binary
+    // The 'this' pointer serves as a code pointer to identify the current image
+    BPathFinder pathFinder(reinterpret_cast<const void*>(&executableDirectory));
+    status_t status = pathFinder.FindPath(B_FIND_PATH_IMAGE_PATH, imagePath);
+    if (status != B_OK)
+        return "./"_s; // fallback to original behavior
 
-    notImplemented();
-#if OS(LINUX)
-    ssize_t result = readlink("/proc/self/exe", readLinkBuffer, PATH_MAX);
-#else
-    ssize_t result = readlink("/proc/curproc/file", readLinkBuffer, PATH_MAX);
-#endif
-    if (result > 0) {
-        char* executablePathPtr = dirname(readLinkBuffer);
-        executablePath = FileSystem::pathByAppendingComponent(String::fromUTF8(executablePathPtr), processName);
-        if (FileSystem::fileExists(executablePath))
-            return executablePath;
-    }
-#endif
-    executablePath = FileSystem::pathByAppendingComponent(String(LIBEXECDIR), processName);
-    ASSERT(FileSystem::fileExists(executablePath));
-    return executablePath;
+    // Go up from the lib dir -> app root dir 
+    imagePath.GetParent(&imagePath);
+    imagePath.GetParent(&imagePath);
+
+    return String::fromUTF8(imagePath.Path());
 }
 
 String executablePathOfWebProcess()
 {
-    static NeverDestroyed<const String> webKitWebProcessName(findProcessPath(WEBPROCESSNAME));
+    static NeverDestroyed<const String> webKitWebProcessName(makeString(executableDirectory(), "/bin/WebProcess"_s));
 
     return webKitWebProcessName;
 }
 
-String executablePathOfPluginProcess()
-{
-    static NeverDestroyed<const String> webKitPluginProcessName(findProcessPath(PLUGINPROCESSNAME));
-
-    return webKitPluginProcessName;
-}
-
-#if ENABLE(NETWORK_PROCESS)
 String executablePathOfNetworkProcess()
 {
-    static NeverDestroyed<const String> webKitNetworkProcessName(findProcessPath(NETWORKPROCESSNAME));
+    static NeverDestroyed<const String> webKitNetworkProcessName(makeString(executableDirectory(), "/bin/NetworkProcess"_s));
 
     return webKitNetworkProcessName;
 }
-#endif
 
 } // namespace WebKit
 
