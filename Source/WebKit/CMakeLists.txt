@@ -1533,6 +1533,15 @@ list(APPEND WebProcess_PRIVATE_INCLUDE_DIRECTORIES $<TARGET_PROPERTY:WebKit,INCL
 WEBKIT_EXECUTABLE(WebProcess)
 WEBKIT_REUSE_PREFIX_HEADER(WebProcess WebKit WebKitPrefix.h PREFIX_LANGUAGES CXX)
 
+if (WebProcess_RESOURCES)
+    add_custom_command(TARGET WebProcess POST_BUILD
+        COMMAND rc -o WebProcess.rsrc ${WEBKIT_DIR}/WebProcess/haiku/WebProcess.rdef
+        COMMAND xres -o ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/WebProcess WebProcess.rsrc
+        COMMAND mimeset -f ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/WebProcess
+        DEPENDS ${WebProcess_RESOURCES}
+        VERBATIM)
+endif ()
+
 list(APPEND NetworkProcess_PRIVATE_INCLUDE_DIRECTORIES $<TARGET_PROPERTY:WebKit,INCLUDE_DIRECTORIES>)
 WEBKIT_EXECUTABLE(NetworkProcess)
 WEBKIT_REUSE_PREFIX_HEADER(NetworkProcess WebKit WebKitPrefix.h PREFIX_LANGUAGES CXX)
