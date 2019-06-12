@@ -34,12 +34,9 @@ namespace WebKit {
 
 class WebEventFactory {
 public:
-    static WebMouseEvent createWebMouseEvent(const BMessage*, int);
+    static WebMouseEvent createWebMouseEvent(const BMessage*);
     static WebWheelEvent createWebWheelEvent(const BMessage*);
     static WebKeyboardEvent createWebKeyboardEvent(const BMessage*);
-#if ENABLE(TOUCH_EVENTS)
-    //static WebTouchEvent createWebTouchEvent(const GdkEvent*, Vector<WebPlatformTouchPoint>&&);
-#endif
 };
 
 } // namespace WebKit

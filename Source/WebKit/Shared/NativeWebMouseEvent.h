@@ -90,6 +90,8 @@ public:
     static Ref<NativeWebMouseEvent> create(struct wpe_input_pointer_event*, float deviceScaleFactor, WebMouseEventSyntheticClickType = WebMouseEventSyntheticClickType::NoTap);
 #elif PLATFORM(WIN)
     static Ref<NativeWebMouseEvent> create(HWND, UINT message, WPARAM, LPARAM, bool, float deviceScaleFactor);
+#elif PLATFORM(HAIKU)
+    NativeWebMouseEvent(BMessage*);
 #endif
 
 #if USE(APPKIT)
@@ -100,6 +102,8 @@ public:
     ::WebEvent* nativeEvent() const { return m_nativeEvent.get(); }
 #elif PLATFORM(WIN)
     const MSG* nativeEvent() const LIFETIME_BOUND { return &m_nativeEvent; }
+#elif PLATFORM(HAIKU)
+    const BMessage* nativeEvent() const { return m_nativeEvent; }
 #else
     const void* nativeEvent() const { return nullptr; }
 #endif
@@ -125,6 +129,8 @@ private:
     NativeWebMouseEvent(WebMouseEventInit&&, const MSG&);
 
     MSG m_nativeEvent;
+#elif PLATFORM(HAIKU)
+    BMessage* m_nativeEvent;
 #else
     explicit NativeWebMouseEvent(WebMouseEventInit&&);
 #endif
