@@ -49,6 +49,7 @@ public:
         return fWebView;
     }
     WebPageProxy* page() const { return fPage.get(); }
+    const char* currentURL() const;
 
     // hook methods
     virtual void MouseMoved(BPoint, uint32, const BMessage*);
