@@ -26,13 +26,17 @@
 #include "config.h"
 #include "WebView.h"
 
+#include "PageLoadStateObserver.h"
+#include "ProcessInitHaiku.h"
+#include "WebPageProxy.h"
 #include "WebViewConstants.h"
+#include "WKAPICast.h"
 #include "WKContext.h"
-#include "WKPreferencesRef.h"
+#include "WKPage.h"
 #include "WKPageConfigurationRef.h"
 #include "WKPageLoaderClient.h"
 #include "WKPageNavigationClient.h"
-#include "WKPage.h"
+#include "WKPreferencesRef.h"
 #include "WKString.h"
 #include "WKURL.h"
 #include "WKView.h"
@@ -94,6 +98,23 @@ void BWebView::loadURIRequest(const char* uri)
     be_app->PostMessage(&message);
 }
 
+void BWebView::paintContent()
+{
+    getRenderView()->LockLooper();
+    getRenderView()->Invalidate();
+    getRenderView()->UnlockLooper();
+}
+
+WebViewBase* BWebView::getRenderView()
+{
+    return toImpl(fViewPort.get());
+}
+
+const char* BWebView::getCurrentURL()
+{
+    return getRenderView()->currentURL();
+}
+
 void BWebView::loadURI(BMessage* message)
 {
     const char* uri;
@@ -130,10 +151,6 @@ void BWebView::stop()
 
 void BWebView::didCommitNavigation(WKPageRef page, WKNavigationRef navigation, WKTypeRef userData, const void* clientInfo)
 {
-    BView* view = ((BWebView*)clientInfo)->getRenderView();
-    view->LockLooper();
-    view->Invalidate();
-    view->UnlockLooper();
     BLooper* looper = ((BWebView*)clientInfo)->getAppLooper();
     BMessage message(DID_COMMIT_NAVIGATION);
     looper->PostMessage(&message);

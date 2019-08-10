@@ -24,18 +24,15 @@
  */
 #pragma once
 
-#include "WKPage.h"
 #include "WKView.h"
-#include "WKContext.h"
 #include <WebKit/WKRetainPtr.h>
-#include "WKAPICast.h"
-#include "WebViewBase.h"
-#include "PageLoadStateObserver.h"
 
-using namespace WebKit;
+namespace WebKit {
+class PageLoadStateObserver;
+class WebViewBase;
+}
 
-class BWebView
-{
+class BWebView {
 public:
     BWebView(BRect, BWindow*);
     void initializeOnce();
@@ -44,8 +41,9 @@ public:
     void goForward();
     void goBackward();
     void stop();
-    WebViewBase* getRenderView() { return toImpl(fViewPort.get()); }
-    const char* getCurrentURL() { return getRenderView()->currentURL(); }
+    void paintContent();
+    WebKit::WebViewBase* getRenderView();
+    const char* getCurrentURL();
     BLooper* getAppLooper() { return fAppLooper; }
 
     void navigationCallbacks();
@@ -62,7 +60,7 @@ private:
     static void didFinishNavigation(WKPageRef page, WKNavigationRef navigation, WKTypeRef userData, const void* clientInfo);
     static void didFailNavigation(WKPageRef page, WKNavigationRef navigation, WKErrorRef, WKTypeRef userData, const void* clientInfo);
 
-    PageLoadStateObserver* fObserver;
+    WebKit::PageLoadStateObserver* fObserver;
     BLooper* fAppLooper;
 };
 
