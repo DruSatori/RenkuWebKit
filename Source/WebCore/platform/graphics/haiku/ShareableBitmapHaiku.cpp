@@ -98,7 +98,11 @@ CheckedUint32 ShareableBitmapConfiguration::calculateBytesPerPixel(WebCore::Pixe
 
 DestinationColorSpace ShareableBitmapConfiguration::validateColorSpace(WebCore::DestinationColorSpace const& space)
 {
-        return space;
+    return space;
+}
+
+void ShareableBitmap::setOwnershipOfMemory(const ProcessIdentity&)
+{
 }
 
 }
