@@ -35,7 +35,6 @@ class WebViewBase;
 class BWebView {
 public:
     BWebView(BRect, BWindow*);
-    void initializeOnce();
     void loadURIRequest(const char*); // use this in app to load a url
     void loadURI(BMessage*);
     void goForward();

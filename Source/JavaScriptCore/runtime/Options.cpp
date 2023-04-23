@@ -1093,7 +1093,7 @@ void Options::initializeWithOptionsCustomization(const ScopedLambda<void()>& opt
             // Allow environment vars to override options if applicable.
             // The env var should be the name of the option prefixed with
             // "JSC_".
-#if PLATFORM(COCOA) || OS(LINUX)
+#if PLATFORM(COCOA) || OS(LINUX) || OS(HAIKU)
             bool hasBadOptions = false;
 #if PLATFORM(COCOA)
             char** envp = *_NSGetEnviron();
@@ -1112,7 +1112,7 @@ void Options::initializeWithOptionsCustomization(const ScopedLambda<void()>& opt
             }
             if (hasBadOptions && Options::validateOptions())
                 CRASH();
-#endif // PLATFORM(COCOA) || OS(LINUX)
+#endif // PLATFORM(COCOA) || OS(LINUX) || OS(HAIKU)
 
 #if !PLATFORM(COCOA)
 #define OVERRIDE_OPTION_WITH_HEURISTICS(type_, name_, defaultValue_, availability_, description_) \

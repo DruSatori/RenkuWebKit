@@ -27,8 +27,8 @@
 #include "WebView.h"
 
 #include "PageLoadStateObserver.h"
-#include "ProcessInitHaiku.h"
 #include "WebPageProxy.h"
+#include "WebViewBase.h"
 #include "WebViewConstants.h"
 #include "WKAPICast.h"
 #include "WKContext.h"
@@ -85,14 +85,6 @@ void BWebView::navigationCallbacks()
 
     fObserver = new PageLoadStateObserver(fAppLooper);
     getRenderView()->page()->pageLoadState().addObserver(*fObserver);
-}
-
-void BWebView::initializeOnce()
-{
-    WTF::RunLoop::run();
-    BHandler* handle = new ProcessInitHaiku();
-    BLooper* looper = BLooper::LooperForThread(find_thread(NULL));
-    looper->AddHandler(handle);
 }
 
 void BWebView::loadURIRequest(const char* uri)
