@@ -47,6 +47,7 @@ list(APPEND WebKit_SOURCES
 
     UIProcess/Launcher/haiku/ProcessLauncherHaiku.cpp
     UIProcess/LegacySessionStateCodingNone.cpp
+    UIProcess/haiku/BackingStoreHaiku.cpp
     UIProcess/haiku/TextCheckerHaiku.cpp
     UIProcess/haiku/WebContextMenuProxyHaiku.cpp
     UIProcess/haiku/WebPageProxyHaiku.cpp
