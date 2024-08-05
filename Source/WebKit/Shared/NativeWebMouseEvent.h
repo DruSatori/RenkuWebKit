@@ -91,7 +91,7 @@ public:
 #elif PLATFORM(WIN)
     static Ref<NativeWebMouseEvent> create(HWND, UINT message, WPARAM, LPARAM, bool, float deviceScaleFactor);
 #elif PLATFORM(HAIKU)
-    NativeWebMouseEvent(BMessage*);
+    NativeWebMouseEvent(const BMessage*);
 #endif
 
 #if USE(APPKIT)
@@ -103,7 +103,7 @@ public:
 #elif PLATFORM(WIN)
     const MSG* nativeEvent() const LIFETIME_BOUND { return &m_nativeEvent; }
 #elif PLATFORM(HAIKU)
-    const BMessage* nativeEvent() const { return m_nativeEvent; }
+    const BMessage* nativeEvent() const { return &m_nativeEvent; }
 #else
     const void* nativeEvent() const { return nullptr; }
 #endif
@@ -130,7 +130,7 @@ private:
 
     MSG m_nativeEvent;
 #elif PLATFORM(HAIKU)
-    BMessage* m_nativeEvent;
+    BMessage m_nativeEvent;
 #else
     explicit NativeWebMouseEvent(WebMouseEventInit&&);
 #endif
