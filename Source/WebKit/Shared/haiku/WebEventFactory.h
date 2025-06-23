@@ -26,6 +26,7 @@
 #pragma once
 
 #include "WebMouseEvent.h"
+#include "WebKeyboardEvent.h"
 
 class BMessage;
 

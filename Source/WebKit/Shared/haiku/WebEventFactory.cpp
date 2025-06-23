@@ -28,8 +28,10 @@
 
 #include "WebEventModifier.h"
 #include "WebMouseEvent.h"
+#include "WebKeyboardEvent.h"
+#include "WebCore/PlatformKeyboardEvent.h"
 #include <WebCore/IntPoint.h>
-#include <wtf/WallTime.h>
+#include <wtf/MonotonicTime.h>
 
 #include <AppDefs.h>
 #include <InterfaceDefs.h>
@@ -89,9 +91,9 @@ WebMouseEvent WebEventFactory::createWebMouseEvent(const BMessage* message)
     message->FindInt32("modifiers", &nativeModifiers);
     if (nativeModifiers & B_SHIFT_KEY)
         modifiers.add(WebEventModifier::ShiftKey);
-    if (nativeModifiers & B_COMMAND_KEY)
-        modifiers.add(WebEventModifier::ControlKey);
     if (nativeModifiers & B_CONTROL_KEY)
+        modifiers.add(WebEventModifier::ControlKey);
+    if (nativeModifiers & B_COMMAND_KEY)
         modifiers.add(WebEventModifier::AltKey);
     if (nativeModifiers & B_OPTION_KEY)
         modifiers.add(WebEventModifier::MetaKey);
@@ -116,6 +118,61 @@ WebMouseEvent WebEventFactory::createWebMouseEvent(const BMessage* message)
 
     return WebMouseEvent( WebEvent( type, modifiers, MonotonicTime::now() ), button, currentMouseButtons,
         IntPoint(viewPosition), IntPoint(globalPosition), deltaX, deltaY, 0, clickCount, 0, WebEventInputSource::UserDriven);
+}
+
+
+WebKeyboardEvent WebEventFactory::createWebKeyboardEvent(const BMessage* message)
+{
+    WebEventType type;
+    auto messageType = message->what;
+    if (messageType == B_KEY_DOWN || messageType == B_UNMAPPED_KEY_DOWN)
+        type = WebEventType::KeyDown;
+    else if (messageType == B_KEY_UP || messageType == B_UNMAPPED_KEY_UP)
+        type = WebEventType::KeyUp;
+    else
+        WTF_UNREACHABLE();
+
+    int32 nativeVirtualKeyCode;
+    int32 nativeModifiers;
+    int32 rawChar;
+    bool autorepeat;
+    const char* bytes;
+    status_t status = B_OK;
+    message->FindInt32("key", &nativeVirtualKeyCode); // y
+    message->FindInt32("modifiers", &nativeModifiers); // y
+    message->FindBool("be:key_repeat", &autorepeat); // n
+    status = message->FindInt32("raw_char", &rawChar); // n
+    if (status != B_OK)
+        rawChar = 0;
+    status = message->FindString("bytes", &bytes); //n
+    if (status != B_OK)
+        bytes = "";
+
+    OptionSet<WebEventModifier> modifiers;
+    if (nativeModifiers & B_SHIFT_KEY)
+        modifiers.add(WebEventModifier::ShiftKey);
+    if (nativeModifiers & B_COMMAND_KEY)
+        modifiers.add(WebEventModifier::AltKey);
+    if (nativeModifiers & B_CONTROL_KEY)
+        modifiers.add(WebEventModifier::ControlKey);
+    if (nativeModifiers & B_OPTION_KEY)
+        modifiers.add(WebEventModifier::MetaKey);
+    if (nativeModifiers & B_CAPS_LOCK)
+        modifiers.add(WebEventModifier::CapsLockKey);
+
+    return WebKeyboardEvent(
+        WebEvent{ type, modifiers, MonotonicTime::now() }, //WebEvent
+        String::fromUTF8(bytes), // text
+        String::fromUTF8(bytes), // unmodifiedText
+        PlatformKeyboardEvent::KeyValueForKeyEvent(bytes, nativeVirtualKeyCode), // key
+        PlatformKeyboardEvent::KeyCodeForKeyEvent(nativeVirtualKeyCode), // code
+        PlatformKeyboardEvent::keyIdentifierForHaikuKeyCode(bytes[0], nativeVirtualKeyCode), // Keyidentifier
+        PlatformKeyboardEvent::windowsKeyCodeForKeyEvent(bytes[0], nativeVirtualKeyCode), // windowsVirtualKeyCode
+        nativeVirtualKeyCode, // nativeVirtualKeyCode
+        0,
+        autorepeat,
+        false, // isKeypad
+        false); //isSystemKey
 }
 
 }

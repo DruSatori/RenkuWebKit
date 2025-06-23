@@ -80,6 +80,8 @@ public:
     static Ref<NativeWebKeyboardEvent> create(GdkEvent*, const String&, bool isAutoRepeat, Vector<String>&& commands);
     static Ref<NativeWebKeyboardEvent> create(const String&, std::optional<Vector<WebCore::CompositionUnderline>>&&, std::optional<EditingRange>&&);
     static Ref<NativeWebKeyboardEvent> create(WebEventType, const String& text, const String& key, const String& code, const String& keyIdentifier, int windowsVirtualKeyCode, int nativeVirtualKeyCode, Vector<String>&& commands, bool isAutoRepeat, bool isKeypad, OptionSet<WebEventModifier>);
+#elif PLATFORM(HAIKU)
+    NativeWebKeyboardEvent(const BMessage*);
 #elif PLATFORM(IOS_FAMILY)
     enum class HandledByInputMethod : bool { No, Yes };
     static Ref<NativeWebKeyboardEvent> create(::WebEvent *, HandledByInputMethod);
@@ -128,7 +130,7 @@ private:
 
     GUniquePtr<GdkEvent> m_nativeEvent;
 #elif PLATFORM(HAIKU)
-    BMessage* m_nativeEvent;
+    const BMessage* m_nativeEvent;
 #elif PLATFORM(IOS_FAMILY)
     NativeWebKeyboardEvent(WebKeyboardEventInit&&, ::WebEvent *);
 
