@@ -27,8 +27,7 @@
 #include "WebEventFactory.h"
 
 #include "WebEventModifier.h"
-#include "WebMouseEvent.h"
-#include "WebKeyboardEvent.h"
+
 #include "WebCore/PlatformKeyboardEvent.h"
 #include <WebCore/IntPoint.h>
 #include <wtf/MonotonicTime.h>
@@ -173,6 +172,39 @@ WebKeyboardEvent WebEventFactory::createWebKeyboardEvent(const BMessage* message
         autorepeat,
         false, // isKeypad
         false); //isSystemKey
+}
+
+WebWheelEvent WebEventFactory::createWebWheelEvent(const BMessage* message)
+{
+    // Is there any purpose to adding current modifiers to this message?
+    OptionSet<WebEventModifier> modifiers;
+
+    float wheelDeltaX = 0;
+    float wheelDeltaY = 0;
+
+    message->FindFloat("be:wheel_delta_x", &wheelDeltaX);
+    message->FindFloat("be:wheel_delta_y", &wheelDeltaY);
+    // should roughly match what BScrollview does...
+    font_height fontHeight;
+    be_plain_font->GetHeight(&fontHeight);
+    float lineHeight = (fontHeight.ascent + fontHeight.descent) * -1.33;
+    wheelDeltaY *= lineHeight; // what is this? natural scrolling? :(
+
+    // Get cursor position from message
+    BPoint where;
+    message->FindPoint("be:view_where", &where);
+
+	BPoint globalWhere;
+	message->FindPoint("screen_where", &globalWhere);
+
+    return WebWheelEvent(
+        WebEvent{ WebEventType::Wheel, modifiers, MonotonicTime::now()},
+        IntPoint(where.x, where.y), // current position
+        IntPoint(globalWhere.x, globalWhere.y), // globalPosition
+        FloatSize(wheelDeltaX, wheelDeltaY), //delta
+        FloatSize(0,0),// wheelticks
+        WebWheelEvent::Granularity::ScrollByPixelWheelEvent// granularity
+        );
 }
 
 }
