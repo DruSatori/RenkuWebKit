@@ -139,7 +139,7 @@ void ScrollbarThemeHaiku::paintScrollCorner(ScrollableArea& scrollArea, Graphics
     BRect drawRect = BRect(rect);
 
     view->PushState();
-    rgb_color base = colorForScrollbar(B_CONTROL_BACKGROUND_COLOR,
+    rgb_color base = colorForScrollbar(B_PANEL_BACKGROUND_COLOR,
         scrollArea.useDarkAppearanceForScrollbars());
  
     if (!m_drawOuterFrame) {
@@ -163,7 +163,7 @@ void ScrollbarThemeHaiku::paintScrollbarBackground(GraphicsContext& context, Scr
     if (!view)
         return;
 
-    rgb_color base = colorForScrollbar(B_CONTROL_BACKGROUND_COLOR,
+    rgb_color base = colorForScrollbar(B_PANEL_BACKGROUND_COLOR,
         scrollbar.scrollableArea().useDarkAppearanceForScrollbars());
     BRect rect = trackRect(scrollbar, false);
     view->SetHighColor(tint_color(base, B_DARKEN_2_TINT));
@@ -208,7 +208,7 @@ void ScrollbarThemeHaiku::paintButton(GraphicsContext& context, Scrollbar& scrol
 
     bool down = scrollbar.pressedPart() == part;
 
-    rgb_color base = colorForScrollbar(B_CONTROL_BACKGROUND_COLOR,
+    rgb_color base = colorForScrollbar(B_PANEL_BACKGROUND_COLOR,
         scrollbar.scrollableArea().useDarkAppearanceForScrollbars());
     rgb_color dark2 = tint_color(base, B_DARKEN_2_TINT);
 
