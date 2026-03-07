@@ -3,6 +3,12 @@
 This repository contains the Haiku WebKit port source code.
 For more information, please visit the [project's wiki and issue tracker](http://dev.haiku-os.org/)
 
+## Contributing ##
+
+To contribute to this repository, you should use the agit workflow. Forking would produce a new repository on codebergs infrastructure that costs 12GB again, but no real reason. The agit workflow avoids this entirely.
+
+https://forgejo.org/docs/latest/user/agit-support/
+
 ## Quick build instructions ##
 
 ### Cloning the repository ###
