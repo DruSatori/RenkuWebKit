@@ -188,6 +188,7 @@ class FrameLoaderClientHaiku : public LocalFrameLoaderClient {
     void didFinishLoad() override;
     void prepareForDataSourceReplacement() override;
     Ref<DocumentLoader> createDocumentLoader(ResourceRequest&&, SubstituteData&&) override;
+    Ref<DocumentLoader> createDocumentLoader(ResourceRequest&&, SubstituteData&&, WebCore::ResourceRequest&&) override;
 
     void setTitle(const StringWithDirection&, const URL&) override;
 

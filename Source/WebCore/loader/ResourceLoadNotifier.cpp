@@ -61,7 +61,7 @@ void ResourceLoadNotifier::didReceiveAuthenticationChallenge(ResourceLoaderIdent
 
 bool ResourceLoadNotifier::didReceiveInvalidCertificate(ResourceLoader* loader, const CertificateInfo& certificate, const char* message)
 {
-    return protectedFrame()->loader().client().dispatchDidReceiveInvalidCertificate(loader->documentLoader(), certificate, message);
+    return protect(m_frame)->loader().client().dispatchDidReceiveInvalidCertificate(loader->documentLoader(), certificate, message);
 }
 
 void ResourceLoadNotifier::willSendRequest(ResourceLoader& loader, ResourceLoaderIdentifier identifier, ResourceRequest& clientRequest, const ResourceResponse& redirectResponse)

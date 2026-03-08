@@ -820,6 +820,12 @@ WTF::Ref<DocumentLoader> FrameLoaderClientHaiku::createDocumentLoader(ResourceRe
     return DocumentLoader::create(std::move(request), std::move(substituteData));
 }
 
+WTF::Ref<DocumentLoader> FrameLoaderClientHaiku::createDocumentLoader(ResourceRequest&& request, SubstituteData&& substituteData, WebCore::ResourceRequest&&)
+{
+    CALLED("request: %s", request.url().string().utf8().data());
+    return DocumentLoader::create(std::move(request), std::move(substituteData));
+}
+
 void FrameLoaderClientHaiku::setTitle(const StringWithDirection&, const URL&)
 {
     // no need for, dispatchDidReceiveTitle is the right callback

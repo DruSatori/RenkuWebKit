@@ -78,13 +78,7 @@ namespace WebCore {
         bool canRunModal() const override;
         void runModal() override;
 
-        bool toolbarsVisible() const override;
-
-        bool statusbarVisible() const override;
-
-        bool scrollbarsVisible() const override;
-
-        bool menubarVisible() const override;
+        bool isPopup() const override;
 
         void setResizable(bool) override;
 

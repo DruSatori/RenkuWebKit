@@ -189,24 +189,9 @@ void ChromeClientHaiku::runModal()
     notImplemented();
 }
 
-bool ChromeClientHaiku::toolbarsVisible() const
+bool ChromeClientHaiku::isPopup() const
 {
-    return m_webPage->areToolbarsVisible();
-}
-
-bool ChromeClientHaiku::statusbarVisible() const
-{
-    return m_webPage->isStatusbarVisible();
-}
-
-bool ChromeClientHaiku::scrollbarsVisible() const
-{
-    return m_webPage->MainFrame()->AllowsScrolling();
-}
-
-bool ChromeClientHaiku::menubarVisible() const
-{
-    return m_webPage->isMenubarVisible();
+    return !m_webPage->isMenubarVisible();
 }
 
 void ChromeClientHaiku::setResizable(bool resizable)
