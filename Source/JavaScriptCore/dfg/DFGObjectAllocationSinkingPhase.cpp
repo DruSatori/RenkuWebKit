@@ -42,12 +42,15 @@
 #include "DFGValidate.h"
 #include "JSArrayIterator.h"
 #include "JSAsyncFromSyncIterator.h"
+#include "JSAsyncGenerator.h"
+#include "JSGenerator.h"
 #include "JSInternalPromise.h"
 #include "JSIteratorHelper.h"
 #include "JSMapIterator.h"
 #include "JSPromiseReaction.h"
 #include "JSRegExpStringIterator.h"
 #include "JSSetIterator.h"
+#include "JSStringIterator.h"
 #include "JSWrapForValidIterator.h"
 #include "StructureInlines.h"
 #include <wtf/StdList.h>
@@ -292,7 +295,7 @@ public:
 
     bool isFunctionAllocation() const
     {
-        return m_kind == Kind::Function || m_kind == Kind::GeneratorFunction || m_kind == Kind::AsyncFunction;
+        return m_kind == Kind::Function || m_kind == Kind::GeneratorFunction || m_kind == Kind::AsyncFunction || m_kind == Kind::AsyncGeneratorFunction;
     }
 
     bool isInternalFieldObjectAllocation() const
@@ -1130,6 +1133,9 @@ private:
             case JSSetIteratorType:
                 target = handleInternalFieldClass<JSSetIterator>(node, writes);
                 break;
+            case JSStringIteratorType:
+                target = handleInternalFieldClass<JSStringIterator>(node, writes);
+                break;
             case JSIteratorHelperType:
                 target = handleInternalFieldClass<JSIteratorHelper>(node, writes);
                 break;
@@ -1141,6 +1147,12 @@ private:
                 break;
             case JSRegExpStringIteratorType:
                 target = handleInternalFieldClass<JSRegExpStringIterator>(node, writes);
+                break;
+            case JSGeneratorType:
+                target = handleInternalFieldClass<JSGenerator>(node, writes);
+                break;
+            case JSAsyncGeneratorType:
+                target = handleInternalFieldClass<JSAsyncGenerator>(node, writes);
                 break;
             case JSPromiseType:
                 if (node->structure()->classInfoForCells() == JSInternalPromise::info())

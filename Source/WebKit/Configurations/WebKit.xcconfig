@@ -41,30 +41,15 @@ OTHER_MODULE_VERIFIER_FLAGS_ = -iframework "$(WK_PRIVATE_SDK_DIR)$(WK_OVERRIDE_F
 WK_HAS_VALID_OBJCXX_MODULE = YES;
 
 WK_HAS_VALID_OBJCXX_MODULE[sdk=macosx15*] = ;
-WK_HAS_VALID_OBJCXX_MODULE[sdk=macosx26.0*] = ;
-WK_HAS_VALID_OBJCXX_MODULE[sdk=macosx26.1*] = ;
-WK_HAS_VALID_OBJCXX_MODULE[sdk=macosx26.2*] = ;
-WK_HAS_VALID_OBJCXX_MODULE[sdk=macosx26.3*] = ;
+WK_HAS_VALID_OBJCXX_MODULE[sdk=macosx26.*] = ;
 
-WK_HAS_VALID_OBJCXX_MODULE[sdk=iphone*26.0*] = ;
-WK_HAS_VALID_OBJCXX_MODULE[sdk=iphone*26.1*] = ;
-WK_HAS_VALID_OBJCXX_MODULE[sdk=iphone*26.2*] = ;
-WK_HAS_VALID_OBJCXX_MODULE[sdk=iphone*26.3*] = ;
+WK_HAS_VALID_OBJCXX_MODULE[sdk=iphone*26.*] = ;
 
-WK_HAS_VALID_OBJCXX_MODULE[sdk=appletv*26.0*] = ;
-WK_HAS_VALID_OBJCXX_MODULE[sdk=appletv*26.1*] = ;
-WK_HAS_VALID_OBJCXX_MODULE[sdk=appletv*26.2*] = ;
-WK_HAS_VALID_OBJCXX_MODULE[sdk=appletv*26.3*] = ;
+WK_HAS_VALID_OBJCXX_MODULE[sdk=appletv*26.*] = ;
 
-WK_HAS_VALID_OBJCXX_MODULE[sdk=watch*26.0*] = ;
-WK_HAS_VALID_OBJCXX_MODULE[sdk=watch*26.1*] = ;
-WK_HAS_VALID_OBJCXX_MODULE[sdk=watch*26.2*] = ;
-WK_HAS_VALID_OBJCXX_MODULE[sdk=watch*26.3*] = ;
+WK_HAS_VALID_OBJCXX_MODULE[sdk=watch*26.*] = ;
 
-WK_HAS_VALID_OBJCXX_MODULE[sdk=xr*26.0*] = ;
-WK_HAS_VALID_OBJCXX_MODULE[sdk=xr*26.1*] = ;
-WK_HAS_VALID_OBJCXX_MODULE[sdk=xr*26.2*] = ;
-WK_HAS_VALID_OBJCXX_MODULE[sdk=xr*26.3*] = ;
+WK_HAS_VALID_OBJCXX_MODULE[sdk=xr*26.*] = ;
 
 // FIXME: https://bugs.webkit.org/show_bug.cgi?id=300146
 WK_HAS_VALID_OBJCXX_MODULE[sdk=iphonesimulator*] = ;
@@ -364,7 +349,7 @@ WK_EXCLUDED_WEBPUSHD_SANDBOX_NO = com.apple.WebKit.webpushd.relocatable.mac.sb
 WK_EXCLUDED_WEBPUSHD_SANDBOX_YES = com.apple.WebKit.webpushd.mac.sb
 
 WK_EXCLUDED_SWIFT_IN_FILE_NAMES = $(WK_EXCLUDED_SWIFT_IN_FILE_NAMES_$(USE_INTERNAL_SDK));
-WK_EXCLUDED_SWIFT_IN_FILE_NAMES_ = UIWindowScene+Extras.swift WKWebView+SystemTextExtraction.swift;
+WK_EXCLUDED_SWIFT_IN_FILE_NAMES_ = UIWindowScene+Extras.swift WKWebView+WKBannerViewOverlay.swift WKWebView+SystemTextExtraction.swift;
 
 EXCLUDED_EXTENSION_SOURCE_FILE_NAMES = Shared/AuxiliaryProcessExtensions/*;
 

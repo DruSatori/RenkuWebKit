@@ -341,6 +341,9 @@ public:
     virtual IntPoint lastKnownMousePositionInView() const { return IntPoint(); }
     virtual bool isHandlingWheelEvent() const { return false; }
 
+    void willDispatchScrollEvent();
+    void didDispatchScrollEvent();
+
     virtual int headerHeight() const { return 0; }
     virtual int footerHeight() const { return 0; }
 
@@ -370,6 +373,10 @@ public:
     virtual bool scrollAnimatorEnabled() const { return false; }
 
     virtual bool isInStableState() const { return true; }
+
+#if USE(COORDINATED_GRAPHICS_ASYNC_SCROLLBAR)
+    float scrollbarOpacity() const;
+#endif
 
     // NOTE: Only called from Internals for testing.
     WEBCORE_EXPORT void setScrollOffsetFromInternals(const ScrollOffset&);
@@ -437,7 +444,12 @@ public:
         No,
         Yes
     };
-    void updateScrollAnchoringElement(ComputeNewScrollAnchor = ComputeNewScrollAnchor::Yes);
+
+    enum class IncludeAncestors : bool {
+        No,
+        Yes
+    };
+    void clearScrollAnchor(IncludeAncestors = IncludeAncestors::No);
     void adjustScrollAnchoringPosition();
     virtual ScrollAnchoringController* scrollAnchoringController() const { return nullptr; }
 

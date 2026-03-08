@@ -308,6 +308,10 @@
 #define ENABLE_IOS_TOUCH_EVENTS 0
 #endif
 
+#if !defined(ENABLE_ISO18013_DOCUMENT_REQUEST_INFO)
+#define ENABLE_ISO18013_DOCUMENT_REQUEST_INFO 0
+#endif
+
 #if !defined(ENABLE_IPC_TESTING_API)
 /* Enable IPC testing on all ASAN builds and debug builds. */
 #if (ASAN_ENABLED || !defined(NDEBUG)) && PLATFORM(COCOA)
@@ -712,11 +716,6 @@
 #if !defined(JSC_OBJC_API_ENABLED)
 #define JSC_OBJC_API_ENABLED 0
 #endif
-#endif
-
-/* wyhash-based StringHasher */
-#if !defined(ENABLE_WYHASH_STRING_HASHER) && PLATFORM(MAC)
-#define ENABLE_WYHASH_STRING_HASHER 1
 #endif
 
 /* The JIT is enabled by default on all x86-64 & ARM64 platforms. */

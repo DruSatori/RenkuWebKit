@@ -1584,14 +1584,8 @@
                 "horizontal-tb",
                 "vertical-lr",
                 "vertical-rl",
-                {
-                    "value": "sideways-lr",
-                    "settings-flag": "sidewaysWritingModesEnabled"
-                },
-                {
-                    "value": "sideways-rl",
-                    "settings-flag": "sidewaysWritingModesEnabled"
-                },
+                "sideways-lr",
+                "sideways-rl",
                 {
                     "value": "lr-tb",
                     "status": "deprecated"
@@ -9133,6 +9127,10 @@
                 {
                     "value": "base",
                     "settings-flag": "cssAppearanceBaseEnabled"
+                },
+                {
+                    "value": "base-select",
+                    "settings-flag": "htmlEnhancedSelectEnabled"
                 },
                 "auto",
                 "none",

@@ -53,10 +53,11 @@ static double adjustValueForPageZoom(double dimension, const CSSToLengthConversi
         return dimension;
 
     auto* style = conversionData.style();
-    if (!style || !evaluationTimeZoomEnabled(*style))
+    auto* renderView = conversionData.renderView();
+    if (!renderView || !style || !evaluationTimeZoomEnabled(*style))
         return dimension;
 
-    return dimension / conversionData.renderView()->zoomFactor();
+    return dimension / renderView->zoomFactor();
 }
 
 static double lengthOfViewportPhysicalAxisForLogicalAxis(LogicalBoxAxis logicalAxis, const FloatSize& size, const RenderStyle* style)
@@ -475,6 +476,16 @@ bool equalForLengthResolution(const RenderStyle& styleA, const RenderStyle& styl
         return false;
 
     return true;
+}
+
+double emToPxDouble(double value, const CSSToLengthConversionData& conversionData)
+{
+    return computeNonCalcLengthDouble(value, CSS::LengthUnit::Em, conversionData);
+}
+
+double emToPxDouble(double value, const RenderStyle& style)
+{
+    return computeNonCalcLengthDouble(value, CSS::LengthUnit::Em, CSSToLengthConversionData(style, nullptr, nullptr, nullptr));
 }
 
 } // namespace Style

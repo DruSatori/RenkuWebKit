@@ -292,8 +292,6 @@ JS_BINDING_IDLS := \
     $(WebCore)/Modules/contact-picker/ContactsManager.idl \
     $(WebCore)/Modules/contact-picker/ContactsSelectOptions.idl \
     $(WebCore)/Modules/contact-picker/Navigator+Contacts.idl \
-    $(WebCore)/Modules/cookie-consent/Navigator+CookieConsent.idl \
-    $(WebCore)/Modules/cookie-consent/RequestCookieConsentOptions.idl \
     $(WebCore)/Modules/cookie-store/CookieChangeEvent.idl \
     $(WebCore)/Modules/cookie-store/CookieChangeEventInit.idl \
     $(WebCore)/Modules/cookie-store/CookieInit.idl \
@@ -461,6 +459,7 @@ JS_BINDING_IDLS := \
     $(WebCore)/Modules/mediastream/MediaStream.idl \
     $(WebCore)/Modules/mediastream/MediaStreamTrack.idl \
     $(WebCore)/Modules/mediastream/MediaStreamTrackEvent.idl \
+    $(WebCore)/Modules/mediastream/MediaStreamTrackHandle.idl \
     $(WebCore)/Modules/mediastream/MediaStreamTrackProcessor.idl \
     $(WebCore)/Modules/mediastream/MediaTrackCapabilities.idl \
     $(WebCore)/Modules/mediastream/MediaTrackConstraints.idl \
@@ -1972,7 +1971,9 @@ all : \
     Namespace.h \
     NodeName.cpp \
     NodeName.h \
+    RenderStyleProperties.cpp \
     RenderStyleProperties.h \
+    RenderStyleProperties+ConstructionInlines.h \
     RenderStyleProperties+GettersInlines.h \
     RenderStyleProperties+SettersInlines.h \
     SVGElementFactory.cpp \
@@ -2032,7 +2033,9 @@ CSS_PROPERTY_NAME_FILES = \
     CSSPropertyParsing.cpp \
     CSSPropertyParsing.h \
     CSSStyleProperties+PropertyNames.idl \
+    RenderStyleProperties.cpp \
     RenderStyleProperties.h \
+    RenderStyleProperties+ConstructionInlines.h \
     RenderStyleProperties+GettersInlines.h \
     RenderStyleProperties+SettersInlines.h \
     StyleBuilderGenerated.cpp \

@@ -40,6 +40,7 @@
 #import "PrintInfo.h"
 #import "RemoteLayerTreeCommitBundle.h"
 #import "RemoteLayerTreeDrawingAreaProxyIOS.h"
+#import "RemotePageProxy.h"
 #import "SmartMagnificationController.h"
 #import "UIKitSPI.h"
 #import "UIKitUtilities.h"
@@ -161,7 +162,7 @@ typedef NS_ENUM(NSInteger, _WKPrintRenderingCallbackType) {
 - (void)beginUndoGrouping
 {
     if (!_isRegisteringUndoCommand)
-        [_contentView _closeCurrentTypingCommand];
+        [protect(_contentView) _closeCurrentTypingCommand];
 
     [super beginUndoGrouping];
 }
@@ -243,6 +244,8 @@ typedef NS_ENUM(NSInteger, _WKPrintRenderingCallbackType) {
 #endif // !USE(EXTENSIONKIT)
 #endif // HAVE(VISIBILITY_PROPAGATION_VIEW)
 
+    __weak UIScreen *_screen;
+
     RetainPtr<WKNSUndoManager> _undoManager;
     RetainPtr<WKNSKeyEventSimulatorUndoManager> _undoManagerForSimulatingKeyEvents;
 
@@ -259,19 +262,21 @@ typedef NS_ENUM(NSInteger, _WKPrintRenderingCallbackType) {
     ASSERT(_pageClient);
 
     _page = processPool.createWebPage(*_pageClient, WTF::move(configuration));
-    auto& pageConfiguration = _page->configuration();
-    _page->initializeWebPage(pageConfiguration.openedSite(), pageConfiguration.initialSandboxFlags(), pageConfiguration.initialReferrerPolicy());
+    Ref page = *_page;
+
+    auto& pageConfiguration = page->configuration();
+    page->initializeWebPage(pageConfiguration.openedSite(), pageConfiguration.initialSandboxFlags(), pageConfiguration.initialReferrerPolicy());
 
     [self _updateRuntimeProtocolConformanceIfNeeded];
 
-    _page->setIntrinsicDeviceScaleFactor([self intrinsicDeviceScaleFactor]);
-    _page->setUseFixedLayout(true);
-    _page->setScreenIsBeingCaptured([self screenIsBeingCaptured]);
+    page->setIntrinsicDeviceScaleFactor([self intrinsicDeviceScaleFactor]);
+    page->setUseFixedLayout(true);
+    page->setScreenIsBeingCaptured([self screenIsBeingCaptured]);
 
-    _page->windowScreenDidChange(_page->generateDisplayIDFromPageID());
+    page->windowScreenDidChange(page->generateDisplayIDFromPageID());
 
 #if ENABLE(FULLSCREEN_API)
-    _page->setFullscreenClient(makeUnique<WebKit::FullscreenClient>(self.webView));
+    page->setFullscreenClient(makeUnique<WebKit::FullscreenClient>(self.webView));
 #endif
 
     WebKit::WebProcessPool::statistics().wkViewCount++;
@@ -350,12 +355,18 @@ typedef NS_ENUM(NSInteger, _WKPrintRenderingCallbackType) {
 
 - (void)_setupVisibilityPropagationForWebProcess
 {
-    if (!_page->hasRunningProcess())
+    if (!protect(_page)->hasRunningProcess())
         return;
 
 #if USE(EXTENSIONKIT)
+    auto& mainFrameProcess = _page->siteIsolatedProcess();
     for (WKVisibilityPropagationView *visibilityPropagationView in _visibilityPropagationViews.get())
-        [visibilityPropagationView propagateVisibilityToProcess:_page->legacyMainFrameProcess()];
+        [visibilityPropagationView propagateVisibilityToProcess:mainFrameProcess];
+    auto remotePages = mainFrameProcess.remotePages();
+    for (auto& remotePage : remotePages) {
+        for (WKVisibilityPropagationView *visibilityPropagationView in _visibilityPropagationViews.get())
+            [visibilityPropagationView propagateVisibilityToProcess:remotePage->process()];
+    }
 #else
 
     auto processID = _page->legacyMainFrameProcess().processID();
@@ -383,7 +394,7 @@ typedef NS_ENUM(NSInteger, _WKPrintRenderingCallbackType) {
 #if ENABLE(GPU_PROCESS)
 - (void)_setupVisibilityPropagationForGPUProcess
 {
-    auto* gpuProcess = _page->configuration().processPool().gpuProcess();
+    RefPtr gpuProcess = _page->configuration().processPool().gpuProcess();
     if (!gpuProcess)
         return;
 
@@ -410,7 +421,7 @@ typedef NS_ENUM(NSInteger, _WKPrintRenderingCallbackType) {
 #if ENABLE(MODEL_PROCESS)
 - (void)_setupVisibilityPropagationForModelProcess
 {
-    auto* modelProcess = _page->configuration().processPool().modelProcess();
+    RefPtr modelProcess = _page->configuration().processPool().modelProcess();
     if (!modelProcess)
         return;
     auto processIdentifier = modelProcess->processID();
@@ -431,9 +442,15 @@ typedef NS_ENUM(NSInteger, _WKPrintRenderingCallbackType) {
 - (void)_removeVisibilityPropagationViewForWebProcess
 {
 #if USE(EXTENSIONKIT)
-    if (auto page = _page.get()) {
+    if (RefPtr page = _page.get()) {
+        auto& mainFrameProcess = _page->siteIsolatedProcess();
         for (WKVisibilityPropagationView *visibilityPropagationView in _visibilityPropagationViews.get())
-            [visibilityPropagationView stopPropagatingVisibilityToProcess:page->legacyMainFrameProcess()];
+            [visibilityPropagationView stopPropagatingVisibilityToProcess:mainFrameProcess];
+        auto remotePages = mainFrameProcess.remotePages();
+        for (auto& remotePage : remotePages) {
+            for (WKVisibilityPropagationView *visibilityPropagationView in _visibilityPropagationViews.get())
+                [visibilityPropagationView stopPropagatingVisibilityToProcess:remotePage->process()];
+        }
     }
 #endif
 
@@ -448,8 +465,8 @@ typedef NS_ENUM(NSInteger, _WKPrintRenderingCallbackType) {
 - (void)_removeVisibilityPropagationViewForGPUProcess
 {
 #if USE(EXTENSIONKIT)
-    auto page = _page.get();
-    if (auto gpuProcess = page ? page->configuration().processPool().gpuProcess() : nullptr) {
+    RefPtr page = _page.get();
+    if (RefPtr gpuProcess = page ? page->configuration().processPool().gpuProcess() : nullptr) {
         for (WKVisibilityPropagationView *visibilityPropagationView in _visibilityPropagationViews.get())
             [visibilityPropagationView stopPropagatingVisibilityToProcess:*gpuProcess];
     }
@@ -495,7 +512,7 @@ typedef NS_ENUM(NSInteger, _WKPrintRenderingCallbackType) {
 
     [[NSNotificationCenter defaultCenter] removeObserver:self];
 
-    _page->close();
+    protect(_page)->close();
 
     WebKit::WebProcessPool::statistics().wkViewCount--;
 
@@ -589,7 +606,7 @@ typedef NS_ENUM(NSInteger, _WKPrintRenderingCallbackType) {
             return;
 
         // FIXME: This is only necessary to work around rdar://153991882.
-        [strongSelf->_webView _updateHiddenScrollPocketEdges];
+        [strongSelf->_webView.get() _updateHiddenScrollPocketEdges];
     });
 #endif // ENABLE(CONTENT_INSET_BACKGROUND_FILL)
 }
@@ -610,7 +627,7 @@ typedef NS_ENUM(NSInteger, _WKPrintRenderingCallbackType) {
         _inspectorHighlightView = adoptNS([[WKInspectorHighlightView alloc] initWithFrame:CGRectZero]);
         [self insertSubview:_inspectorHighlightView.get() aboveSubview:_rootContentView.get()];
     }
-    [_inspectorHighlightView update:highlight scale:([self intrinsicDeviceScaleFactor] * [self _contentZoomScale]) frame:_page->unobscuredContentRect()];
+    [_inspectorHighlightView update:highlight scale:([self intrinsicDeviceScaleFactor] * [self _contentZoomScale]) frame:protect(_page)->unobscuredContentRect()];
 }
 
 - (void)_hideInspectorHighlight
@@ -675,15 +692,16 @@ typedef NS_ENUM(NSInteger, _WKPrintRenderingCallbackType) {
     if (!drawingArea)
         return;
 
+    Ref page = *_page;
 
     LOG_WITH_STREAM(VisibleRects, stream << "-[WKContentView didUpdateVisibleRect]" << visibleContentRectUpdateInfo.dump());
 
-    bool wasStableState = _page->inStableState();
+    bool wasStableState = page->inStableState();
 
-    _page->updateVisibleContentRects(visibleContentRectUpdateInfo, sendEvenIfUnchanged);
+    page->updateVisibleContentRects(visibleContentRectUpdateInfo, sendEvenIfUnchanged);
 
-    auto layoutViewport = _page->unconstrainedLayoutViewportRect();
-    _page->adjustLayersForLayoutViewport(_page->unobscuredContentRect().location(), layoutViewport, _page->displayedContentScale());
+    auto layoutViewport = page->unconstrainedLayoutViewportRect();
+    page->adjustLayersForLayoutViewport(page->unobscuredContentRect().location(), layoutViewport, page->displayedContentScale());
 
     _sizeChangedSinceLastVisibleContentRectUpdate = NO;
     self.webView->_needsScrollend = NO;
@@ -783,6 +801,12 @@ typedef NS_ENUM(NSInteger, _WKPrintRenderingCallbackType) {
 - (void)_updateForScreen:(UIScreen *)screen
 {
     ASSERT(screen);
+
+    _screen = screen;
+
+    if (RefPtr page = _page)
+        page->windowScreenDidChange(page->generateDisplayIDFromPageID());
+
     [self _accessibilityRegisterUIProcessTokens];
 }
 
@@ -826,7 +850,7 @@ static void storeAccessibilityRemoteConnectionInformation(id element, pid_t pid,
         auto elementToken = WebCore::AccessibilityRemoteToken(WTF::UUID::createVersion4(), getpid());
 
         storeAccessibilityRemoteConnectionInformation(self, _page->legacyMainFrameProcess().processID(), elementToken.uuid);
-        _page->registerUIProcessAccessibilityTokens(elementToken, elementToken);
+        protect(_page)->registerUIProcessAccessibilityTokens(elementToken, elementToken);
     }
 }
 
@@ -849,7 +873,7 @@ static void storeAccessibilityRemoteConnectionInformation(id element, pid_t pid,
 
 - (Ref<WebKit::DrawingAreaProxy>)_createDrawingAreaProxy:(WebKit::WebProcessProxy&)webProcessProxy
 {
-    return WebKit::RemoteLayerTreeDrawingAreaProxyIOS::create(*_page, webProcessProxy);
+    return WebKit::RemoteLayerTreeDrawingAreaProxyIOS::create(protect(*_page), webProcessProxy);
 }
 
 - (void)_processDidExit
@@ -965,7 +989,7 @@ static void storeAccessibilityRemoteConnectionInformation(id element, pid_t pid,
     if (boundsChanged)
         [self setBounds:contentBounds];
 
-    [_webView _didCommitLayerTree:layerTreeTransaction mainFrameData:mainFrameData pageData:pageData transactionID:transactionID];
+    [_webView.get() _didCommitLayerTree:layerTreeTransaction mainFrameData:mainFrameData pageData:pageData transactionID:transactionID];
 
     if (_interactionViewsContainerView) {
         WebCore::FloatPoint scaledOrigin = layerTreeTransaction.scrollOrigin();
@@ -973,26 +997,28 @@ static void storeAccessibilityRemoteConnectionInformation(id element, pid_t pid,
         scaledOrigin.scale(scale);
         [_interactionViewsContainerView setFrame:CGRectMake(scaledOrigin.x(), scaledOrigin.y(), 0, 0)];
     }
-    
+
+    Ref page = *_page;
+
     if (boundsChanged) {
         // FIXME: factor computeLayoutViewportRect() into something that gives us this rect.
-        WebCore::FloatRect fixedPositionRect = _page->computeLayoutViewportRect(_page->unobscuredContentRect(), _page->unobscuredContentRectRespectingInputViewBounds(), _page->layoutViewportRect(), self.webView.scrollView.zoomScale, WebCore::LayoutViewportConstraint::Unconstrained);
+        WebCore::FloatRect fixedPositionRect = page->computeLayoutViewportRect(page->unobscuredContentRect(), page->unobscuredContentRectRespectingInputViewBounds(), page->layoutViewportRect(), self.webView.scrollView.zoomScale, WebCore::LayoutViewportConstraint::Unconstrained);
         [self updateFixedClippingView:fixedPositionRect];
 
         // We need to push the new content bounds to the webview to update fixed position rects.
-        [_webView _scheduleVisibleContentRectUpdate];
+        [_webView.get() _scheduleVisibleContentRectUpdate];
     }
     
     // Updating the selection requires a full editor state. If the editor state is missing post layout
     // data then it means there is a layout pending and we're going to be called again after the layout
     // so we delay the selection update.
-    if (_page->editorState().hasPostLayoutAndVisualData())
+    if (page->editorState().hasPostLayoutAndVisualData())
         [self _updateChangedSelection];
 }
 
 - (void)_layerTreeCommitComplete
 {
-    [_webView _layerTreeCommitComplete];
+    [_webView.get() _layerTreeCommitComplete];
 }
 
 - (void)_setAcceleratedCompositingRootView:(UIView *)rootView
@@ -1005,12 +1031,12 @@ static void storeAccessibilityRemoteConnectionInformation(id element, pid_t pid,
 
 - (BOOL)_scrollToRect:(CGRect)targetRect withOrigin:(CGPoint)origin minimumScrollDistance:(CGFloat)minimumScrollDistance
 {
-    return [_webView _scrollToRect:targetRect origin:origin minimumScrollDistance:minimumScrollDistance];
+    return [_webView.get() _scrollToRect:targetRect origin:origin minimumScrollDistance:minimumScrollDistance];
 }
 
 - (void)_zoomToFocusRect:(CGRect)rectToFocus selectionRect:(CGRect)selectionRect fontSize:(float)fontSize minimumScale:(double)minimumScale maximumScale:(double)maximumScale allowScaling:(BOOL)allowScaling forceScroll:(BOOL)forceScroll
 {
-    [_webView _zoomToFocusRect:rectToFocus
+    [_webView.get() _zoomToFocusRect:rectToFocus
                  selectionRect:selectionRect
                       fontSize:fontSize
                   minimumScale:minimumScale
@@ -1021,32 +1047,37 @@ static void storeAccessibilityRemoteConnectionInformation(id element, pid_t pid,
 
 - (BOOL)_zoomToRect:(CGRect)targetRect withOrigin:(CGPoint)origin fitEntireRect:(BOOL)fitEntireRect minimumScale:(double)minimumScale maximumScale:(double)maximumScale minimumScrollDistance:(CGFloat)minimumScrollDistance
 {
-    return [_webView _zoomToRect:targetRect withOrigin:origin fitEntireRect:fitEntireRect minimumScale:minimumScale maximumScale:maximumScale minimumScrollDistance:minimumScrollDistance];
+    return [_webView.get() _zoomToRect:targetRect withOrigin:origin fitEntireRect:fitEntireRect minimumScale:minimumScale maximumScale:maximumScale minimumScrollDistance:minimumScrollDistance];
 }
 
 - (void)_zoomOutWithOrigin:(CGPoint)origin
 {
-    return [_webView _zoomOutWithOrigin:origin animated:YES];
+    return [_webView.get() _zoomOutWithOrigin:origin animated:YES];
 }
 
 - (void)_zoomToInitialScaleWithOrigin:(CGPoint)origin
 {
-    return [_webView _zoomToInitialScaleWithOrigin:origin animated:YES];
+    return [_webView.get() _zoomToInitialScaleWithOrigin:origin animated:YES];
 }
 
 - (double)_initialScaleFactor
 {
-    return [_webView _initialScaleFactor];
+    return [_webView.get() _initialScaleFactor];
 }
 
 - (double)_contentZoomScale
 {
-    return [_webView _contentZoomScale];
+    return [_webView.get() _contentZoomScale];
 }
 
 - (double)_targetContentZoomScaleForRect:(const WebCore::FloatRect&)targetRect currentScale:(double)currentScale fitEntireRect:(BOOL)fitEntireRect minimumScale:(double)minimumScale maximumScale:(double)maximumScale
 {
-    return [_webView _targetContentZoomScaleForRect:targetRect currentScale:currentScale fitEntireRect:fitEntireRect minimumScale:minimumScale maximumScale:maximumScale];
+    return [_webView.get() _targetContentZoomScaleForRect:targetRect currentScale:currentScale fitEntireRect:fitEntireRect minimumScale:minimumScale maximumScale:maximumScale];
+}
+
+- (UIScreen *)_screen
+{
+    return _screen;
 }
 
 #if ENABLE(MODEL_PROCESS)
@@ -1059,39 +1090,39 @@ static void storeAccessibilityRemoteConnectionInformation(id element, pid_t pid,
 
 - (void)_applicationWillResignActive:(NSNotification*)notification
 {
-    _page->applicationWillResignActive();
+    protect(_page)->applicationWillResignActive();
 }
 
 - (void)_applicationDidBecomeActive:(NSNotification*)notification
 {
-    _page->applicationDidBecomeActive();
+    protect(_page)->applicationDidBecomeActive();
 }
 
 - (void)_applicationDidEnterBackground:(NSNotification*)notification
 {
     if (!self.window)
-        _page->applicationDidEnterBackgroundForMedia();
+        protect(_page)->applicationDidEnterBackgroundForMedia();
 }
 
 - (void)_applicationWillEnterForeground:(NSNotification*)notification
 {
     if (!self.window)
-        _page->applicationWillEnterForegroundForMedia();
+        protect(_page)->applicationWillEnterForegroundForMedia();
 }
 
 - (void)_displayScaleDidChange
 {
-    _page->setIntrinsicDeviceScaleFactor([self intrinsicDeviceScaleFactor]);
+    protect(_page)->setIntrinsicDeviceScaleFactor([self intrinsicDeviceScaleFactor]);
 }
 
 - (void)_sceneCaptureStateDidChange
 {
-    _page->setScreenIsBeingCaptured([self screenIsBeingCaptured]);
+    protect(_page)->setScreenIsBeingCaptured([self screenIsBeingCaptured]);
 }
 
 - (BOOL)_shouldExposeRollAngleAsTwist
 {
-    return _page->preferences().exposeRollAngleAsTwistEnabled();
+    return protect(protect(_page)->preferences())->exposeRollAngleAsTwistEnabled();
 }
 
 @end
@@ -1156,7 +1187,9 @@ static void storeAccessibilityRemoteConnectionInformation(id element, pid_t pid,
 
     if (isPrintingOnBackgroundThread) {
         BinarySemaphore computePagesSemaphore;
-        callOnMainRunLoop([self, printFormatter, printInfo, &frameID, &pageCount, &computePagesSemaphore]() mutable {
+        // Silencing lambda capture warnings here since the lambda actually runs synchronously thanks
+        // to the BinarySemaphore.
+        SUPPRESS_UNCOUNTED_LAMBDA_CAPTURE callOnMainRunLoop([self, printFormatter, printInfo, &frameID, &pageCount, &computePagesSemaphore]() mutable {
             auto identifier = [self _frameIdentifierForPrintFormatter:printFormatter];
             if (!identifier) {
                 computePagesSemaphore.signal();
@@ -1171,7 +1204,7 @@ static void storeAccessibilityRemoteConnectionInformation(id element, pid_t pid,
 
             // This has the side effect of calling `WebPage::beginPrinting`. It is important that all calls
             // of `WebPage::beginPrinting` are matched with a corresponding call to `WebPage::endPrinting`.
-            _page->computePagesForPrinting(*frameID, printInfo, [&pageCount, &computePagesSemaphore](const Vector<WebCore::IntRect>& pageRects, double /* totalScaleFactorForPrinting */, const WebCore::FloatBoxExtent& /* computedPageMargin */) mutable {
+            protect(_page)->computePagesForPrinting(*frameID, printInfo, [&pageCount, &computePagesSemaphore](const Vector<WebCore::IntRect>& pageRects, double /* totalScaleFactorForPrinting */, const WebCore::FloatBoxExtent& /* computedPageMargin */) mutable {
                 ASSERT(pageRects.size() >= 1);
                 pageCount = pageRects.size();
                 RELEASE_LOG(Printing, "Computed pages for printing on background thread. Page count = %zu", pageCount);
@@ -1187,7 +1220,7 @@ static void storeAccessibilityRemoteConnectionInformation(id element, pid_t pid,
         frameID = *identifier;
 
         if (!pageCount)
-            pageCount = _page->computePagesForPrintingiOS(*frameID, printInfo);
+            pageCount = protect(_page)->computePagesForPrintingiOS(*frameID, printInfo);
     }
 
     if (!pageCount)
@@ -1217,7 +1250,7 @@ static void storeAccessibilityRemoteConnectionInformation(id element, pid_t pid,
         RELEASE_LOG(Printing, "Beginning to generate print preview image. Page count = %zu", [formatterAttributes pageCount]);
 
         // Begin generating the image in expectation of a (eventual) request for the drawn data.
-        auto callbackID = retainedSelf->_page->drawToImage(*[formatterAttributes frameID], [formatterAttributes printInfo], [isPrintingOnBackgroundThread, printFormatter, retainedSelf](std::optional<WebCore::ShareableBitmap::Handle>&& imageHandle) mutable {
+        auto callbackID = protect(retainedSelf->_page)->drawToImage(*[formatterAttributes frameID], [formatterAttributes printInfo], [isPrintingOnBackgroundThread, printFormatter, retainedSelf](std::optional<WebCore::ShareableBitmap::Handle>&& imageHandle) mutable {
             if (!isPrintingOnBackgroundThread)
                 retainedSelf->_printRenderingCallbackID = std::nullopt;
             else {
@@ -1253,7 +1286,7 @@ static void storeAccessibilityRemoteConnectionInformation(id element, pid_t pid,
 
     ensureOnMainRunLoop([formatterAttributes = retainPtr(formatterAttributes), isPrintingOnBackgroundThread, printFormatter = retainPtr(printFormatter), retainedSelf = retainPtr(self)] {
         // Begin generating the PDF in expectation of a (eventual) request for the drawn data.
-        auto callbackID = retainedSelf->_page->drawToPDFiOS(*[formatterAttributes frameID], [formatterAttributes printInfo], [formatterAttributes pageCount], [isPrintingOnBackgroundThread, printFormatter, retainedSelf](RefPtr<WebCore::SharedBuffer>&& pdfData) mutable {
+        auto callbackID = protect(retainedSelf->_page)->drawToPDFiOS(*[formatterAttributes frameID], [formatterAttributes printInfo], [formatterAttributes pageCount], [isPrintingOnBackgroundThread, printFormatter, retainedSelf](RefPtr<WebCore::SharedBuffer>&& pdfData) mutable {
             if (!isPrintingOnBackgroundThread)
                 retainedSelf->_printRenderingCallbackID = std::nullopt;
             else {
@@ -1287,7 +1320,7 @@ static void storeAccessibilityRemoteConnectionInformation(id element, pid_t pid,
         if (!callbackID)
             return;
 
-        _page->legacyMainFrameProcess().connection().waitForAsyncReplyAndDispatchImmediately<Messages::WebPage::DrawToPDFiOS>(*callbackID, Seconds::infinity());
+        protect(protect(_page)->legacyMainFrameProcess().connection())->waitForAsyncReplyAndDispatchImmediately<Messages::WebPage::DrawToPDFiOS>(*callbackID, Seconds::infinity());
         return;
     }
 
@@ -1331,7 +1364,7 @@ static void storeAccessibilityRemoteConnectionInformation(id element, pid_t pid,
         if (!callbackID)
             return;
 
-        _page->legacyMainFrameProcess().connection().waitForAsyncReplyAndDispatchImmediately<Messages::WebPage::DrawRectToImage>(*callbackID, Seconds::infinity());
+        protect(protect(_page)->legacyMainFrameProcess().connection())->waitForAsyncReplyAndDispatchImmediately<Messages::WebPage::DrawRectToImage>(*callbackID, Seconds::infinity());
         return;
     }
 

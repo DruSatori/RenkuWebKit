@@ -153,12 +153,12 @@ const String& HistoryItem::alternateTitle() const
 
 bool HistoryItem::isInBackForwardCache() const
 {
-    return BackForwardCache::singleton().isInBackForwardCache(m_itemID);
+    return BackForwardCache::singleton().isInBackForwardCache(m_frameItemID);
 }
 
 bool HistoryItem::hasCachedPageExpired() const
 {
-    return BackForwardCache::singleton().hasCachedPageExpired(m_itemID);
+    return BackForwardCache::singleton().hasCachedPageExpired(m_frameItemID);
 }
 
 URL HistoryItem::url() const
@@ -350,6 +350,19 @@ HistoryItem* HistoryItem::childItemWithDocumentSequenceNumber(long long number)
         if (m_children[i]->documentSequenceNumber() == number)
             return m_children[i].ptr();
     }
+    return nullptr;
+}
+
+HistoryItem* HistoryItem::childItemForFrame(LocalFrame& frame)
+{
+    if (auto* childItem = childItemWithTarget(frame.tree().uniqueName()))
+        return childItem;
+
+    if (auto index = frame.indexInFrameTreeSiblings()) {
+        ASSERT(index.value() < m_children.size());
+        return m_children[index.value()].ptr();
+    }
+
     return nullptr;
 }
 

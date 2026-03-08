@@ -552,8 +552,10 @@ void RemoteLayerTreePropertyApplier::applyPropertiesToLayer(CALayer *layer, Remo
     if (properties.changedProperties & LayerChange::VideoGravityChanged) {
         auto *playerLayer = layer;
 #if PLATFORM(IOS_FAMILY)
-        if (layerTreeNode && [layerTreeNode->uiView() isKindOfClass:WKVideoView.class])
-            playerLayer = [(WKVideoView*)layerTreeNode->uiView() playerLayer];
+        if (layerTreeNode) {
+            if (RetainPtr videoView = dynamic_objc_cast<WKVideoView>(layerTreeNode->uiView()))
+                playerLayer = [videoView playerLayer];
+        }
 #endif
         ASSERT([playerLayer respondsToSelector:@selector(setVideoGravity:)]);
         if (RetainPtr webAVPlayerLayer = dynamic_objc_cast<WebAVPlayerLayer>(playerLayer))
@@ -611,7 +613,7 @@ void RemoteLayerTreePropertyApplier::applyProperties(RemoteLayerTreeNode& node, 
 #endif
 
 #if PLATFORM(IOS_FAMILY)
-    applyPropertiesToUIView(node.uiView(), properties, relatedLayers);
+    applyPropertiesToUIView(protect(node.uiView()).get(), properties, relatedLayers);
 #endif
 
     END_BLOCK_OBJC_EXCEPTIONS
@@ -626,11 +628,12 @@ void RemoteLayerTreePropertyApplier::applyHierarchyUpdates(RemoteLayerTreeNode& 
 
 #if PLATFORM(IOS_FAMILY)
     auto hasViewChildren = [&] {
-        if (node.uiView() && [[node.uiView() subviews] count])
+        RetainPtr uiView = node.uiView();
+        if (uiView && [[uiView subviews] count])
             return true;
         if (properties.children.isEmpty())
             return false;
-        auto* childNode = relatedLayers.get(properties.children.first());
+        RefPtr childNode = relatedLayers.get(properties.children.first());
         ASSERT(childNode);
         return childNode && childNode->uiView();
     };

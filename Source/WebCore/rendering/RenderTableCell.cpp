@@ -35,6 +35,8 @@
 #include "GraphicsContext.h"
 #include "HTMLNames.h"
 #include "HTMLTableCellElement.h"
+#include "HTMLTableRowElement.h"
+#include "HTMLTableSectionElement.h"
 #include "LayoutScope.h"
 #include "PaintInfo.h"
 #include "RenderBoxInlines.h"
@@ -147,6 +149,28 @@ unsigned RenderTableCell::parseRowSpanFromDOM() const
     if (mathMLElement && mathMLElement->hasTagName(MathMLNames::mtdTag))
         return std::min<unsigned>(mathMLElement->rowSpan(), maxRowIndex);
 #endif
+    return 1;
+}
+
+unsigned RenderTableCell::calculateRowSpanForRowspanZero() const
+{
+    // Handle rowspan="0" which means "span all remaining rows in the row group"
+    // Per HTML spec: https://html.spec.whatwg.org/multipage/tables.html#attr-tdth-rowspan
+    //
+    // We use the DOM to count total rows because during grid construction (recalcCells),
+    // the DOM structure is complete even though the grid is still being built.
+
+    if (CheckedPtr renderSection = this->section()) {
+        if (RefPtr sectionElement = dynamicDowncast<HTMLTableSectionElement>(renderSection->element())) {
+            unsigned totalRows = sectionElement->numRows();
+            unsigned currentRow = this->rowIndex();
+
+            if (currentRow < totalRows)
+                return totalRows - currentRow;
+        }
+    }
+
+    // Fallback: couldn't get section or DOM count
     return 1;
 }
 
@@ -1587,7 +1611,13 @@ void RenderTableCell::paintBackgroundsBehindCell(PaintInfo& paintInfo, LayoutPoi
         fillRect = LayoutRect { adjustedPaintOffset, size() };
     auto compositeOp = document().compositeOperatorForBackgroundColor(color, *this);
     BackgroundPainter painter { *this, paintInfo };
-    auto hasBackgroundClipText = style.backgroundLayers().usedFirst().clip() == FillBox::Text;
+
+    bool hasBackgroundClipText = false;
+    for (auto& backgroundLayer : style.backgroundLayers().usedValues()) {
+        if (backgroundLayer.clip() == FillBox::Text)
+            hasBackgroundClipText = true;
+    }
+
     if (backgroundObject != this && !hasBackgroundClipText) {
         painter.setOverrideClip(FillBox::BorderBox);
         painter.setOverrideOrigin(FillBox::BorderBox);

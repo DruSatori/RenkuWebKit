@@ -1,0 +1,29 @@
+<!-- webkit-test-runner [ CSSInternalAutoBaseParsingEnabled=true HTMLEnhancedSelectEnabled=true ] -->
+<!DOCTYPE html>
+<html>
+<head>
+    <title>-internal-auto-base() basic tests</title>
+</head>
+<body>
+    <style>
+        div {
+            color: -internal-auto-base(orange, blue);
+        }
+        select {
+            all: unset; /* Remove all UA styles */
+            background-color: -internal-auto-base(red, green);
+            color: white;
+        }
+        ::picker-icon {
+            display: none;
+        }
+    </style>
+    <div>This text should be orange (default)</div>
+    <div style="appearance: base-select">This text should be orange (base-select on non-select)</div>
+    <div style="appearance: base">This text should be blue (base)</div>
+
+    <select style="appearance: base-select"><option>This select should be green with white text. (base-select)</option></select>
+    <select style="appearance: base"><option>This select should be green with white text. (base)</option></select>
+    <select><option>This select should be red with white text. (default)</option></select>
+</body>
+</html>

@@ -104,10 +104,12 @@
 #include "IntlNumberFormatConstructor.h"
 #include "IntlNumberFormatPrototype.h"
 #include "IntlObject.h"
+#include "IntlPartObject.h"
 #include "IntlPluralRules.h"
 #include "IntlPluralRulesPrototype.h"
 #include "IntlRelativeTimeFormat.h"
 #include "IntlRelativeTimeFormatPrototype.h"
+#include "IntlSegmentDataObject.h"
 #include "IntlSegmentIterator.h"
 #include "IntlSegmentIteratorPrototype.h"
 #include "IntlSegmenter.h"
@@ -1620,6 +1622,30 @@ capitalName ## Constructor* lowerName ## Constructor = featureFlag ? capitalName
             IntlSegmentsPrototype* segmentsPrototype = IntlSegmentsPrototype::create(init.vm, globalObject, IntlSegmentsPrototype::createStructure(init.vm, globalObject, globalObject->objectPrototype()));
             init.set(IntlSegments::createStructure(init.vm, globalObject, segmentsPrototype));
         });
+    m_segmentDataObjectStructure.initLater(
+        [] (const Initializer<Structure>& init) {
+            init.set(createSegmentDataObjectStructure(init.vm, *init.owner));
+        });
+    m_segmentDataObjectWithIsWordLikeStructure.initLater(
+        [] (const Initializer<Structure>& init) {
+            init.set(createSegmentDataObjectWithIsWordLikeStructure(init.vm, *init.owner));
+        });
+    m_intlPartObjectStructure.initLater(
+        [] (const Initializer<Structure>& init) {
+            init.set(createIntlPartObjectStructure(init.vm, *init.owner));
+        });
+    m_intlPartObjectWithSourceStructure.initLater(
+        [] (const Initializer<Structure>& init) {
+            init.set(createIntlPartObjectWithSourceStructure(init.vm, *init.owner));
+        });
+    m_intlPartObjectWithUnitStructure.initLater(
+        [] (const Initializer<Structure>& init) {
+            init.set(createIntlPartObjectWithUnitStructure(init.vm, *init.owner));
+        });
+    m_intlPartObjectWithUnitAndSourceStructure.initLater(
+        [] (const Initializer<Structure>& init) {
+            init.set(createIntlPartObjectWithUnitAndSourceStructure(init.vm, *init.owner));
+        });
 
     m_dateTimeFormatStructure.initLater(
         [] (LazyClassStructure::Initializer& init) {
@@ -2847,6 +2873,12 @@ void JSGlobalObject::visitChildrenImpl(JSCell* cell, Visitor& visitor)
     thisObject->m_segmentIteratorStructure.visit(visitor);
     thisObject->m_segmenterStructure.visit(visitor);
     thisObject->m_segmentsStructure.visit(visitor);
+    thisObject->m_segmentDataObjectStructure.visit(visitor);
+    thisObject->m_segmentDataObjectWithIsWordLikeStructure.visit(visitor);
+    thisObject->m_intlPartObjectStructure.visit(visitor);
+    thisObject->m_intlPartObjectWithSourceStructure.visit(visitor);
+    thisObject->m_intlPartObjectWithUnitStructure.visit(visitor);
+    thisObject->m_intlPartObjectWithUnitAndSourceStructure.visit(visitor);
     thisObject->m_dateTimeFormatStructure.visit(visitor);
     thisObject->m_numberFormatStructure.visit(visitor);
 

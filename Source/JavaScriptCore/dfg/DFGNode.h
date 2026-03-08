@@ -61,6 +61,7 @@
 #include "SpeculatedType.h"
 #include "TypeLocation.h"
 #include "ValueProfile.h"
+#include "YarrFlags.h"
 #include <type_traits>
 #include <wtf/FastMalloc.h>
 #include <wtf/ListDump.h>
@@ -904,17 +905,8 @@ public:
 
     void convertToNewInternalFieldObject(RegisteredStructure structure)
     {
-        ASSERT(m_op == CreatePromise);
+        ASSERT(m_op == CreatePromise || m_op == CreateAsyncGenerator || m_op == CreateGenerator);
         setOpAndDefaultFlags(NewInternalFieldObject);
-        children.reset();
-        m_opInfo = structure;
-        m_opInfo2 = OpInfoWrapper();
-    }
-
-    void convertToNewInternalFieldObjectWithInlineFields(NodeType newOp, RegisteredStructure structure)
-    {
-        ASSERT(m_op == CreateAsyncGenerator || m_op == CreateGenerator);
-        setOpAndDefaultFlags(newOp);
         children.reset();
         m_opInfo = structure;
         m_opInfo2 = OpInfoWrapper();
@@ -1900,6 +1892,17 @@ public:
         return m_opInfo.as<EntrySwitchData*>();
     }
 
+    bool hasRegExpFlag()
+    {
+        return op() == GetRegExpFlag;
+    }
+
+    Yarr::Flags regExpFlag()
+    {
+        ASSERT(hasRegExpFlag());
+        return m_opInfo.as<Yarr::Flags>();
+    }
+
     bool hasIntrinsic()
     {
         switch (op()) {
@@ -2395,8 +2398,6 @@ public:
         case ArrayifyToStructure:
         case MaterializeNewInternalFieldObject:
         case NewObject:
-        case NewGenerator:
-        case NewAsyncGenerator:
         case NewInternalFieldObject:
         case NewStringObject:
         case NewRegExpUntyped:
@@ -3631,7 +3632,7 @@ public:
     
     bool hasNumberOfArgumentsToSkip()
     {
-        return op() == CreateRest || op() == PhantomCreateRest || op() == GetRestLength || op() == GetMyArgumentByVal || op() == GetMyArgumentByValOutOfBounds;
+        return op() == CreateRest || op() == PhantomCreateRest || op() == GetMyArgumentByVal || op() == GetMyArgumentByValOutOfBounds;
     }
 
     unsigned numberOfArgumentsToSkip()

@@ -67,10 +67,12 @@ struct TextExtractionTestOptions {
     bool includeEventListeners { false };
     bool includeAccessibilityAttributes { false };
     bool includeTextInAutoFilledControls { false };
+    bool includeOffscreenPasswordFields { false };
     bool mergeParagraphs { false };
     bool skipNearlyTransparentContent { false };
     JSRetainPtr<JSStringRef> outputFormat;
     JSValueRef dataDetectorTypes { nullptr };
+    JSRetainPtr<JSStringRef> wordLimitPolicy;
 };
 
 TextExtractionTestOptions* toTextExtractionTestOptions(JSContextRef, JSValueRef);
@@ -285,6 +287,7 @@ public:
     virtual bool hasInputSession() const { notImplemented(); return false; }
 
     virtual void setHardwareKeyboardAttached(bool) { }
+    virtual void setShowKeyboardAfterElementFocusDelay(double) { }
 
     virtual void setKeyboardInputModeIdentifier(JSStringRef) { notImplemented(); }
     virtual void setFocusStartsInputSessionPolicy(JSStringRef) { notImplemented(); }

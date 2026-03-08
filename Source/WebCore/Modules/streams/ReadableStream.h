@@ -25,7 +25,7 @@
 
 #pragma once
 
-#include "ContextDestructionObserver.h"
+#include "ActiveDOMObject.h"
 #include "ExceptionOr.h"
 #include "InternalReadableStream.h"
 #include "JSValueInWrappedObject.h"
@@ -46,6 +46,7 @@ class DOMPromise;
 class DeferredPromise;
 class InternalReadableStream;
 class JSDOMGlobalObject;
+class MessagePort;
 class ReadableStreamBYOBReader;
 class ReadableStreamDefaultReader;
 class ReadableStreamReadRequest;
@@ -55,9 +56,13 @@ class WritableStream;
 struct StreamPipeOptions;
 struct UnderlyingSource;
 
-using ReadableStreamReader = Variant<RefPtr<ReadableStreamDefaultReader>, RefPtr<ReadableStreamBYOBReader>>;
+using ReadableStreamReader = Variant<Ref<ReadableStreamDefaultReader>, Ref<ReadableStreamBYOBReader>>;
 
-class ReadableStream : public RefCounted<ReadableStream>, public ContextDestructionObserver {
+struct DetachedReadableStream {
+    Ref<MessagePort> readableStreamPort;
+};
+
+class ReadableStream : public RefCounted<ReadableStream>, public ActiveDOMObject {
 public:
     enum class ReaderMode { Byob };
     struct GetReaderOptions {
@@ -80,9 +85,13 @@ public:
 
     virtual ~ReadableStream();
 
-    // ContextDestructionObserver.
+    ExceptionOr<DetachedReadableStream> runTransferSteps(JSDOMGlobalObject&);
+    static ExceptionOr<Ref<ReadableStream>> runTransferReceivingSteps(JSDOMGlobalObject&, DetachedReadableStream&&);
+
+    // ActiveDOMObject.
     void ref() const final { RefCounted::ref(); }
     void deref() const final { RefCounted::deref(); }
+    void stop() final;
 
     Ref<DOMPromise> cancelForBindings(JSDOMGlobalObject&, JSC::JSValue);
     ExceptionOr<ReadableStreamReader> getReader(JSDOMGlobalObject&, const GetReaderOptions&);
@@ -93,6 +102,7 @@ public:
 
     void lock();
     bool isLocked() const;
+    bool canTransfer() const;
     WEBCORE_EXPORT bool isDisturbed() const;
 
     Ref<DOMPromise> cancel(JSDOMGlobalObject&, JSC::JSValue);
@@ -101,14 +111,14 @@ public:
     InternalReadableStream* internalReadableStream() { return m_internalReadableStream.get(); }
 
     void setDefaultReader(ReadableStreamDefaultReader*);
-    ReadableStreamDefaultReader* defaultReader();
+    ReadableStreamDefaultReader* NODELETE defaultReader();
 
     bool hasByteStreamController() { return !!m_controller; }
     ReadableByteStreamController* controller() { return m_controller.get(); }
     RefPtr<ReadableByteStreamController> protectedController() { return m_controller.get(); }
 
     void setByobReader(ReadableStreamBYOBReader*);
-    ReadableStreamBYOBReader* byobReader();
+    ReadableStreamBYOBReader* NODELETE byobReader();
     void fulfillReadIntoRequest(JSDOMGlobalObject&, RefPtr<JSC::ArrayBufferView>&&, bool done);
 
     void fulfillReadRequest(JSDOMGlobalObject&, RefPtr<JSC::ArrayBufferView>&&, bool done);

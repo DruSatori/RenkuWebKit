@@ -1140,7 +1140,7 @@ void InspectorInstrumentation::didEnableExtensionImpl(InstrumentingAgents& instr
 void InspectorInstrumentation::willDestroyWebGLProgram(WebGLProgram& program)
 {
     FAST_RETURN_IF_NO_FRONTENDS(void());
-    if (RefPtr agents = instrumentingAgents(program.protectedScriptExecutionContext().get()))
+    if (RefPtr agents = instrumentingAgents(protect(program.scriptExecutionContext()).get()))
         willDestroyWebGLProgramImpl(*agents, program);
 }
 
@@ -1368,7 +1368,7 @@ InstrumentingAgents* InspectorInstrumentation::instrumentingAgents(ScriptExecuti
 {
     // Using RefPtr makes us hit the m_inRemovedLastRefFunction assert.
     if (WeakPtr document = dynamicDowncast<Document>(context))
-        return instrumentingAgents(document->protectedPage().get());
+        return instrumentingAgents(protect(document->page()).get());
     if (RefPtr workerOrWorkletGlobal = dynamicDowncast<WorkerOrWorkletGlobalScope>(context))
         return &instrumentingAgents(*workerOrWorkletGlobal);
     return nullptr;

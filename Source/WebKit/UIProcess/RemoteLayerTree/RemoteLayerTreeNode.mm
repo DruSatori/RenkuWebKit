@@ -110,7 +110,7 @@ void RemoteLayerTreeNode::detachFromParent()
     removeInteractionRegionsContainer();
 #endif
 #if PLATFORM(IOS_FAMILY)
-    if (auto view = uiView()) {
+    if (RetainPtr view = uiView()) {
         [view removeFromSuperview];
         return;
     }
@@ -138,12 +138,12 @@ void RemoteLayerTreeNode::applyBackingStore(RemoteLayerTreeHost* host, RemoteLay
     if (asyncContentsIdentifier() && properties.contentsRenderingResourceIdentifier() && *asyncContentsIdentifier() >= *properties.contentsRenderingResourceIdentifier())
         return;
 
-    UIView* hostingView = nil;
+    RetainPtr<UIView> hostingView;
 #if PLATFORM(IOS_FAMILY)
     hostingView = uiView();
 #endif
 
-    properties.applyBackingStoreToNode(*this, host->replayDynamicContentScalingDisplayListsIntoBackingStore(), hostingView);
+    properties.applyBackingStoreToNode(*this, host->replayDynamicContentScalingDisplayListsIntoBackingStore(), hostingView.get());
 
     if (auto identifier = properties.contentsRenderingResourceIdentifier())
         setAsyncContentsIdentifier(*identifier);
@@ -288,7 +288,7 @@ NSString *RemoteLayerTreeNode::appendLayerDescription(NSString *description, CAL
 void RemoteLayerTreeNode::addToHostingNode(RemoteLayerTreeNode& hostingNode)
 {
 #if PLATFORM(IOS_FAMILY)
-    [hostingNode.uiView() addSubview:uiView()];
+    [protect(hostingNode.uiView()) addSubview:protect(uiView()).get()];
 #else
     [protect(hostingNode.layer()) addSublayer:protect(layer()).get()];
 #endif
@@ -297,7 +297,7 @@ void RemoteLayerTreeNode::addToHostingNode(RemoteLayerTreeNode& hostingNode)
 void RemoteLayerTreeNode::removeFromHostingNode()
 {
 #if PLATFORM(IOS_FAMILY)
-    [uiView() removeFromSuperview];
+    [protect(uiView()) removeFromSuperview];
 #else
     [protect(layer()) removeFromSuperlayer];
 #endif

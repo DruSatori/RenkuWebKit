@@ -921,12 +921,12 @@ private:
                     lastIndex = regExpObjectNode->child1()->asUInt32();
 
                 MatchResult result;
-                Vector<int> ovector;
+                Vector<int> ovector(regExp->offsetVectorSize());
                 // We have to call the kind of match function that the main thread would have called.
                 // Otherwise, we might not have the desired Yarr code compiled, and the match will fail.
                 if (m_node->op() == RegExpExec || m_node->op() == RegExpExecNonGlobalOrSticky) {
                     int position;
-                    if (!regExp->matchConcurrently(vm(), string, lastIndex, position, ovector)) {
+                    if (!regExp->matchConcurrently(vm(), string, lastIndex, position, ovector.mutableSpan())) {
                         dataLogLnIf(verbose, "Giving up because match failed.");
                         return false;
                     }
@@ -958,8 +958,9 @@ private:
                         resultArray.append(string.substring(result.start, result.end - result.start));
                         for (unsigned i = 1; i <= regExp->numSubpatterns(); ++i) {
                             int start = ovector[2 * i];
-                            if (start >= 0)
-                                resultArray.append(string.substring(start, ovector[2 * i + 1] - start));
+                            int end = ovector[2 * i + 1];
+                            if (start >= 0 && end >= start)
+                                resultArray.append(string.substring(start, end - start));
                             else
                                 resultArray.append(String());
                         }
@@ -1208,7 +1209,7 @@ private:
             bool ok = true;
             do {
                 MatchResult result;
-                Vector<int> ovector;
+                Vector<int> ovector(regExp->offsetVectorSize());
                 // Model which version of match() is called by the main thread.
                 if (replace.isEmpty() && regExp->global()) {
                     if (!regExp->matchConcurrently(vm(), string, startPosition, result)) {
@@ -1217,11 +1218,11 @@ private:
                     }
                 } else {
                     int position;
-                    if (!regExp->matchConcurrently(vm(), string, startPosition, position, ovector)) {
+                    if (!regExp->matchConcurrently(vm(), string, startPosition, position, ovector.mutableSpan())) {
                         ok = false;
                         break;
                     }
-                    
+
                     result.start = position;
                     result.end = ovector[1];
                 }
@@ -1390,7 +1391,10 @@ private:
             break;
         }
 
-        case StringStartsWith: {
+        case StringStartsWith:
+        case StringEndsWith: {
+            bool isStartsWith = m_node->op() == StringStartsWith;
+
             Node* stringNode = m_node->child1().node();
             String string = stringNode->tryGetString(m_graph);
             if (!string)
@@ -1400,22 +1404,29 @@ private:
             if (!searchString)
                 break;
 
-            unsigned startPosition = 0;
+            unsigned position = isStartsWith ? 0 : string.length();
             if (m_node->child3()) {
                 if (!m_node->child3()->isInt32Constant())
                     break;
                 int32_t pos = m_node->child3()->asInt32();
                 if (pos < 0)
-                    startPosition = 0;
+                    position = 0;
                 else
-                    startPosition = std::min<unsigned>(pos, string.length());
+                    position = std::min<unsigned>(pos, string.length());
             }
 
             bool result;
-            if (!startPosition)
-                result = string.startsWith(searchString);
-            else
-                result = string.hasInfixStartingAt(searchString, startPosition);
+            if (isStartsWith) {
+                if (!position)
+                    result = string.startsWith(searchString);
+                else
+                    result = string.hasInfixStartingAt(searchString, position);
+            } else {
+                if (position == string.length())
+                    result = string.endsWith(searchString);
+                else
+                    result = string.hasInfixEndingAt(searchString, position);
+            }
 
             m_changed = true;
             m_insertionSet.insertNode(m_nodeIndex, SpecNone, Check, m_node->origin, m_node->children.justChecks());

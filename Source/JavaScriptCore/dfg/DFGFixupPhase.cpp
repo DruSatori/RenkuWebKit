@@ -132,7 +132,20 @@ private:
             fixupArithDivInt32(node, leftChild, rightChild);
             return;
         }
-        
+
+        if ((node->op() == ArithMod || node->op() == ValueMod) && m_graph.modShouldSpeculateInt52(node)) {
+            fixEdge<Int52RepUse>(leftChild);
+            fixEdge<Int52RepUse>(rightChild);
+            if (bytecodeCanIgnoreNaNAndInfinity(node->arithNodeFlags()) && bytecodeCanIgnoreNegativeZero(node->arithNodeFlags()))
+                node->setArithMode(Arith::Unchecked);
+            else if (bytecodeCanIgnoreNegativeZero(node->arithNodeFlags()))
+                node->setArithMode(Arith::CheckOverflow);
+            else
+                node->setArithMode(Arith::CheckOverflowAndNegativeZero);
+            node->setResult(NodeResultInt52);
+            return;
+        }
+
         fixDoubleOrBooleanEdge(leftChild);
         fixDoubleOrBooleanEdge(rightChild);
         node->setResult(NodeResultDouble);
@@ -1109,7 +1122,8 @@ private:
             break;
         }
 
-        case StringStartsWith: {
+        case StringStartsWith:
+        case StringEndsWith: {
             fixEdge<StringUse>(node->child1());
             fixEdge<StringUse>(node->child2());
             if (node->child3())
@@ -2914,7 +2928,6 @@ private:
 
         case CreateRest: {
             watchHavingABadTime(node);
-            fixEdge<Int32Use>(node->child1());
             break;
         }
 
@@ -3089,6 +3102,11 @@ private:
                 ASSERT(node->child1().useKind() == SetObjectUse);
                 fixEdge<SetObjectUse>(node->child1());
             }
+            break;
+        }
+
+        case GetRegExpFlag: {
+            fixEdge<RegExpObjectUse>(node->child1());
             break;
         }
 
@@ -3485,7 +3503,6 @@ private:
         case GetCallee:
         case GetArgumentCountIncludingThis:
         case SetArgumentCountIncludingThis:
-        case GetRestLength:
         case GetArgument:
         case Flush:
         case PhantomLocal:
@@ -3508,8 +3525,6 @@ private:
         case TailCallInlinedCallerWasm:
         case ProfileControlFlow:
         case NewObject:
-        case NewGenerator:
-        case NewAsyncGenerator:
         case NewInternalFieldObject:
         case NewRegExp:
         case NewMap:

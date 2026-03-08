@@ -52,10 +52,12 @@ dictionary TextExtractionTestOptions {
     boolean includeEventListeners = false;
     boolean includeAccessibilityAttributes = false;
     boolean includeTextInAutoFilledControls = false;
+    boolean includeOffscreenPasswordFields = false;
     boolean mergeParagraphs = false;
     boolean skipNearlyTransparentContent = false;
     DOMString outputFormat;
     object dataDetectorTypes;
+    DOMString wordLimitPolicy;
 };
 
 dictionary TextExtractionInteractionOptions {
@@ -422,6 +424,7 @@ interface UIScriptController {
     readonly attribute boolean isWebContentFirstResponder;
 
     undefined setHardwareKeyboardAttached(boolean attached);
+    undefined setShowKeyboardAfterElementFocusDelay(double delay);
 
     undefined setWebViewEditable(boolean editable);
 

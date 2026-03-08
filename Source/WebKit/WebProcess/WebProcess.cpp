@@ -800,17 +800,6 @@ bool WebProcess::areAllPagesSuspended() const
     return true;
 }
 
-void WebProcess::updateIsWebTransportEnabled()
-{
-    for (auto& page : m_pageMap.values()) {
-        if (page->isWebTransportEnabled()) {
-            m_isWebTransportEnabled = true;
-            return;
-        }
-    }
-    m_isWebTransportEnabled = false;
-}
-
 void WebProcess::updateIsBroadcastChannelEnabled()
 {
     if (m_isBroadcastChannelEnabled)
@@ -958,7 +947,7 @@ void WebProcess::setDefaultRequestTimeoutInterval(double timeoutInterval)
 
 void WebProcess::setAlwaysUsesComplexTextCodePath(bool alwaysUseComplexText)
 {
-    WebCore::FontCascade::setCodePath(alwaysUseComplexText ? WebCore::FontCascade::CodePath::Complex : WebCore::FontCascade::CodePath::Auto);
+    WebCore::FontCascade::setForcedCodePath(alwaysUseComplexText ? Markable(WebCore::FontCascade::CodePath::Complex) : std::nullopt);
 }
 
 void WebProcess::setDisableFontSubpixelAntialiasingForTesting(bool disable)
@@ -1039,7 +1028,6 @@ void WebProcess::createWebPage(PageIdentifier pageID, WebPageCreationParameters&
         // Balanced by an enableTermination in removeWebPage.
         disableTermination();
         updateCPULimit();
-        updateIsWebTransportEnabled();
         updateIsBroadcastChannelEnabled();
 
 #if OS(LINUX)
@@ -1070,7 +1058,6 @@ void WebProcess::removeWebPage(PageIdentifier pageID)
 
     enableTermination();
     updateCPULimit();
-    updateIsWebTransportEnabled();
     updateIsBroadcastChannelEnabled();
 
 #if OS(LINUX)
@@ -2201,9 +2188,9 @@ void WebProcess::setBackForwardCacheCapacity(unsigned capacity)
     BackForwardCache::singleton().setMaxSize(capacity);
 }
 
-void WebProcess::clearCachedPage(BackForwardItemIdentifier backForwardItemID, CompletionHandler<void()>&& completionHandler)
+void WebProcess::clearCachedPage(BackForwardFrameItemIdentifier backForwardFrameItemID, CompletionHandler<void()>&& completionHandler)
 {
-    BackForwardCache::singleton().remove(backForwardItemID);
+    BackForwardCache::singleton().remove(backForwardFrameItemID);
     completionHandler();
 }
 

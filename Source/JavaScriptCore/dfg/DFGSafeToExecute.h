@@ -198,7 +198,6 @@ bool safeToExecute(AbstractStateType& state, Graph& graph, Node* node, bool igno
     case IdentityWithProfile:
     case GetCallee:
     case GetArgumentCountIncludingThis:
-    case GetRestLength:
     case GetLocal:
     case GetStack:
     case ExitOK:
@@ -324,6 +323,7 @@ bool safeToExecute(AbstractStateType& state, Graph& graph, Node* node, bool igno
     case MapGet:
     case LoadMapValue:
     case MapOrSetSize:
+    case GetRegExpFlag:
     case MapStorage:
     case MapStorageOrSentinel:
     case MapIterationNext:
@@ -347,6 +347,7 @@ bool safeToExecute(AbstractStateType& state, Graph& graph, Node* node, bool igno
     case NumberIsSafeInteger:
     case StringIndexOf:
     case StringStartsWith:
+    case StringEndsWith:
         return true;
 
     case GlobalIsFinite:
@@ -652,8 +653,6 @@ bool safeToExecute(AbstractStateType& state, Graph& graph, Node* node, bool igno
     case CallForwardVarargs:
     case ConstructForwardVarargs:
     case NewObject:
-    case NewGenerator:
-    case NewAsyncGenerator:
     case NewArray:
     case NewArrayWithSize:
     case NewArrayWithButterfly:

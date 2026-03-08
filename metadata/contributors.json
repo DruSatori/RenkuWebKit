@@ -2399,6 +2399,14 @@
    },
    {
       "emails" : [
+         "stockley@apple.com",
+         "david@stockley.me"
+      ],
+      "github" : "WDUK",
+      "name" : "David Stockley"
+   },
+   {
+      "emails" : [
          "davidtranhq@gmail.com",
          "david_tran5@apple.com",
          "dtran253@uwo.ca"
@@ -6893,7 +6901,8 @@
          "pfuachie2@apple.com"
       ],
       "github" : "phinny01",
-      "name" : "Phinehas Fuachie"
+      "name" : "Phinehas Fuachie",
+      "status" : "committer"
    },
    {
       "emails" : [
@@ -7302,7 +7311,8 @@
       "name" : "Ronan Turner",
       "nicks" : [
          "ronan-apple"
-      ]
+      ],
+      "status" : "committer"
    },
    {
       "emails" : [

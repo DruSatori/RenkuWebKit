@@ -57,16 +57,20 @@
 #include "JSImageData.h"
 #include "JSMediaSourceHandle.h"
 #include "JSMediaStreamTrack.h"
+#include "JSMediaStreamTrackHandle.h"
 #include "JSMessagePort.h"
 #include "JSNavigator.h"
 #include "JSRTCCertificate.h"
 #include "JSRTCDataChannel.h"
 #include "JSRTCEncodedAudioFrame.h"
 #include "JSRTCEncodedVideoFrame.h"
+#include "JSReadableStream.h"
+#include "JSTransformStream.h"
 #include "JSWebCodecsAudioData.h"
 #include "JSWebCodecsEncodedAudioChunk.h"
 #include "JSWebCodecsEncodedVideoChunk.h"
 #include "JSWebCodecsVideoFrame.h"
+#include "JSWritableStream.h"
 #include "ScriptExecutionContext.h"
 #include "SharedBuffer.h"
 #include "WebCodecsEncodedAudioChunk.h"
@@ -258,6 +262,12 @@ enum SerializationTag {
     RTCEncodedAudioFrameTag = 62,
     RTCEncodedVideoFrameTag = 63,
 #endif
+#if ENABLE(MEDIA_STREAM)
+    MediaStreamTrackHandleTag = 64,
+#endif
+    ReadableStreamTag = 65,
+    WritableStreamTag = 66,
+    TransformStreamTag = 67,
     ErrorTag = 255
 };
 
@@ -357,6 +367,7 @@ static ASCIILiteral name(SerializationTag tag)
 #endif
 #if ENABLE(MEDIA_STREAM)
     case MediaStreamTrackTag: return "MediaStreamTrackTag"_s;
+    case MediaStreamTrackHandleTag: return "MediaStreamTrackHandleTag"_s;
 #endif
 #if ENABLE(MEDIA_SOURCE_IN_WORKERS)
     case MediaSourceHandleTransferTag: return "MediaSourceHandleTransferTag"_s;
@@ -365,6 +376,9 @@ static ASCIILiteral name(SerializationTag tag)
     case RTCEncodedAudioFrameTag: return "RTCEncodedAudioFrameTag"_s;
     case RTCEncodedVideoFrameTag: return "RTCEncodedVideoFrameTag"_s;
 #endif
+    case ReadableStreamTag: return "ReadableStreamTag"_s;
+    case WritableStreamTag: return "WritableStreamTag"_s;
+    case TransformStreamTag : return "TransformStreamTag"_s;
     case ErrorTag: return "ErrorTag"_s;
     }
     return "<unknown tag>"_s;
@@ -504,6 +518,7 @@ static bool isTypeExposedToGlobalObject(JSC::JSGlobalObject& globalObject, Seria
 #endif
 #if ENABLE(MEDIA_STREAM)
     case MediaStreamTrackTag:
+    case MediaStreamTrackHandleTag:
 #endif
 #if ENABLE(MEDIA_SOURCE_IN_WORKERS)
     case MediaSourceHandleTransferTag:
@@ -514,6 +529,9 @@ static bool isTypeExposedToGlobalObject(JSC::JSGlobalObject& globalObject, Seria
 #if ENABLE(WEB_RTC)
     case RTCEncodedVideoFrameTag:
 #endif
+    case ReadableStreamTag:
+    case WritableStreamTag:
+    case TransformStreamTag:
         break;
     }
     return false;
@@ -828,6 +846,9 @@ static_assert(TerminatorTag > MAX_ARRAY_INDEX);
  *    | MediaSourceHandleTransferTag <identifier:uint32_t>
  *    | RTCEncodedAudioFrameTag <identifier:uint32_t>
  *    | RTCEncodedVideoFrameTag <identifier:uint32_t>
+ *    | ReadableStreamTag <identifier:uint32_t><messagePortIdentifier:uint32_t>
+ *    | WritableStreamTag <identifier:uint32_t><messagePortIdentifier:uint32_t>
+ *    | TransformStreamTag <identifier:uint32_t><messagePortIdentifiers:uint32_t>
  *
  * Inside certificate, data is serialized in this format as per spec:
  *
@@ -955,7 +976,10 @@ static_assert(TerminatorTag > MAX_ARRAY_INDEX);
  *      | DestinationColorSpaceLinearDisplayP3Tag
  */
 
-using DeserializationResult = std::pair<JSC::JSValue, SerializationReturnCode>;
+struct DeserializationResult {
+    JSC::JSValue value;
+    SerializationReturnCode code;
+};
 
 class CloneBase {
     WTF_FORBID_HEAP_ALLOCATION;
@@ -1061,6 +1085,11 @@ template <> bool writeLittleEndian<uint8_t>(Vector<uint8_t>& buffer, std::span<c
     return true;
 }
 
+Ref<SerializedScriptValue> SerializedScriptValue::createFromWireBytes(Vector<uint8_t>&& data)
+{
+    return adoptRef(*new SerializedScriptValue(WTF::move(data), { }));
+}
+
 class CloneSerializer;
 #if ASSERT_ENABLED
 static void validateSerializedResult(CloneSerializer&, SerializationReturnCode, Vector<uint8_t>& result, JSGlobalObject*, Vector<Ref<MessagePort>>&, ArrayBufferContentsArray&, ArrayBufferContentsArray& sharedBuffers, Vector<Ref<MessagePort>>&);
@@ -1087,6 +1116,7 @@ public:
 #endif
 #if ENABLE(MEDIA_STREAM)
         Vector<RefPtr<MediaStreamTrack>> dummyMediaStreamTracks;
+        Vector<RefPtr<MediaStreamTrackHandle>> dummyMediaStreamTrackHandles;
 #endif
 #if ENABLE(WEBASSEMBLY)
         WasmModuleArray dummyModules;
@@ -1106,6 +1136,9 @@ public:
 #if ENABLE(WEB_RTC)
             { }, dummyRTCEncodedAudioFrames, dummyRTCEncodedVideoFrames,
 #endif
+            { },
+            { },
+            { },
 #if ENABLE(MEDIA_SOURCE_IN_WORKERS)
             { },
 #endif
@@ -1117,6 +1150,7 @@ public:
 #endif
 #if ENABLE(MEDIA_STREAM)
             dummyMediaStreamTracks,
+            dummyMediaStreamTrackHandles,
 #endif
 #if ENABLE(WEBASSEMBLY)
             dummyModules,
@@ -1138,6 +1172,9 @@ public:
             Vector<RefPtr<RTCEncodedAudioFrame>>& serializedRTCEncodedAudioFrames,
             Vector<RefPtr<RTCEncodedVideoFrame>>& serializedRTCEncodedVideoFrames,
 #endif
+            const Vector<Ref<ReadableStream>>& readableStreams,
+            const Vector<Ref<WritableStream>>& writableStreams,
+            const Vector<Ref<TransformStream>>& transformStreams,
 #if ENABLE(MEDIA_SOURCE_IN_WORKERS)
             const Vector<Ref<MediaSourceHandle>>& mediaSourceHandles,
 #endif
@@ -1149,6 +1186,7 @@ public:
 #endif
 #if ENABLE(MEDIA_STREAM)
             Vector<RefPtr<MediaStreamTrack>>& serializedMediaStreamTracks,
+            Vector<RefPtr<MediaStreamTrackHandle>>& serializedMediaStreamTrackHandles,
 #endif
 #if ENABLE(WEBASSEMBLY)
             WasmModuleArray& wasmModules,
@@ -1173,6 +1211,9 @@ public:
             serializedRTCEncodedAudioFrames,
             serializedRTCEncodedVideoFrames,
 #endif
+            readableStreams,
+            writableStreams,
+            transformStreams,
 #if ENABLE(MEDIA_SOURCE_IN_WORKERS)
             mediaSourceHandles,
 #endif
@@ -1184,6 +1225,7 @@ public:
 #endif
 #if ENABLE(MEDIA_STREAM)
             serializedMediaStreamTracks,
+            serializedMediaStreamTrackHandles,
 #endif
 #if ENABLE(WEBASSEMBLY)
             wasmModules,
@@ -1235,6 +1277,9 @@ private:
             Vector<RefPtr<RTCEncodedAudioFrame>>& serializedRTCEncodedAudioFrames,
             Vector<RefPtr<RTCEncodedVideoFrame>>& serializedRTCEncodedVideoFrames,
 #endif
+            const Vector<Ref<ReadableStream>>& readableStreams,
+            const Vector<Ref<WritableStream>>& writableStreams,
+            const Vector<Ref<TransformStream>>& transformStreams,
 #if ENABLE(MEDIA_SOURCE_IN_WORKERS)
             const Vector<Ref<MediaSourceHandle>>& mediaSourceHandles,
 #endif
@@ -1246,6 +1291,7 @@ private:
 #endif
 #if ENABLE(MEDIA_STREAM)
             Vector<RefPtr<MediaStreamTrack>>& serializedMediaStreamTracks,
+            Vector<RefPtr<MediaStreamTrackHandle>>& serializedMediaStreamTrackHandles,
 #endif
 #if ENABLE(WEBASSEMBLY)
             WasmModuleArray& wasmModules,
@@ -1277,6 +1323,7 @@ private:
 #endif
 #if ENABLE(MEDIA_STREAM)
         , m_serializedMediaStreamTracks(serializedMediaStreamTracks)
+        , m_serializedMediaStreamTrackHandles(serializedMediaStreamTrackHandles)
 #endif
         , m_forStorage(forStorage)
     {
@@ -1290,6 +1337,9 @@ private:
 #if ENABLE(WEB_RTC)
         fillTransferMap(rtcDataChannels, m_transferredRTCDataChannels);
 #endif
+        fillTransferMap(readableStreams, m_transferredReadableStreams);
+        fillTransferMap(writableStreams, m_transferredWritableStreams);
+        fillTransferMap(transformStreams, m_transferredTransformStreams);
 #if ENABLE(MEDIA_SOURCE_IN_WORKERS)
         fillTransferMap(mediaSourceHandles, m_transferredMediaSourceHandles);
 #endif
@@ -1626,7 +1676,7 @@ private:
         else
             write(DOMPointReadOnlyTag);
 
-        dumpDOMPoint(jsCast<JSDOMPointReadOnly*>(obj)->protectedWrapped());
+        dumpDOMPoint(protect(jsCast<JSDOMPointReadOnly*>(obj)->wrapped()));
     }
 
     void dumpDOMRect(JSObject* obj)
@@ -1761,7 +1811,7 @@ private:
         } else if (m_context == SerializationContext::CloneAcrossWorlds) {
             write(InMemoryOffscreenCanvasTag);
             write(static_cast<uint32_t>(m_inMemoryOffscreenCanvases.size()));
-            m_inMemoryOffscreenCanvases.append(jsCast<JSOffscreenCanvas*>(obj)->protectedWrapped());
+            m_inMemoryOffscreenCanvases.append(protect(jsCast<JSOffscreenCanvas*>(obj)->wrapped()));
             return;
         }
 
@@ -1808,6 +1858,42 @@ private:
         write(static_cast<uint32_t>(index));
     }
 #endif
+    void dumpReadableStream(JSObject* obj, SerializationReturnCode& code)
+    {
+        auto index = m_transferredReadableStreams.find(obj);
+        if (index != m_transferredReadableStreams.end()) {
+            write(ReadableStreamTag);
+            write(index->value + 1);
+            write(m_transferredMessagePorts.size() + index->value);
+            return;
+        }
+
+        code = SerializationReturnCode::DataCloneError;
+    }
+    void dumpWritableStream(JSObject* obj, SerializationReturnCode& code)
+    {
+        auto index = m_transferredWritableStreams.find(obj);
+        if (index != m_transferredWritableStreams.end()) {
+            write(WritableStreamTag);
+            write(index->value + 1);
+            write(m_transferredMessagePorts.size() + m_transferredReadableStreams.size() + index->value);
+            return;
+        }
+
+        code = SerializationReturnCode::DataCloneError;
+    }
+    void dumpTransformStream(JSObject* obj, SerializationReturnCode& code)
+    {
+        auto index = m_transferredTransformStreams.find(obj);
+        if (index != m_transferredTransformStreams.end()) {
+            write(TransformStreamTag);
+            write(index->value + 1);
+            write(m_transferredMessagePorts.size() + m_transferredReadableStreams.size() + m_transferredWritableStreams.size() + + 2 * index->value);
+            return;
+        }
+
+        code = SerializationReturnCode::DataCloneError;
+    }
 #if ENABLE(WEB_CODECS)
     void dumpWebCodecsEncodedVideoChunk(JSObject* obj)
     {
@@ -1881,6 +1967,19 @@ private:
         }
 
         write(MediaStreamTrackTag);
+        write(static_cast<uint32_t>(index));
+    }
+    void dumpMediaStreamTrackHandle(JSObject* obj)
+    {
+        Ref handle = jsCast<JSMediaStreamTrackHandle*>(obj)->wrapped();
+
+        auto index = m_serializedMediaStreamTrackHandles.find(handle.ptr());
+        if (index == notFound) {
+            index = m_serializedMediaStreamTrackHandles.size();
+            m_serializedMediaStreamTrackHandles.append(WTF::move(handle));
+        }
+
+        write(MediaStreamTrackHandleTag);
         write(static_cast<uint32_t>(index));
     }
 #endif
@@ -2016,7 +2115,7 @@ private:
                     return true;
                 }
                 write(dataLength);
-                write(data->data().protectedArrayBufferView()->span());
+                write(protect(data->data().arrayBufferView())->span());
                 write(data->colorSpace());
                 return true;
             }
@@ -2050,7 +2149,7 @@ private:
                 } else if (m_context == SerializationContext::CloneAcrossWorlds) {
                     write(InMemoryMessagePortTag);
                     write(static_cast<uint32_t>(m_inMemoryMessagePorts.size()));
-                    m_inMemoryMessagePorts.append(jsCast<JSMessagePort*>(obj)->protectedWrapped());
+                    m_inMemoryMessagePorts.append(protect(jsCast<JSMessagePort*>(obj)->wrapped()));
                     return true;
                 }
                 // MessagePort object could not be found in transferred message ports
@@ -2208,6 +2307,18 @@ private:
                 return true;
             }
 #endif
+            if (obj->inherits<JSReadableStream>()) {
+                dumpReadableStream(obj, code);
+                return true;
+            }
+            if (obj->inherits<JSWritableStream>()) {
+                dumpWritableStream(obj, code);
+                return true;
+            }
+            if (obj->inherits<JSTransformStream>()) {
+                dumpTransformStream(obj, code);
+                return true;
+            }
             if (obj->inherits<JSDOMException>()) {
                 dumpDOMException(obj, code);
                 return true;
@@ -2241,6 +2352,12 @@ private:
                 if (m_forStorage == SerializationForStorage::Yes)
                     return false;
                 dumpMediaStreamTrack(obj);
+                return true;
+            }
+            if (obj->inherits<JSMediaStreamTrackHandle>()) {
+                if (m_forStorage == SerializationForStorage::Yes)
+                    return false;
+                dumpMediaStreamTrackHandle(obj);
                 return true;
             }
 #endif
@@ -2760,6 +2877,9 @@ private:
     Vector<RefPtr<RTCEncodedAudioFrame>>& m_serializedRTCEncodedAudioFrames;
     Vector<RefPtr<RTCEncodedVideoFrame>>& m_serializedRTCEncodedVideoFrames;
 #endif
+    ObjectPoolMap m_transferredReadableStreams;
+    ObjectPoolMap m_transferredWritableStreams;
+    ObjectPoolMap m_transferredTransformStreams;
 #if ENABLE(MEDIA_SOURCE_IN_WORKERS)
     ObjectPoolMap m_transferredMediaSourceHandles;
 #endif
@@ -2785,6 +2905,7 @@ private:
 #endif
 #if ENABLE(MEDIA_STREAM)
     Vector<RefPtr<MediaStreamTrack>>& m_serializedMediaStreamTracks;
+    Vector<RefPtr<MediaStreamTrackHandle>>& m_serializedMediaStreamTrackHandles;
 #endif
     SerializationForStorage m_forStorage;
 
@@ -3081,7 +3202,7 @@ public:
         return str;
     }
 
-    static DeserializationResult deserialize(JSGlobalObject* lexicalGlobalObject, JSGlobalObject* globalObject, const Vector<Ref<MessagePort>>& messagePorts, Vector<std::optional<DetachedImageBitmap>>&& detachedImageBitmaps
+    static DeserializationResult deserialize(JSGlobalObject* lexicalGlobalObject, JSGlobalObject* globalObject, Vector<Ref<MessagePort>>& messagePorts, Vector<std::optional<DetachedImageBitmap>>&& detachedImageBitmaps
 #if ENABLE(OFFSCREEN_CANVAS_IN_WORKERS)
         , Vector<std::unique_ptr<DetachedOffscreenCanvas>>&& detachedOffscreenCanvases
         , const Vector<Ref<OffscreenCanvas>>& inMemoryOffscreenCanvases
@@ -3108,11 +3229,13 @@ public:
 #endif
 #if ENABLE(MEDIA_STREAM)
         , Vector<std::unique_ptr<MediaStreamTrackDataHolder>>&& serializedMediaStreamTracks
+        , Vector<std::unique_ptr<MediaStreamTrackHandle::DataHolder>>&& serializedMediaStreamTrackHandles
 #endif
+        , uint64_t exposedMessagePortCount
         )
     {
         if (!buffer.size())
-            return std::make_pair(jsNull(), SerializationReturnCode::UnspecifiedError);
+            return { jsNull(), SerializationReturnCode::UnspecifiedError };
         CloneDeserializer deserializer(lexicalGlobalObject, globalObject, messagePorts, arrayBufferContentsArray, buffer, blobURLs, blobFilePaths, sharedBuffers, WTF::move(detachedImageBitmaps)
 #if ENABLE(OFFSCREEN_CANVAS_IN_WORKERS)
             , WTF::move(detachedOffscreenCanvases)
@@ -3139,14 +3262,15 @@ public:
 #endif
 #if ENABLE(MEDIA_STREAM)
             , WTF::move(serializedMediaStreamTracks)
+            , WTF::move(serializedMediaStreamTrackHandles)
 #endif
             );
         if (!deserializer.isValid())
-            return std::make_pair(JSValue(), SerializationReturnCode::ValidationError);
-        
+            return { JSValue(), SerializationReturnCode::ValidationError };
+
         auto result = deserializer.deserialize();
         // Deserialize again if data may have wrong version number, see rdar://118775332.
-        if (result.second != SerializationReturnCode::SuccessfullyCompleted && deserializer.shouldRetryWithVersionUpgrade()) [[unlikely]] {
+        if (result.code != SerializationReturnCode::SuccessfullyCompleted && deserializer.shouldRetryWithVersionUpgrade()) [[unlikely]] {
         CloneDeserializer newDeserializer(lexicalGlobalObject, globalObject, messagePorts, arrayBufferContentsArray, buffer, blobURLs, blobFilePaths, sharedBuffers, deserializer.takeDetachedImageBitmaps()
 #if ENABLE(OFFSCREEN_CANVAS_IN_WORKERS)
             , deserializer.takeDetachedOffscreenCanvases()
@@ -3173,11 +3297,16 @@ public:
 #endif
 #if ENABLE(MEDIA_STREAM)
             , deserializer.takeSerializedMediaStreamTracks()
+            , deserializer.takeSerializedMediaStreamTrackHandles()
 #endif
             );
             newDeserializer.upgradeVersion();
             result = newDeserializer.deserialize();
         }
+
+        if (messagePorts.size() > exposedMessagePortCount)
+            messagePorts.resize(exposedMessagePortCount);
+
         return result;
     }
 
@@ -3247,6 +3376,7 @@ private:
 #endif
 #if ENABLE(MEDIA_STREAM)
         , Vector<std::unique_ptr<MediaStreamTrackDataHolder>>&& serializedMediaStreamTracks = { }
+        , Vector<std::unique_ptr<MediaStreamTrackHandle::DataHolder>>&& serializedMediaStreamTrackHandles = { }
 #endif
         )
         : CloneBase(lexicalGlobalObject)
@@ -3296,6 +3426,8 @@ private:
 #if ENABLE(MEDIA_STREAM)
         , m_serializedMediaStreamTracks(WTF::move(serializedMediaStreamTracks))
         , m_mediaStreamTracks(m_serializedMediaStreamTracks.size())
+        , m_serializedMediaStreamTrackHandles(WTF::move(serializedMediaStreamTrackHandles))
+        , m_mediaStreamTrackHandles(m_serializedMediaStreamTrackHandles.size())
 #endif
     {
         unsigned version;
@@ -3331,6 +3463,7 @@ private:
 #endif
 #if ENABLE(MEDIA_STREAM)
         , Vector<std::unique_ptr<MediaStreamTrackDataHolder>>&& serializedMediaStreamTracks = { }
+        , Vector<std::unique_ptr<MediaStreamTrackHandle::DataHolder>>&& serializedMediaStreamTrackHandles = { }
 #endif
         )
         : CloneBase(lexicalGlobalObject)
@@ -3383,6 +3516,8 @@ private:
 #if ENABLE(MEDIA_STREAM)
         , m_serializedMediaStreamTracks(WTF::move(serializedMediaStreamTracks))
         , m_mediaStreamTracks(m_serializedMediaStreamTracks.size())
+        , m_serializedMediaStreamTrackHandles(WTF::move(serializedMediaStreamTrackHandles))
+        , m_mediaStreamTrackHandles(m_serializedMediaStreamTrackHandles.size())
 #endif
     {
         unsigned version;
@@ -3462,6 +3597,7 @@ private:
 #endif
 #if ENABLE(MEDIA_STREAM)
     Vector<std::unique_ptr<MediaStreamTrackDataHolder>> takeSerializedMediaStreamTracks() { return std::exchange(m_serializedMediaStreamTracks, { }); }
+    Vector<std::unique_ptr<MediaStreamTrackHandle::DataHolder>> takeSerializedMediaStreamTrackHandles() { return std::exchange(m_serializedMediaStreamTrackHandles, { }); }
 #endif
 #if ENABLE(MEDIA_SOURCE_IN_WORKERS)
     Vector<RefPtr<DetachedMediaSourceHandle>> takeDetachedMediaSourceHandles() { return std::exchange(m_detachedMediaSourceHandles, { }); }
@@ -4738,7 +4874,87 @@ private:
         return getJSValue(*m_rtcEncodedVideoFrames[index]);
     }
 #endif
+    JSValue readReadableStream()
+    {
+        uint32_t readableStreamIndex;
+        if (!read(readableStreamIndex) || !readableStreamIndex) {
+            SERIALIZE_TRACE("FAIL deserialize");
+            fail();
+            return JSValue();
+        }
+        uint32_t messagePortIndex;
+        if (!read(messagePortIndex) || messagePortIndex >= m_messagePorts.size()) {
+            SERIALIZE_TRACE("FAIL deserialize");
+            fail();
+            return JSValue();
+        }
 
+        auto addResult = m_readableStreams.add(readableStreamIndex, nullptr);
+        if (addResult.isNewEntry) {
+            auto readableStreamOrError = ReadableStream::runTransferReceivingSteps(*jsCast<JSDOMGlobalObject*>(m_lexicalGlobalObject), { m_messagePorts.at(messagePortIndex).get() });
+            if (readableStreamOrError.hasException()) {
+                SERIALIZE_TRACE("FAIL creating readable stream");
+                fail();
+                return JSValue();
+            }
+            addResult.iterator->value = readableStreamOrError.releaseReturnValue();
+        }
+        return getJSValue(*addResult.iterator->value);
+    }
+    JSValue readWritableStream()
+    {
+        uint32_t writableStreamIndex;
+        if (!read(writableStreamIndex) || !writableStreamIndex) {
+            SERIALIZE_TRACE("FAIL deserialize");
+            fail();
+            return JSValue();
+        }
+        uint32_t messagePortIndex;
+        if (!read(messagePortIndex) || messagePortIndex >= m_messagePorts.size()) {
+            SERIALIZE_TRACE("FAIL deserialize");
+            fail();
+            return JSValue();
+        }
+
+        auto addResult = m_writableStreams.add(writableStreamIndex, nullptr);
+        if (addResult.isNewEntry) {
+            auto writableStreamOrError = WritableStream::runTransferReceivingSteps(*jsCast<JSDOMGlobalObject*>(m_lexicalGlobalObject), { m_messagePorts.at(messagePortIndex).get() });
+            if (writableStreamOrError.hasException()) {
+                SERIALIZE_TRACE("FAIL creating writable stream");
+                fail();
+                return JSValue();
+            }
+            addResult.iterator->value = writableStreamOrError.releaseReturnValue();
+        }
+        return getJSValue(*addResult.iterator->value);
+    }
+    JSValue readTransformStream()
+    {
+        uint32_t transformStreamIndex;
+        if (!read(transformStreamIndex) || !transformStreamIndex) {
+            SERIALIZE_TRACE("FAIL deserialize");
+            fail();
+            return JSValue();
+        }
+        uint32_t messagePortsIndex;
+        if (!read(messagePortsIndex) || !m_messagePorts.size()  || messagePortsIndex >= m_messagePorts.size() - 1) {
+            SERIALIZE_TRACE("FAIL deserialize");
+            fail();
+            return JSValue();
+        }
+
+        auto addResult = m_transformStreams.add(transformStreamIndex, nullptr);
+        if (addResult.isNewEntry) {
+            auto transformStreamOrError = TransformStream::runTransferReceivingSteps(*jsCast<JSDOMGlobalObject*>(m_lexicalGlobalObject), { m_messagePorts.at(messagePortsIndex).get(), m_messagePorts.at(messagePortsIndex + 1).get() });
+            if (transformStreamOrError.hasException()) {
+                SERIALIZE_TRACE("FAIL creating writable stream");
+                fail();
+                return JSValue();
+            }
+            addResult.iterator->value = transformStreamOrError.releaseReturnValue();
+        }
+        return getJSValue(*addResult.iterator->value);
+    }
 #if ENABLE(WEB_CODECS)
     JSValue readWebCodecsEncodedVideoChunk()
     {
@@ -4811,6 +5027,20 @@ private:
         if (!m_mediaStreamTracks[index])
             m_mediaStreamTracks[index] = MediaStreamTrack::create(*protectedExecutionContext(m_lexicalGlobalObject), makeUniqueRefFromNonNullUniquePtr(std::exchange(m_serializedMediaStreamTracks.at(index), { })));
         return getJSValue(*m_mediaStreamTracks[index]);
+    }
+    JSValue readMediaStreamTrackHandle()
+    {
+        uint32_t index;
+        bool indexSuccessfullyRead = read(index);
+        if (!indexSuccessfullyRead || index >= m_serializedMediaStreamTrackHandles.size()) {
+            fail();
+            return JSValue();
+        }
+
+        if (!m_mediaStreamTrackHandles[index])
+            m_mediaStreamTrackHandles[index] = MediaStreamTrackHandle::create(WTF::move(*std::exchange(m_serializedMediaStreamTrackHandles.at(index), { })));
+
+        return getJSValue(*m_mediaStreamTrackHandles[index]);
     }
 #endif
 
@@ -4924,15 +5154,7 @@ private:
                     return jsBigInt32(static_cast<int32_t>(digit64));
             }
             ASSERT(digit64 != 0);
-            JSBigInt* bigInt = JSBigInt::tryCreateWithLength(m_lexicalGlobalObject->vm(), 1);
-            if (!bigInt) {
-                SERIALIZE_TRACE("FAIL deserialize");
-                fail();
-                return JSValue();
-            }
-            bigInt->setDigit(0, digit64);
-            bigInt->setSign(sign);
-            bigInt = bigInt->tryRightTrim(m_lexicalGlobalObject->vm());
+            JSBigInt* bigInt = JSBigInt::tryCreateFrom(nullptr, m_lexicalGlobalObject->vm(), sign, std::span { &digit64, 1 });
             if (!bigInt) {
                 SERIALIZE_TRACE("FAIL deserialize");
                 fail();
@@ -4941,19 +5163,14 @@ private:
             return tryConvertToBigInt32(bigInt);
         }
 #endif
-        JSBigInt* bigInt = nullptr;
+        Vector<JSBigInt::Digit, 16> digits;
         if constexpr (sizeof(JSBigInt::Digit) == sizeof(uint64_t)) {
-            bigInt = JSBigInt::tryCreateWithLength(m_lexicalGlobalObject->vm(), numberOfUint64Elements);
-            if (!bigInt) {
-                SERIALIZE_TRACE("FAIL deserialize");
-                fail();
-                return JSValue();
-            }
+            digits.reserveInitialCapacity(numberOfUint64Elements);
             for (uint32_t index = 0; index < numberOfUint64Elements; ++index) {
                 uint64_t digit64 = 0;
                 if (!read(digit64))
                     return JSValue();
-                bigInt->setDigit(index, digit64);
+                digits.append(digit64);
             }
         } else {
             ASSERT(sizeof(JSBigInt::Digit) == sizeof(uint32_t));
@@ -4963,22 +5180,17 @@ private:
                 fail();
                 return JSValue();
             }
-            bigInt = JSBigInt::tryCreateWithLength(m_lexicalGlobalObject->vm(), actualBigIntLength.value());
-            if (!bigInt) {
-                SERIALIZE_TRACE("FAIL deserialize");
-                fail();
-                return JSValue();
-            }
+            digits.reserveInitialCapacity(actualBigIntLength.value());
             for (uint32_t index = 0; index < numberOfUint64Elements; ++index) {
                 uint64_t digit64 = 0;
                 if (!read(digit64))
                     return JSValue();
-                bigInt->setDigit(index * 2, static_cast<uint32_t>(digit64));
-                bigInt->setDigit(index * 2 + 1, static_cast<uint32_t>(digit64 >> 32));
+                digits.append(static_cast<uint32_t>(digit64));
+                digits.append(static_cast<uint32_t>(digit64 >> 32));
             }
         }
-        bigInt->setSign(sign);
-        bigInt = bigInt->tryRightTrim(m_lexicalGlobalObject->vm());
+
+        auto* bigInt = JSBigInt::tryCreateFrom(nullptr, m_lexicalGlobalObject->vm(), sign, digits.span());
         if (!bigInt) {
             SERIALIZE_TRACE("FAIL deserialize");
             fail();
@@ -5467,6 +5679,12 @@ private:
         case RTCEncodedVideoFrameTag:
             return readRTCEncodedVideoFrame();
 #endif
+        case ReadableStreamTag:
+            return readReadableStream();
+        case WritableStreamTag:
+            return readWritableStream();
+        case TransformStreamTag:
+            return readTransformStream();
 #if ENABLE(WEB_CODECS)
         case WebCodecsEncodedVideoChunkTag:
             return readWebCodecsEncodedVideoChunk();
@@ -5480,6 +5698,8 @@ private:
 #if ENABLE(MEDIA_STREAM)
         case MediaStreamTrackTag:
             return readMediaStreamTrack();
+        case MediaStreamTrackHandleTag:
+            return readMediaStreamTrackHandle();
 #endif
 #if ENABLE(MEDIA_SOURCE_IN_WORKERS)
         case MediaSourceHandleTransferTag:
@@ -5535,6 +5755,9 @@ private:
     Vector<Ref<RTCRtpTransformableFrame>> m_serializedRTCEncodedVideoFrames;
     Vector<RefPtr<RTCEncodedVideoFrame>> m_rtcEncodedVideoFrames;
 #endif
+    HashMap<uint32_t, RefPtr<ReadableStream>> m_readableStreams;
+    HashMap<uint32_t, RefPtr<WritableStream>> m_writableStreams;
+    HashMap<uint32_t, RefPtr<TransformStream>> m_transformStreams;
 #if ENABLE(MEDIA_SOURCE_IN_WORKERS)
     Vector<RefPtr<DetachedMediaSourceHandle>> m_detachedMediaSourceHandles;
     Vector<RefPtr<MediaSourceHandle>> m_mediaSourceHandles;
@@ -5556,6 +5779,8 @@ private:
 #if ENABLE(MEDIA_STREAM)
     Vector<std::unique_ptr<MediaStreamTrackDataHolder>> m_serializedMediaStreamTracks;
     Vector<RefPtr<MediaStreamTrack>> m_mediaStreamTracks;
+    Vector<std::unique_ptr<MediaStreamTrackHandle::DataHolder>> m_serializedMediaStreamTrackHandles;
+    Vector<RefPtr<MediaStreamTrackHandle>> m_mediaStreamTrackHandles;
 #endif
 
     String blobFilePathForBlobURL(const String& blobURL)
@@ -5711,7 +5936,7 @@ DeserializationResult CloneDeserializer::deserialize()
         objectStartState:
         case ObjectStartState: {
             if (outputObjectStack.size() > maximumFilterRecursion)
-                return std::make_pair(JSValue(), SerializationReturnCode::StackOverflowError);
+                return { JSValue(), SerializationReturnCode::StackOverflowError };
             JSObject* outObject = constructEmptyObject(m_lexicalGlobalObject, m_globalObject->objectPrototype());
             addToObjectPool<ObjectTag>(outObject);
             outputObjectStack.append(outObject);
@@ -5749,7 +5974,7 @@ DeserializationResult CloneDeserializer::deserialize()
         mapStartState: {
             if (outputObjectStack.size() > maximumFilterRecursion) {
                 SERIALIZE_TRACE("FAIL deserialize");
-                return std::make_pair(JSValue(), SerializationReturnCode::StackOverflowError);
+                return { JSValue(), SerializationReturnCode::StackOverflowError };
             }
             JSMap* map = JSMap::create(m_lexicalGlobalObject->vm(), m_globalObject->mapStructure());
             addToObjectPool<MapObjectTag>(map);
@@ -5785,7 +6010,7 @@ DeserializationResult CloneDeserializer::deserialize()
         setStartState: {
             if (outputObjectStack.size() > maximumFilterRecursion) {
                 SERIALIZE_TRACE("FAIL deserialize");
-                return std::make_pair(JSValue(), SerializationReturnCode::StackOverflowError);
+                return { JSValue(), SerializationReturnCode::StackOverflowError };
             }
             JSSet* set = JSSet::create(m_lexicalGlobalObject->vm(), m_globalObject->setStructure());
             addToObjectPool<SetObjectTag>(set);
@@ -5844,10 +6069,10 @@ DeserializationResult CloneDeserializer::deserialize()
     }
     ASSERT(outValue);
     ASSERT(!m_failed);
-    return std::make_pair(outValue, SerializationReturnCode::SuccessfullyCompleted);
+    return { outValue, SerializationReturnCode::SuccessfullyCompleted };
 error:
     fail();
-    return std::make_pair(JSValue(), SerializationReturnCode::ValidationError);
+    return { JSValue(), SerializationReturnCode::ValidationError };
 }
 
 #if ASSERT_ENABLED
@@ -5924,7 +6149,7 @@ void validateSerializedResult(CloneSerializer& serializer, SerializationReturnCo
         return;
     }
 
-    if (deserializationResult.second != SerializationReturnCode::SuccessfullyCompleted) {
+    if (deserializationResult.code != SerializationReturnCode::SuccessfullyCompleted) {
         SERIALIZE_TRACE("validation abort due to deserialization failure");
         return;
     }
@@ -5971,7 +6196,8 @@ void validateSerializedResult(CloneSerializer& serializer, SerializationReturnCo
 
 SerializedScriptValue::~SerializedScriptValue() = default;
 
-SerializedScriptValue::SerializedScriptValue(Vector<uint8_t>&& buffer, std::unique_ptr<ArrayBufferContentsArray>&& arrayBufferContentsArray
+SerializedScriptValue::SerializedScriptValue(Vector<uint8_t>&& buffer
+    , std::unique_ptr<ArrayBufferContentsArray>&& arrayBufferContentsArray
 #if ENABLE(WEB_RTC)
     , Vector<std::unique_ptr<DetachedRTCDataChannel>>&& detachedRTCDataChannels
     , Vector<Ref<RTCRtpTransformableFrame>>&& serializedRTCEncodedAudioFrames
@@ -5988,7 +6214,9 @@ SerializedScriptValue::SerializedScriptValue(Vector<uint8_t>&& buffer, std::uniq
 #endif
 #if ENABLE(MEDIA_STREAM)
     , Vector<std::unique_ptr<MediaStreamTrackDataHolder>>&& serializedMediaStreamTracks
+    , Vector<std::unique_ptr<MediaStreamTrackHandle::DataHolder>>&& serializedMediaStreamTrackHandles
 #endif
+    , uint64_t exposedMessagePortCount
         )
     : m_internals {
         .data = WTF::move(buffer)
@@ -5999,6 +6227,9 @@ SerializedScriptValue::SerializedScriptValue(Vector<uint8_t>&& buffer, std::uniq
 #if ENABLE(WEB_CODECS)
         , .serializedVideoChunks = WTF::move(serializedVideoChunks)
         , .serializedAudioChunks = WTF::move(serializedAudioChunks)
+#endif
+        , .exposedMessagePortCount = exposedMessagePortCount
+#if ENABLE(WEB_CODECS)
         , .serializedVideoFrames = WTF::move(serializedVideoFrames)
         , .serializedAudioData = WTF::move(serializedAudioData)
 #endif
@@ -6011,13 +6242,18 @@ SerializedScriptValue::SerializedScriptValue(Vector<uint8_t>&& buffer, std::uniq
 #endif
 #if ENABLE(MEDIA_STREAM)
         , .serializedMediaStreamTracks = WTF::move(serializedMediaStreamTracks)
+        , .serializedMediaStreamTrackHandles = WTF::move(serializedMediaStreamTrackHandles)
 #endif
     }
 {
     m_internals.memoryCost = computeMemoryCost();
 }
 
-SerializedScriptValue::SerializedScriptValue(Vector<uint8_t>&& buffer, Vector<URLKeepingBlobAlive>&& blobHandles, std::unique_ptr<ArrayBufferContentsArray> arrayBufferContentsArray, std::unique_ptr<ArrayBufferContentsArray> sharedBufferContentsArray, Vector<std::optional<DetachedImageBitmap>>&& detachedImageBitmaps
+SerializedScriptValue::SerializedScriptValue(Vector<uint8_t>&& buffer
+        , Vector<URLKeepingBlobAlive>&& blobHandles
+        , std::unique_ptr<ArrayBufferContentsArray> arrayBufferContentsArray
+        , std::unique_ptr<ArrayBufferContentsArray> sharedBufferContentsArray
+        , Vector<std::optional<DetachedImageBitmap>>&& detachedImageBitmaps
 #if ENABLE(OFFSCREEN_CANVAS_IN_WORKERS)
         , Vector<std::unique_ptr<DetachedOffscreenCanvas>>&& detachedOffscreenCanvases
         , Vector<Ref<OffscreenCanvas>>&& inMemoryOffscreenCanvases
@@ -6043,7 +6279,9 @@ SerializedScriptValue::SerializedScriptValue(Vector<uint8_t>&& buffer, Vector<UR
 #endif
 #if ENABLE(MEDIA_STREAM)
         , Vector<std::unique_ptr<MediaStreamTrackDataHolder>>&& serializedMediaStreamTracks
+        , Vector<std::unique_ptr<MediaStreamTrackHandle::DataHolder>>&& serializedMediaStreamTrackHandles
 #endif
+        , uint64_t exposedMessagePortCount
         )
     : m_internals {
         .data = WTF::move(buffer)
@@ -6054,6 +6292,9 @@ SerializedScriptValue::SerializedScriptValue(Vector<uint8_t>&& buffer, Vector<UR
 #if ENABLE(WEB_CODECS)
         , .serializedVideoChunks = WTF::move(serializedVideoChunks)
         , .serializedAudioChunks = WTF::move(serializedAudioChunks)
+#endif
+        , .exposedMessagePortCount = exposedMessagePortCount
+#if ENABLE(WEB_CODECS)
         , .serializedVideoFrames = WTF::move(serializedVideoFrames)
         , .serializedAudioData = WTF::move(serializedAudioData)
 #endif
@@ -6066,6 +6307,7 @@ SerializedScriptValue::SerializedScriptValue(Vector<uint8_t>&& buffer, Vector<UR
 #endif
 #if ENABLE(MEDIA_STREAM)
         , .serializedMediaStreamTracks = WTF::move(serializedMediaStreamTracks)
+        , .serializedMediaStreamTrackHandles = WTF::move(serializedMediaStreamTrackHandles)
 #endif
         , .sharedBufferContentsArray = WTF::move(sharedBufferContentsArray)
         , .detachedImageBitmaps = WTF::move(detachedImageBitmaps)
@@ -6248,12 +6490,45 @@ static bool canDetachRTCDataChannels(const Vector<Ref<RTCDataChannel>>& channels
 }
 #endif
 
+template<typename Transferable>
+static std::optional<HashSet<Ref<Transferable>>> canTransfer(const Vector<Ref<Transferable>>& transferables)
+{
+    HashSet<Ref<Transferable>> visited;
+    for (auto& transferable : transferables) {
+        if (!transferable->canTransfer())
+            return { };
+        // Check the return value of add, we should not encounter duplicates.
+        if (!visited.add(transferable.get()))
+            return { };
+    }
+    return visited;
+}
+
+static bool validateStreams(const HashSet<Ref<ReadableStream>>& readableStreams, const HashSet<Ref<WritableStream>>& writableStreams, const Vector<Ref<TransformStream>>& transformStreams)
+{
+    for (auto& transform : transformStreams) {
+        if (readableStreams.contains(Ref { transform->readable() }) || writableStreams.contains(Ref { transform->writable() }))
+            return false;
+    }
+    return true;
+}
+
 #if ENABLE(MEDIA_STREAM)
 static bool canDetachMediaStreamTracks(const Vector<Ref<MediaStreamTrack>>& tracks)
 {
     HashSet<Ref<MediaStreamTrack>> visited;
     for (auto& track : tracks) {
         if (!visited.add(track.get()))
+            return false;
+    }
+    return true;
+}
+
+static bool canDetachMediaStreamTrackHandles(const Vector<Ref<MediaStreamTrackHandle>>& handles)
+{
+    HashSet<RefPtr<MediaStreamTrackHandle>> visited;
+    for (auto& handle : handles) {
+        if (!visited.add(handle.ptr()))
             return false;
     }
     return true;
@@ -6302,6 +6577,9 @@ ExceptionOr<Ref<SerializedScriptValue>> SerializedScriptValue::create(JSGlobalOb
 #if ENABLE(WEB_RTC)
     Vector<Ref<RTCDataChannel>> dataChannels;
 #endif
+    Vector<Ref<ReadableStream>> readableStreams;
+    Vector<Ref<WritableStream>> writableStreams;
+    Vector<Ref<TransformStream>> transformStreams;
 #if ENABLE(MEDIA_SOURCE_IN_WORKERS)
     Vector<Ref<MediaSourceHandle>> mediaSourceHandles;
 #endif
@@ -6311,6 +6589,7 @@ ExceptionOr<Ref<SerializedScriptValue>> SerializedScriptValue::create(JSGlobalOb
 #endif
 #if ENABLE(MEDIA_STREAM)
     Vector<Ref<MediaStreamTrack>> transferredMediaStreamTracks;
+    Vector<Ref<MediaStreamTrackHandle>> transferredMediaStreamTrackHandles;
 #endif
 
     HashSet<JSC::Strong<JSC::JSObject>> visited;
@@ -6359,7 +6638,18 @@ ExceptionOr<Ref<SerializedScriptValue>> SerializedScriptValue::create(JSGlobalOb
             continue;
         }
 #endif
-
+        if (RefPtr readableStream = JSReadableStream::toWrapped(vm, transferable.get())) {
+            readableStreams.append(readableStream.releaseNonNull());
+            continue;
+        }
+        if (RefPtr writableStream = JSWritableStream::toWrapped(vm, transferable.get())) {
+            writableStreams.append(writableStream.releaseNonNull());
+            continue;
+        }
+        if (RefPtr transformStream = JSTransformStream::toWrapped(vm, transferable.get())) {
+            transformStreams.append(transformStream.releaseNonNull());
+            continue;
+        }
 #if ENABLE(MEDIA_SOURCE_IN_WORKERS)
         if (RefPtr handle = JSMediaSourceHandle::toWrapped(vm, transferable.get())) {
             if (handle->isDetached())
@@ -6391,6 +6681,12 @@ ExceptionOr<Ref<SerializedScriptValue>> SerializedScriptValue::create(JSGlobalOb
             transferredMediaStreamTracks.append(track.releaseNonNull());
             continue;
         }
+        if (RefPtr handle = JSMediaStreamTrackHandle::toWrapped(vm, transferable.get())) {
+            if (handle->isDetached())
+                return Exception { ExceptionCode::DataCloneError };
+            transferredMediaStreamTrackHandles.append(handle.releaseNonNull());
+            continue;
+        }
 #endif
 
         return Exception { ExceptionCode::DataCloneError };
@@ -6406,12 +6702,24 @@ ExceptionOr<Ref<SerializedScriptValue>> SerializedScriptValue::create(JSGlobalOb
     if (!canDetachRTCDataChannels(dataChannels))
         return Exception { ExceptionCode::DataCloneError };
 #endif
+    auto readableStreamSet = canTransfer<ReadableStream>(readableStreams);
+    if (!readableStreamSet)
+        return Exception { ExceptionCode::DataCloneError };
+    auto writableStreamSet = canTransfer<WritableStream>(writableStreams);
+    if (!writableStreamSet)
+        return Exception { ExceptionCode::DataCloneError };
+    if (!canTransfer<TransformStream>(transformStreams))
+        return Exception { ExceptionCode::DataCloneError };
+    if (!validateStreams(*readableStreamSet, *writableStreamSet, transformStreams))
+        return Exception { ExceptionCode::DataCloneError };
 #if ENABLE(MEDIA_SOURCE_IN_WORKERS)
     if (!canDetachMediaSourceHandles(mediaSourceHandles))
         return Exception { ExceptionCode::DataCloneError };
 #endif
 #if ENABLE(MEDIA_STREAM)
     if (!canDetachMediaStreamTracks(transferredMediaStreamTracks))
+        return Exception { ExceptionCode::DataCloneError };
+    if (!canDetachMediaStreamTrackHandles(transferredMediaStreamTrackHandles))
         return Exception { ExceptionCode::DataCloneError };
 #endif
 
@@ -6438,8 +6746,10 @@ ExceptionOr<Ref<SerializedScriptValue>> SerializedScriptValue::create(JSGlobalOb
 #endif
 #if ENABLE(MEDIA_STREAM)
     Vector<RefPtr<MediaStreamTrack>> serializedMediaStreamTracks;
+    Vector<RefPtr<MediaStreamTrackHandle>> serializedMediaStreamTrackHandles;
 #endif
 
+    auto exposedMessagePortsCount = messagePorts.size();
     auto code = CloneSerializer::serialize(&lexicalGlobalObject, value, messagePorts, arrayBuffers, imageBitmaps,
 #if ENABLE(OFFSCREEN_CANVAS_IN_WORKERS)
         offscreenCanvases,
@@ -6451,6 +6761,9 @@ ExceptionOr<Ref<SerializedScriptValue>> SerializedScriptValue::create(JSGlobalOb
         serializedRTCEncodedAudioFrames,
         serializedRTCEncodedVideoFrames,
 #endif
+        readableStreams,
+        writableStreams,
+        transformStreams,
 #if ENABLE(MEDIA_SOURCE_IN_WORKERS)
         mediaSourceHandles,
 #endif
@@ -6462,6 +6775,7 @@ ExceptionOr<Ref<SerializedScriptValue>> SerializedScriptValue::create(JSGlobalOb
 #endif
 #if ENABLE(MEDIA_STREAM)
         serializedMediaStreamTracks,
+        serializedMediaStreamTrackHandles,
 #endif
 #if ENABLE(WEBASSEMBLY)
         wasmModules,
@@ -6507,6 +6821,26 @@ ExceptionOr<Ref<SerializedScriptValue>> SerializedScriptValue::create(JSGlobalOb
         return frame->serialize();
     });
 #endif
+    for (auto& readableStream : readableStreams) {
+        auto detachedOrException = readableStream->runTransferSteps(*JSC::jsCast<JSDOMGlobalObject*>(&lexicalGlobalObject));
+        if (detachedOrException.hasException())
+            return detachedOrException.releaseException();
+        messagePorts.append(detachedOrException.releaseReturnValue().readableStreamPort);
+    }
+    for (auto& writableStream : writableStreams) {
+        auto detachedOrException = writableStream->runTransferSteps(*JSC::jsCast<JSDOMGlobalObject*>(&lexicalGlobalObject));
+        if (detachedOrException.hasException())
+            return detachedOrException.releaseException();
+        messagePorts.append(detachedOrException.releaseReturnValue().writableStreamPort);
+    }
+    for (auto& transformStream : transformStreams) {
+        auto detachedOrException = transformStream->runTransferSteps(*JSC::jsCast<JSDOMGlobalObject*>(&lexicalGlobalObject));
+        if (detachedOrException.hasException())
+            return detachedOrException.releaseException();
+        auto detachedTransform = detachedOrException.releaseReturnValue();
+        messagePorts.append(WTF::move(detachedTransform.readablePort));
+        messagePorts.append(WTF::move(detachedTransform.writablePort));
+    }
 #if ENABLE(MEDIA_SOURCE_IN_WORKERS)
     Vector<RefPtr<DetachedMediaSourceHandle>> detachedMediaSourceHandles;
     for (auto& handle : mediaSourceHandles)
@@ -6527,6 +6861,9 @@ ExceptionOr<Ref<SerializedScriptValue>> SerializedScriptValue::create(JSGlobalOb
     });
     for (auto& track : transferredMediaStreamTracks)
         track->stopTrack();
+    auto serializedMediaStreamTrackHandleStorages = map(serializedMediaStreamTrackHandles, [](auto& handle) -> std::unique_ptr<MediaStreamTrackHandle::DataHolder> {
+        return handle->detach().moveToUniquePtr();
+    });
 #endif
 
     return adoptRef(*new SerializedScriptValue(WTF::move(buffer), WTF::move(blobHandles), arrayBufferContentsArray.releaseReturnValue(), context == SerializationContext::WorkerPostMessage ? WTF::move(sharedBuffers) : nullptr, WTF::move(detachedImageBitmaps)
@@ -6555,7 +6892,9 @@ ExceptionOr<Ref<SerializedScriptValue>> SerializedScriptValue::create(JSGlobalOb
 #endif
 #if ENABLE(MEDIA_STREAM)
                 , WTF::move(serializedMediaStreamTrackStorages)
+                , WTF::move(serializedMediaStreamTrackHandleStorages)
 #endif
+                , exposedMessagePortsCount
                 ));
 }
 
@@ -6564,7 +6903,7 @@ RefPtr<SerializedScriptValue> SerializedScriptValue::create(StringView string)
     Vector<uint8_t> buffer;
     if (!CloneSerializer::serialize(string, buffer))
         return nullptr;
-    return adoptRef(*new SerializedScriptValue(WTF::move(buffer)));
+    return adoptRef(*new SerializedScriptValue(WTF::move(buffer), { }));
 }
 
 RefPtr<SerializedScriptValue> SerializedScriptValue::create(JSContextRef originContext, JSValueRef apiValue, JSValueRef* exception)
@@ -6598,17 +6937,18 @@ String SerializedScriptValue::toString() const
 
 JSValue SerializedScriptValue::deserialize(JSGlobalObject& lexicalGlobalObject, JSGlobalObject* globalObject, SerializationErrorMode throwExceptions, bool* didFail)
 {
-    return deserialize(lexicalGlobalObject, globalObject, { }, throwExceptions, didFail);
+    Vector<Ref<MessagePort>> messagePorts;
+    return deserialize(lexicalGlobalObject, globalObject, messagePorts, throwExceptions, didFail);
 }
 
-JSValue SerializedScriptValue::deserialize(JSGlobalObject& lexicalGlobalObject, JSGlobalObject* globalObject, const Vector<Ref<MessagePort>>& messagePorts, SerializationErrorMode throwExceptions, bool* didFail)
+JSValue SerializedScriptValue::deserialize(JSGlobalObject& lexicalGlobalObject, JSGlobalObject* globalObject, Vector<Ref<MessagePort>>& messagePorts, SerializationErrorMode throwExceptions, bool* didFail)
 {
     Vector<String> dummyBlobs;
     Vector<String> dummyPaths;
     return deserialize(lexicalGlobalObject, globalObject, messagePorts, dummyBlobs, dummyPaths, throwExceptions, didFail);
 }
 
-JSValue SerializedScriptValue::deserialize(JSGlobalObject& lexicalGlobalObject, JSGlobalObject* globalObject, const Vector<Ref<MessagePort>>& messagePorts, const Vector<String>& blobURLs, const Vector<String>& blobFilePaths, SerializationErrorMode throwExceptions, bool* didFail)
+JSValue SerializedScriptValue::deserialize(JSGlobalObject& lexicalGlobalObject, JSGlobalObject* globalObject, Vector<Ref<MessagePort>>& messagePorts, const Vector<String>& blobURLs, const Vector<String>& blobFilePaths, SerializationErrorMode throwExceptions, bool* didFail)
 {
     VM& vm = lexicalGlobalObject.vm();
     auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
@@ -6640,24 +6980,26 @@ JSValue SerializedScriptValue::deserialize(JSGlobalObject& lexicalGlobalObject, 
 #endif
 #if ENABLE(MEDIA_STREAM)
         , WTF::move(m_internals.serializedMediaStreamTracks)
+        , WTF::move(m_internals.serializedMediaStreamTrackHandles)
 #endif
+        , m_internals.exposedMessagePortCount
         );
     if (didFail)
-        *didFail = result.second != SerializationReturnCode::SuccessfullyCompleted;
+        *didFail = result.code != SerializationReturnCode::SuccessfullyCompleted;
 
     // Deserialize may throw an exception. Similar to serialize (SerializedScriptValue::create),
     // we'll ensure that we raise this.
     if (scope.exception()) [[unlikely]]
-        result.second = SerializationReturnCode::ValidationError;
+        result.code = SerializationReturnCode::ValidationError;
 
     if (scope.exception()) [[unlikely]]
-        maybeThrowExceptionIfSerializationFailed(lexicalGlobalObject, result.second);
+        maybeThrowExceptionIfSerializationFailed(lexicalGlobalObject, result.code);
     if (throwExceptions == SerializationErrorMode::Throwing)
-        maybeThrowExceptionIfSerializationFailed(lexicalGlobalObject, result.second);
+        maybeThrowExceptionIfSerializationFailed(lexicalGlobalObject, result.code);
 
     // Handling newly thrown exceptions is a bit simpler here since we don't deal with return codes.
     RETURN_IF_EXCEPTION(scope, jsNull());
-    return result.first ? result.first : jsNull();
+    return result.value ? result.value : jsNull();
 }
 
 JSValueRef SerializedScriptValue::deserialize(JSContextRef destinationContext, JSValueRef* exception)
@@ -6680,7 +7022,7 @@ JSValueRef SerializedScriptValue::deserialize(JSContextRef destinationContext, J
 
 Ref<SerializedScriptValue> SerializedScriptValue::nullValue()
 {
-    return adoptRef(*new SerializedScriptValue(Vector<uint8_t>()));
+    return adoptRef(*new SerializedScriptValue(Vector<uint8_t>(), { }));
 }
 
 Vector<String> SerializedScriptValue::blobURLs() const
@@ -6852,6 +7194,7 @@ auto SerializedScriptValue::deserializationBehavior(JSC::JSObject& object) -> De
 #endif
 #if ENABLE(MEDIA_STREAM)
         || object.inherits<JSMediaStreamTrack>()
+        || object.inherits<JSMediaStreamTrackHandle>()
 #endif
 #if ENABLE(MEDIA_SOURCE_IN_WORKERS)
         || object.inherits<JSMediaSourceHandle>()

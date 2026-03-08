@@ -46,6 +46,12 @@ RenderSVGResourceContainer::RenderSVGResourceContainer(Type type, SVGElement& el
 
 RenderSVGResourceContainer::~RenderSVGResourceContainer() = default;
 
+void RenderSVGResourceContainer::layout()
+{
+    RenderSVGHiddenContainer::layout();
+    repaintAllClients();
+}
+
 void RenderSVGResourceContainer::willBeDestroyed()
 {
     m_registered = false;
@@ -65,7 +71,7 @@ void RenderSVGResourceContainer::styleDidChange(Style::Difference diff, const Re
 void RenderSVGResourceContainer::idChanged()
 {
     // Remove old id, that is guaranteed to be present in cache.
-    m_id = protectedElement()->getIdAttribute();
+    m_id = protect(element())->getIdAttribute();
 
     registerResource();
 }

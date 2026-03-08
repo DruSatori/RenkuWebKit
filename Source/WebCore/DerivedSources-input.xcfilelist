@@ -428,8 +428,6 @@ $(PROJECT_DIR)/Modules/contact-picker/ContactProperty.idl
 $(PROJECT_DIR)/Modules/contact-picker/ContactsManager.idl
 $(PROJECT_DIR)/Modules/contact-picker/ContactsSelectOptions.idl
 $(PROJECT_DIR)/Modules/contact-picker/Navigator+Contacts.idl
-$(PROJECT_DIR)/Modules/cookie-consent/Navigator+CookieConsent.idl
-$(PROJECT_DIR)/Modules/cookie-consent/RequestCookieConsentOptions.idl
 $(PROJECT_DIR)/Modules/cookie-store/CookieChangeEvent.idl
 $(PROJECT_DIR)/Modules/cookie-store/CookieChangeEventInit.idl
 $(PROJECT_DIR)/Modules/cookie-store/CookieInit.idl
@@ -600,6 +598,7 @@ $(PROJECT_DIR)/Modules/mediastream/MediaSettingsRange.idl
 $(PROJECT_DIR)/Modules/mediastream/MediaStream.idl
 $(PROJECT_DIR)/Modules/mediastream/MediaStreamTrack.idl
 $(PROJECT_DIR)/Modules/mediastream/MediaStreamTrackEvent.idl
+$(PROJECT_DIR)/Modules/mediastream/MediaStreamTrackHandle.idl
 $(PROJECT_DIR)/Modules/mediastream/MediaStreamTrackProcessor.idl
 $(PROJECT_DIR)/Modules/mediastream/MediaTrackCapabilities.idl
 $(PROJECT_DIR)/Modules/mediastream/MediaTrackConstraints.idl

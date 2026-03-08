@@ -28,6 +28,7 @@
 
 #include "GridItemRect.h"
 #include "GridLayout.h"
+#include "GridLayoutState.h"
 #include "GridLayoutUtils.h"
 #include "LayoutBoxGeometry.h"
 #include "LayoutChildIterator.h"
@@ -168,7 +169,6 @@ static Style::GridTemplateList gridTemplateListWithPercentagesConvertedToAuto(co
 void GridFormattingContext::layout(GridLayoutConstraints layoutConstraints)
 {
     auto unplacedGridItems = constructUnplacedGridItems();
-
     CheckedRef gridStyle = root().style();
 
     GridAutoFlowOptions autoFlowOptions {
@@ -190,7 +190,9 @@ void GridFormattingContext::layout(GridLayoutConstraints layoutConstraints)
 
     GridDefinition gridDefinition { gridTemplateColumns, gridTemplateRows, autoFlowOptions };
 
-    auto [ usedTrackSizes, gridItemRects ] = GridLayout { *this }.layout(layoutConstraints, unplacedGridItems, gridDefinition);
+    GridLayoutState layoutState { layoutConstraints, gridDefinition };
+
+    auto [ usedTrackSizes, gridItemRects ] = GridLayout { *this }.layout(unplacedGridItems, layoutState);
 
     // Grid layout positions each item within its containing block which is the grid area.
     // Here we translate it to the coordinate space of the grid.
@@ -218,23 +220,15 @@ PlacedGridItems GridFormattingContext::constructPlacedGridItems(const GridAreas&
 {
     PlacedGridItems placedGridItems;
     placedGridItems.reserveInitialCapacity(gridAreas.size());
+    CheckedRef gridContainerStyle = root().style();
     for (auto [ unplacedGridItem, gridAreaLines ] : gridAreas) {
 
         CheckedRef gridItemStyle = unplacedGridItem.m_layoutBox->style();
 
-        auto usedJustifySelf = [&] {
-            if (auto gridItemJustifySelf = gridItemStyle->justifySelf(); !gridItemJustifySelf.isAuto())
-                return gridItemJustifySelf.resolve();
-            return root().style().justifyItems().resolve();
-        };
+        auto usedJustifySelf = gridItemStyle->justifySelf().resolve(gridContainerStyle.ptr());
+        auto usedAlignSelf = gridItemStyle->alignSelf().resolve(gridContainerStyle.ptr());
 
-        auto usedAlignSelf = [&] {
-            if (auto gridItemAlignSelf = gridItemStyle->alignSelf(); !gridItemAlignSelf.isAuto())
-                return gridItemAlignSelf.resolve();
-            return root().style().alignItems().resolve();
-        };
-
-        PlacedGridItem::ComputedSizes inlineAxisSizes {
+        ComputedSizes inlineAxisSizes {
             gridItemStyle->width(),
             gridItemStyle->minWidth(),
             gridItemStyle->maxWidth(),
@@ -242,7 +236,7 @@ PlacedGridItems GridFormattingContext::constructPlacedGridItems(const GridAreas&
             gridItemStyle->marginRight()
         };
 
-        PlacedGridItem::ComputedSizes blockAxisSizes {
+        ComputedSizes blockAxisSizes {
             gridItemStyle->height(),
             gridItemStyle->minHeight(),
             gridItemStyle->maxHeight(),
@@ -250,7 +244,10 @@ PlacedGridItems GridFormattingContext::constructPlacedGridItems(const GridAreas&
             gridItemStyle->marginBottom()
         };
 
-        placedGridItems.constructAndAppend(unplacedGridItem, gridAreaLines, inlineAxisSizes, blockAxisSizes, usedJustifySelf(), usedAlignSelf(), gridItemStyle->usedZoomForLength());
+        auto& boxGeometry = geometryForGridItem(unplacedGridItem.m_layoutBox);
+        placedGridItems.constructAndAppend(unplacedGridItem, gridAreaLines, inlineAxisSizes, blockAxisSizes,
+            boxGeometry.horizontalBorderAndPadding(), boxGeometry.verticalBorderAndPadding(), usedJustifySelf,
+            usedAlignSelf, gridItemStyle->usedZoomForLength());
     }
     return placedGridItems;
 }

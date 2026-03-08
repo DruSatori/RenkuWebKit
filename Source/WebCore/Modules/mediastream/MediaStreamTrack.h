@@ -86,7 +86,7 @@ public:
     virtual bool isCanvas() const { return false; }
 
     const AtomString& kind() const;
-    WEBCORE_EXPORT const String& id() const;
+    const String& id() const { return m_private->id(); }
     const String& label() const;
 
     const AtomString& contentHint() const;
@@ -190,11 +190,28 @@ public:
     void setMediaStreamId(const String& id) { m_mediaStreamId = id; }
     const String& mediaStreamId() const { return m_mediaStreamId; }
 
+    ScriptExecutionContext* scriptExecutionContext() const final;
+
+    class Keeper : public ThreadSafeRefCountedAndCanMakeThreadSafeWeakPtr<Keeper> {
+    public:
+        static Ref<Keeper> create(bool isEnabled) { return adoptRef(*new Keeper(isEnabled)); }
+        bool isTrackEnabled() const { return m_isEnabled; }
+        void setEnabled(bool isEnabled) { m_isEnabled = isEnabled; }
+
+    private:
+        explicit Keeper(bool isEnabled)
+            : m_isEnabled(isEnabled)
+        {
+        }
+
+        std::atomic<bool> m_isEnabled;
+    };
+
+    Ref<Keeper> keeper();
+
 protected:
     MediaStreamTrack(ScriptExecutionContext&, Ref<MediaStreamTrackPrivate>&&);
 
-    ScriptExecutionContext* scriptExecutionContext() const final;
-    using ActiveDOMObject::protectedScriptExecutionContext;
 
 private:
     explicit MediaStreamTrack(MediaStreamTrack&);
@@ -245,6 +262,7 @@ private:
     bool m_isDetached { false };
     mutable AtomString m_kind;
     mutable AtomString m_contentHint;
+    ThreadSafeWeakPtr<Keeper> m_keeper;
 };
 
 typedef Vector<Ref<MediaStreamTrack>> MediaStreamTrackVector;

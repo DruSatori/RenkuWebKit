@@ -28,6 +28,9 @@
 #import "ArgumentCodersCocoa.h"
 #import "CoreIPCCFDictionary.h"
 #import "CoreIPCError.h"
+#import "CoreIPCPKPaymentMethod.h"
+#import "CoreIPCPKPaymentSetupFeature.h"
+#import "CoreIPCPKShippingMethod.h"
 #import "CoreIPCPlistDictionary.h"
 #import "Encoder.h"
 #import "MessageSenderInlines.h"
@@ -465,6 +468,7 @@ struct ObjCHolderForTesting {
         RetainPtr<PKPaymentToken>,
         RetainPtr<PKShippingMethod>,
         RetainPtr<PKPayment>,
+        RetainPtr<PKPaymentSetupFeature>,
 #endif
         RetainPtr<NSShadow>,
         RetainPtr<NSValue>
@@ -1493,6 +1497,42 @@ TEST(IPCSerialization, SecTrustRef)
             @"ExtendedValidation" : @(YES),
             @"Organization" : @"Apple Inc.",
             @"Revocation" : @(YES),
+            @"RevocationInfo" : @[
+                @{
+                    @"ocsp" : @{
+                        @"isDefinitive" : @(YES),
+                        @"isRevoked" : @(NO),
+                        @"nextUpdate" : @(792270694),
+                        @"thisUpdate" : @(791669495)
+                    }
+                },
+                @{
+                    @"ocsp" : @{ },
+                    @"valid" : @{
+                        @"anchorHash" : [NSData dataWithBytes:"AAAA" length:strlen("AAAA")],
+                        @"certHash" : [NSData dataWithBytes:"BBBB" length:strlen("AAAA")],
+                        @"checkOCSP" : @(NO),
+                        @"complete" : @(YES),
+                        @"format" : @(1),
+                        @"hasDateConstraints" : @(NO),
+                        @"hasNameConstraints" : @(NO),
+                        @"hasPolicyConstraints" : @(YES),
+                        @"isDefinitive" : @(YES),
+                        @"isOnList" : @(NO),
+                        @"isRevoked" : @(NO),
+                        @"issuerHash" : [NSData dataWithBytes:"CCCC" length:strlen("AAAA")],
+                        @"knownOnly" : @(NO),
+                        @"noCACheck" : @(NO),
+                        @"overridable" : @(NO),
+                        @"policyConstraints" : [NSData dataWithBytes:"DDDD" length:strlen("AAAA")],
+                        @"requireCT" : @(NO),
+                        @"valid" : @(NO)
+                    }
+                },
+                @{
+                    @"ocsp" : @{ }
+                }
+            ],
             @"RevocationValidUntil" : [dateFormatter dateFromString:@"2024-12-20 15:15:45 +0000"],
             @"TrustExpirationDate" : [dateFormatter dateFromString:@"2024-12-20 15:15:45 +0000"],
             @"TrustExtendedValidation" : @(YES),
@@ -1665,6 +1705,44 @@ TEST(IPCSerialization, AVOutputContext)
     runTestNS({ outputContext.get() });
 }
 #endif // USE(AVFOUNDATION) && PLATFORM(MAC)
+
+#if USE(PASSKIT) && HAVE(WK_SECURE_CODING_PKPAYMENTSETUPFEATURE)
+TEST(IPCSerialization, PKPaymentSetupFeature)
+{
+    WebKit::CoreIPCPKPaymentSetupFeatureData data;
+
+    Vector<RetainPtr<NSString>> identifiers;
+    identifiers.append(@"identifier1");
+    identifiers.append(@"identifier2");
+    identifiers.append(@"identifier3");
+    data.identifiers = WTF::move(identifiers);
+
+    data.localizedDisplayName = @"Test Payment Feature";
+    data.type = WebKit::PKPaymentSetupFeatureType::AppleCard;
+    data.state = WebKit::PKPaymentSetupFeatureState::Supported;
+    data.supportedOptions = WebKit::PKPaymentSetupFeatureSupportedOptions::Installments;
+    data.supportedDevices = OptionSet<WebKit::PKPaymentSetupFeatureSupportedDevices> {
+        WebKit::PKPaymentSetupFeatureSupportedDevices::Phone,
+        WebKit::PKPaymentSetupFeatureSupportedDevices::Watch
+    };
+    data.productIdentifier = @"product123";
+    data.partnerIdentifier = @"partner456";
+    data.featureIdentifier = @(789);
+    data.lastUpdated = [NSDate dateWithTimeIntervalSince1970:1000000];
+    data.expiry = [NSDate dateWithTimeIntervalSince1970:2000000];
+    data.productType = @(5);
+    data.productState = @(6);
+    data.notificationTitle = @"Setup Complete";
+    data.notificationMessage = @"Your payment feature is ready";
+    data.discoveryCardIdentifier = @"discovery999";
+
+    WebKit::CoreIPCPKPaymentSetupFeature PaymentSetupFeature { std::optional { WTF::move(data) } };
+    RetainPtr<PKPaymentSetupFeature> feature = PaymentSetupFeature.toID();
+
+    runTestNS({ feature.get() });
+}
+
+#endif
 
 #if PLATFORM(MAC)
 
@@ -1942,6 +2020,43 @@ TEST(IPCSerialization, SecureCoding)
 
     runTestNS({ payment.get() });
 }
+
+#if USE(PASSKIT) && HAVE(WK_SECURE_CODING_PKSHIPPINGMETHOD)
+TEST(IPCSerialization, PKShippingMethod)
+{
+    RetainPtr<NSDateComponents> startComponents = adoptNS([NSDateComponents new]);
+    startComponents.get().day = 15;
+    startComponents.get().month = 6;
+    startComponents.get().year = 2026;
+    startComponents.get().calendar = NSCalendar.currentCalendar;
+
+    RetainPtr<NSDateComponents> endComponents = adoptNS([NSDateComponents new]);
+    endComponents.get().day = 20;
+    endComponents.get().month = 6;
+    endComponents.get().year = 2026;
+    endComponents.get().calendar = NSCalendar.currentCalendar;
+
+    RetainPtr<PKDateComponentsRange> dateRange = adoptNS([[PAL::getPKDateComponentsRangeClassSingleton() alloc] initWithStartDateComponents:startComponents.get() endDateComponents:endComponents.get()]);
+
+    WebKit::CoreIPCPKShippingMethodData data;
+    data.label = @"Standard Shipping";
+    data.amount = [NSDecimalNumber decimalNumberWithString:@"5.99"];
+    data.type = WebKit::PKPaymentSummaryItemType::Final;
+    data.localizedTitle = @"Standard";
+    data.localizedAmount = @"$5.99";
+    data.useDarkColor = false;
+    data.useLargeFont = false;
+    data.identifier = @"standard-shipping";
+    data.detail = @"Arrives in 3-5 business days";
+    data.dateComponentsRange = dateRange;
+
+    WebKit::CoreIPCPKShippingMethod shippingMethod { std::optional { WTF::move(data) } };
+    RetainPtr<PKShippingMethod> method = shippingMethod.toID();
+
+    runTestNS({ method.get() });
+}
+
+#endif
 
 #endif // PLATFORM(MAC)
 
@@ -2246,4 +2361,98 @@ TEST(CoreIPCCFDictionary, InsertDifferentKeyTypes)
     EXPECT_FALSE(CFDictionaryContainsKey(cfDictionary2.get(), socketKey.get()));
 }
 
+#if USE(PASSKIT) && HAVE(WK_SECURE_CODING_PKPAYMENTMETHOD)
+TEST(IPCSerialization, PKPaymentMethod)
+{
+    RetainPtr<CNPostalAddress> address = postalAddressForTesting();
+    RetainPtr<CNLabeledValue> labeledPostalAddress = adoptNS([[PAL::getCNLabeledValueClassSingleton() alloc] initWithLabel:@"Work" value:address.get()]);
+    RetainPtr<CNLabeledValue> labeledEmailAddress = adoptNS([[PAL::getCNLabeledValueClassSingleton() alloc] initWithLabel:@"WorkSPAM" value:@"spam@webkit.org"]);
+
+    RetainPtr<CNMutableContact> billingContact = adoptNS([PAL::getCNMutableContactClassSingleton() new]);
+    billingContact.get().contactType = CNContactTypePerson;
+    billingContact.get().namePrefix = @"Mrs";
+    billingContact.get().givenName = @"WebKit";
+    billingContact.get().middleName = @"von";
+    billingContact.get().familyName = @"WebKittington";
+    billingContact.get().nameSuffix = @"The Third";
+    billingContact.get().organizationName = @"WebKit";
+    billingContact.get().jobTitle = @"Web Kitten";
+    billingContact.get().note = @"The Coolest Kitten out there";
+    billingContact.get().postalAddresses = @[ labeledPostalAddress.get() ];
+    billingContact.get().emailAddresses = @[ labeledEmailAddress.get() ];
+
+    // Test with all members set via CoreIPCPKPaymentMethodData
+    WebKit::CoreIPCPKPaymentMethodData data1;
+    data1.type = WebKit::PKPaymentMethodType::Credit;
+    data1.displayName = @"WebKitPay";
+    data1.network = @"WebKitCard";
+    data1.billingAddress = billingContact.get();
+    data1.installmentBindToken = @"TestBindToken123";
+    data1.usePeerPaymentBalance = true;
+    data1.peerPaymentQuoteIdentifier = @"TestQuoteID456";
+
+    WebKit::CoreIPCPKPaymentMethod wrapper1(std::optional<WebKit::CoreIPCPKPaymentMethodData>(WTF::move(data1)));
+    RetainPtr<id> reconstructed1 = wrapper1.toID();
+    EXPECT_TRUE([reconstructed1 isKindOfClass:PAL::getPKPaymentMethodClassSingleton()]);
+    PKPaymentMethod *reconstructedMethod1 = (PKPaymentMethod *)reconstructed1.get();
+    EXPECT_TRUE([reconstructedMethod1.displayName isEqualToString:@"WebKitPay"]);
+    EXPECT_TRUE([reconstructedMethod1.network isEqualToString:@"WebKitCard"]);
+    EXPECT_EQ(reconstructedMethod1.type, PKPaymentMethodTypeCredit);
+    runTestNS({ reconstructedMethod1 });
+
+    // Test with different types set
+    for (auto type : { WebKit::PKPaymentMethodType::Debit, WebKit::PKPaymentMethodType::Prepaid, WebKit::PKPaymentMethodType::Store, WebKit::PKPaymentMethodType::EMoney, WebKit::PKPaymentMethodType::Unknown }) {
+        WebKit::CoreIPCPKPaymentMethodData data;
+        data.type = type;
+        data.displayName = @"WebKitPay";
+        data.network = @"WebKitCard";
+        data.billingAddress = billingContact.get();
+        data.installmentBindToken = @"TestBindToken123";
+        data.usePeerPaymentBalance = true;
+        data.peerPaymentQuoteIdentifier = @"TestQuoteID456";
+
+        WebKit::CoreIPCPKPaymentMethod wrapper(std::optional<WebKit::CoreIPCPKPaymentMethodData>(WTF::move(data)));
+        RetainPtr<id> reconstructed = wrapper.toID();
+        EXPECT_TRUE([reconstructed isKindOfClass:PAL::getPKPaymentMethodClassSingleton()]);
+        runTestNS({ (PKPaymentMethod *)reconstructed.get() });
+    }
+
+    // Test with usePeerPaymentBalance set to false
+    WebKit::CoreIPCPKPaymentMethodData data2;
+    data2.type = WebKit::PKPaymentMethodType::Credit;
+    data2.displayName = @"WebKitPay";
+    data2.network = @"WebKitCard";
+    data2.billingAddress = billingContact.get();
+    data2.installmentBindToken = @"TestBindToken123";
+    data2.usePeerPaymentBalance = false;
+    data2.peerPaymentQuoteIdentifier = @"TestQuoteID456";
+
+    WebKit::CoreIPCPKPaymentMethod wrapper2(std::optional<WebKit::CoreIPCPKPaymentMethodData>(WTF::move(data2)));
+    RetainPtr<id> reconstructed2 = wrapper2.toID();
+    EXPECT_TRUE([reconstructed2 isKindOfClass:PAL::getPKPaymentMethodClassSingleton()]);
+    runTestNS({ (PKPaymentMethod *)reconstructed2.get() });
+
+    // Test with nil optional fields
+    WebKit::CoreIPCPKPaymentMethodData data3;
+    data3.type = WebKit::PKPaymentMethodType::Credit;
+    data3.displayName = @"WebKitPay";
+    data3.network = @"WebKitCard";
+
+    WebKit::CoreIPCPKPaymentMethod wrapper3(std::optional<WebKit::CoreIPCPKPaymentMethodData>(WTF::move(data3)));
+    RetainPtr<id> reconstructed3 = wrapper3.toID();
+    EXPECT_TRUE([reconstructed3 isKindOfClass:PAL::getPKPaymentMethodClassSingleton()]);
+    runTestNS({ (PKPaymentMethod *)reconstructed3.get() });
+
+    // Test with nil paymentMethod
+    WebKit::CoreIPCPKPaymentMethod wrapper4(nil);
+    RetainPtr<id> reconstructed4 = wrapper4.toID();
+    EXPECT_TRUE(reconstructed4.get() == nil);
+
+    // Test with empty data
+    WebKit::CoreIPCPKPaymentMethod wrapper5(std::optional<WebKit::CoreIPCPKPaymentMethodData>(WebKit::CoreIPCPKPaymentMethodData { }));
+    RetainPtr<id> reconstructed5 = wrapper5.toID();
+    EXPECT_TRUE([reconstructed5 isKindOfClass:PAL::getPKPaymentMethodClassSingleton()]);
+    runTestNS({ (PKPaymentMethod *)reconstructed5.get() });
+}
+#endif // USE(PASSKIT) && HAVE(WK_SECURE_CODING_PKPAYMENTMETHOD)
 

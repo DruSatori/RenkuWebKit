@@ -178,7 +178,7 @@ String MediaControlsHost::displayNameForTrack(const std::optional<TextOrAudioTra
         return emptyString();
 
     return WTF::visit([page](auto& track) {
-        return page->checkedGroup()->ensureCaptionPreferences().displayNameForTrack(*track);
+        return page->checkedGroup()->ensureCaptionPreferences().displayNameForTrack(track);
     }, track.value());
 }
 
@@ -289,7 +289,7 @@ void MediaControlsHost::updateCaptionDisplaySizes(ForceUpdate force)
 
 bool MediaControlsHost::allowsInlineMediaPlayback() const
 {
-    return !protectedMediaElement()->protectedMediaSession()->requiresFullscreenForVideoPlayback();
+    return !protect(protectedMediaElement()->mediaSession())->requiresFullscreenForVideoPlayback();
 }
 
 bool MediaControlsHost::supportsFullscreen() const
@@ -309,7 +309,7 @@ bool MediaControlsHost::isInMediaDocument() const
 
 bool MediaControlsHost::userGestureRequired() const
 {
-    return !protectedMediaElement()->protectedMediaSession()->playbackStateChangePermitted(MediaPlaybackState::Playing);
+    return !protect(protectedMediaElement()->mediaSession())->playbackStateChangePermitted(MediaPlaybackState::Playing);
 }
 
 bool MediaControlsHost::shouldForceControlsDisplay() const
@@ -645,7 +645,7 @@ auto MediaControlsHost::mediaControlsContextMenuItems(String&& optionsJSONString
                     bool checked = textTrack->mode() == TextTrack::Mode::Showing || textTrack.ptr() == bestTrackToEnable;
                     languages.append(createMenuItem(textTrack, captionPreferences->displayNameForTrack(textTrack.get()), checked));
                 }
-                subtitleMenuItems.append(createSubmenu(WEB_UI_STRING_KEY("Languages", "Languages (Media Controls Menu)", "Languages media controls context menu title"), "globe"_s, WTF::move(languages)));
+                subtitleMenuItems.append(createSubmenu(WEB_UI_STRING_KEY("Languages", "Languages (Media Controls Menu)", "Languages media controls context menu title"), nullString(), WTF::move(languages)));
 
                 auto title = WEB_UI_STRING_KEY("Styles", "Styles (Media Controls Menu)", "Subtitles media controls menu title");
 #if USE(UICONTEXTMENU)
@@ -896,10 +896,32 @@ auto MediaControlsHost::sourceType() const -> std::optional<SourceType>
     return protectedMediaElement()->sourceType();
 }
 
+bool MediaControlsHost::needsCaptionVisibilityInFullscreenAndPictureInPictureQuirk() const
+{
+    return protect(protectedMediaElement()->document())->quirks().ensureCaptionVisibilityInFullscreenAndPictureInPicture();
+}
+
+void MediaControlsHost::handleCaptionVisibilityInFullscreenAndPictureInPictureQuirk()
+{
+#if ENABLE(VIDEO_PRESENTATION_MODE)
+    if (!needsCaptionVisibilityInFullscreenAndPictureInPictureQuirk())
+        return;
+
+    RefPtr textTrackContainer = m_textTrackContainer;
+    if (!textTrackContainer)
+        return;
+
+    if (protectedMediaElement()->isInFullscreenOrPictureInPicture())
+        textTrackContainer->setInlineStyleProperty(CSSPropertyVisibility, CSSValueVisible);
+    else
+        textTrackContainer->setInlineStyleProperty(CSSPropertyVisibility, CSSValueInherit);
+#endif
+}
 
 void MediaControlsHost::presentationModeChanged()
 {
     restorePreviouslySelectedTextTrackIfNecessary();
+    handleCaptionVisibilityInFullscreenAndPictureInPictureQuirk();
 }
 
 void MediaControlsHost::savePreviouslySelectedTextTrackIfNecessary()

@@ -519,6 +519,12 @@ TextStream& operator<<(TextStream& stream, AXRelation relation)
     case AXRelation::None:
         stream << "None";
         break;
+    case AXRelation::Actions:
+        stream << "Actions";
+        break;
+    case AXRelation::ActionsOf:
+        stream << "ActionsOf";
+        break;
     case AXRelation::ActiveDescendant:
         stream << "ActiveDescendant";
         break;
@@ -630,6 +636,12 @@ TextStream& operator<<(TextStream& stream, AXNotification notification)
     return stream;
 }
 
+TextStream& operator<<(TextStream& stream, const AXNotificationWithData& notification)
+{
+    stream << notification.debugDescription();
+    return stream;
+}
+
 #if ENABLE(ACCESSIBILITY_ISOLATED_TREE)
 WTF::TextStream& operator<<(WTF::TextStream& stream, const AXPropertyVector& properties)
 {
@@ -731,6 +743,9 @@ TextStream& operator<<(WTF::TextStream& stream, AXProperty property)
         break;
     case AXProperty::ColumnIndexRange:
         stream << "ColumnIndexRange";
+        break;
+    case AXProperty::IsFocusedWebArea:
+        stream << "IsFocusedWebArea";
         break;
     case AXProperty::CrossFrameChildFrameID:
         stream << "CrossFrameChildFrameID";
@@ -1309,7 +1324,7 @@ TextStream& operator<<(TextStream& stream, AXObjectCache& axObjectCache)
     RefPtr document = axObjectCache.document();
     if (!document)
         stream << "No document!";
-    else if (RefPtr root = axObjectCache.get(document->protectedView().get())) {
+    else if (RefPtr root = axObjectCache.get(protect(document->view()).get())) {
         constexpr OptionSet<AXStreamOptions> options = { AXStreamOptions::ObjectID, AXStreamOptions::Role, AXStreamOptions::ParentID, AXStreamOptions::IdentifierAttribute, AXStreamOptions::OuterHTML, AXStreamOptions::DisplayContents, AXStreamOptions::Address, AXStreamOptions::RendererOrNode };
         streamSubtree(stream, root.releaseNonNull(), options);
     } else

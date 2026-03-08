@@ -6045,6 +6045,230 @@ void testMoveDoubleConditionally64()
 #endif
 }
 
+#if CPU(X86_64) || CPU(ARM64)
+template<typename SelectionType>
+static SelectionType expectedResultForRelationalCondition(MacroAssembler::RelationalCondition cond, int32_t a, int32_t b, SelectionType thenValue, SelectionType elseValue)
+{
+    switch (cond) {
+    case MacroAssembler::Equal:
+        return a == b ? thenValue : elseValue;
+    case MacroAssembler::NotEqual:
+        return a != b ? thenValue : elseValue;
+    case MacroAssembler::Above:
+        return static_cast<uint32_t>(a) > static_cast<uint32_t>(b) ? thenValue : elseValue;
+    case MacroAssembler::AboveOrEqual:
+        return static_cast<uint32_t>(a) >= static_cast<uint32_t>(b) ? thenValue : elseValue;
+    case MacroAssembler::Below:
+        return static_cast<uint32_t>(a) < static_cast<uint32_t>(b) ? thenValue : elseValue;
+    case MacroAssembler::BelowOrEqual:
+        return static_cast<uint32_t>(a) <= static_cast<uint32_t>(b) ? thenValue : elseValue;
+    case MacroAssembler::GreaterThan:
+        return a > b ? thenValue : elseValue;
+    case MacroAssembler::GreaterThanOrEqual:
+        return a >= b ? thenValue : elseValue;
+    case MacroAssembler::LessThan:
+        return a < b ? thenValue : elseValue;
+    case MacroAssembler::LessThanOrEqual:
+        return a <= b ? thenValue : elseValue;
+    }
+    RELEASE_ASSERT_NOT_REACHED();
+}
+
+template<typename SelectionType>
+static SelectionType expectedResultForResultCondition(MacroAssembler::ResultCondition cond, int32_t testValue, int32_t mask, SelectionType thenValue, SelectionType elseValue)
+{
+    int32_t result = testValue & mask;
+    switch (cond) {
+    case MacroAssembler::Zero:
+        return result == 0 ? thenValue : elseValue;
+    case MacroAssembler::NonZero:
+        return result != 0 ? thenValue : elseValue;
+    default:
+        break;
+    }
+    RELEASE_ASSERT_NOT_REACHED();
+}
+
+// Tests moveConditionally32(cond, left, immRight, immThenCase, regElseCase, dest)
+void testMoveConditionally32WithImmThenCase(MacroAssembler::RelationalCondition cond)
+{
+    const int32_t thenValue = 42;
+    const int32_t elseValue = 17;
+
+    for (auto left : int32Operands()) {
+        for (auto right : int32Operands()) {
+            int32_t expected = expectedResultForRelationalCondition(cond, left, right, thenValue, elseValue);
+
+            // Test with dest != elseCase
+            auto testCodeDestNotElse = compile([=] (CCallHelpers& jit) {
+                emitFunctionPrologue(jit);
+
+                GPRReg destGPR = GPRInfo::returnValueGPR;
+                GPRReg leftGPR = GPRInfo::regT2; // Use a different register for left
+                GPRReg elseGPR = GPRInfo::regT3;
+                RELEASE_ASSERT(destGPR != elseGPR);
+                RELEASE_ASSERT(leftGPR != destGPR);
+                RELEASE_ASSERT(leftGPR != elseGPR);
+
+                // Move argument to leftGPR before we touch destGPR (which may alias argumentGPR0)
+                jit.move(GPRInfo::argumentGPR0, leftGPR);
+                jit.move(CCallHelpers::TrustedImm32(elseValue), elseGPR);
+                jit.move(CCallHelpers::TrustedImm32(-1), destGPR);
+
+                jit.moveConditionally32(cond, leftGPR, CCallHelpers::TrustedImm32(right), CCallHelpers::TrustedImm32(thenValue), elseGPR, destGPR);
+
+                emitFunctionEpilogue(jit);
+                jit.ret();
+            });
+
+            // Test with dest == elseCase (special code path in x86)
+            auto testCodeDestEqualsElse = compile([=] (CCallHelpers& jit) {
+                emitFunctionPrologue(jit);
+
+                GPRReg destGPR = GPRInfo::returnValueGPR;
+                GPRReg leftGPR = GPRInfo::regT2; // Use a different register for left
+                GPRReg elseGPR = destGPR; // Same as dest
+                RELEASE_ASSERT(destGPR == elseGPR);
+                RELEASE_ASSERT(leftGPR != destGPR);
+
+                // Move argument to leftGPR before we touch destGPR (which may alias argumentGPR0)
+                jit.move(GPRInfo::argumentGPR0, leftGPR);
+                jit.move(CCallHelpers::TrustedImm32(elseValue), elseGPR);
+
+                jit.moveConditionally32(cond, leftGPR, CCallHelpers::TrustedImm32(right), CCallHelpers::TrustedImm32(thenValue), elseGPR, destGPR);
+
+                emitFunctionEpilogue(jit);
+                jit.ret();
+            });
+
+            CHECK_EQ(invoke<int32_t>(testCodeDestNotElse, left), expected);
+            CHECK_EQ(invoke<int32_t>(testCodeDestEqualsElse, left), expected);
+        }
+    }
+}
+
+// Tests moveConditionallyTest32(cond, left, regMask, immThenCase, regElseCase, dest)
+void testMoveConditionallyTest32WithImmThenCaseRegMask(MacroAssembler::ResultCondition cond)
+{
+    const int32_t thenValue = 42;
+    const int32_t elseValue = 17;
+
+    for (auto test : int32Operands()) {
+        for (auto mask : int32Operands()) {
+            int32_t expected = expectedResultForResultCondition(cond, test, mask, thenValue, elseValue);
+
+            // Test with dest != elseCase
+            auto testCodeDestNotElse = compile([=] (CCallHelpers& jit) {
+                emitFunctionPrologue(jit);
+
+                GPRReg destGPR = GPRInfo::returnValueGPR;
+                GPRReg testGPR = GPRInfo::regT2;
+                GPRReg maskGPR = GPRInfo::regT3;
+                GPRReg elseGPR = GPRInfo::regT4;
+                RELEASE_ASSERT(destGPR != elseGPR);
+                RELEASE_ASSERT(testGPR != destGPR);
+                RELEASE_ASSERT(maskGPR != destGPR);
+
+                // Move arguments to safe registers before touching destGPR
+                jit.move(GPRInfo::argumentGPR0, testGPR);
+                jit.move(GPRInfo::argumentGPR1, maskGPR);
+                jit.move(CCallHelpers::TrustedImm32(elseValue), elseGPR);
+                jit.move(CCallHelpers::TrustedImm32(-1), destGPR);
+
+                jit.moveConditionallyTest32(cond, testGPR, maskGPR, CCallHelpers::TrustedImm32(thenValue), elseGPR, destGPR);
+
+                emitFunctionEpilogue(jit);
+                jit.ret();
+            });
+
+            // Test with dest == elseCase
+            auto testCodeDestEqualsElse = compile([=] (CCallHelpers& jit) {
+                emitFunctionPrologue(jit);
+
+                GPRReg destGPR = GPRInfo::returnValueGPR;
+                GPRReg testGPR = GPRInfo::regT2;
+                GPRReg maskGPR = GPRInfo::regT3;
+                GPRReg elseGPR = destGPR;
+                RELEASE_ASSERT(destGPR == elseGPR);
+                RELEASE_ASSERT(testGPR != destGPR);
+                RELEASE_ASSERT(maskGPR != destGPR);
+
+                // Move arguments to safe registers before touching destGPR
+                jit.move(GPRInfo::argumentGPR0, testGPR);
+                jit.move(GPRInfo::argumentGPR1, maskGPR);
+                jit.move(CCallHelpers::TrustedImm32(elseValue), elseGPR);
+
+                jit.moveConditionallyTest32(cond, testGPR, maskGPR, CCallHelpers::TrustedImm32(thenValue), elseGPR, destGPR);
+
+                emitFunctionEpilogue(jit);
+                jit.ret();
+            });
+
+            CHECK_EQ(invoke<int32_t>(testCodeDestNotElse, test, mask), expected);
+            CHECK_EQ(invoke<int32_t>(testCodeDestEqualsElse, test, mask), expected);
+        }
+    }
+}
+
+// Tests moveConditionallyTest32(cond, testReg, immMask, immThenCase, regElseCase, dest)
+void testMoveConditionallyTest32WithImmThenCaseImmMask(MacroAssembler::ResultCondition cond)
+{
+    const int32_t thenValue = 42;
+    const int32_t elseValue = 17;
+
+    for (auto test : int32Operands()) {
+        for (auto mask : int32Operands()) {
+            int32_t expected = expectedResultForResultCondition(cond, test, mask, thenValue, elseValue);
+
+            // Test with dest != elseCase
+            auto testCodeDestNotElse = compile([=] (CCallHelpers& jit) {
+                emitFunctionPrologue(jit);
+
+                GPRReg destGPR = GPRInfo::returnValueGPR;
+                GPRReg testGPR = GPRInfo::regT2;
+                GPRReg elseGPR = GPRInfo::regT3;
+                RELEASE_ASSERT(destGPR != elseGPR);
+                RELEASE_ASSERT(testGPR != destGPR);
+
+                // Move argument to safe register before touching destGPR
+                jit.move(GPRInfo::argumentGPR0, testGPR);
+                jit.move(CCallHelpers::TrustedImm32(elseValue), elseGPR);
+                jit.move(CCallHelpers::TrustedImm32(-1), destGPR);
+
+                jit.moveConditionallyTest32(cond, testGPR, CCallHelpers::TrustedImm32(mask), CCallHelpers::TrustedImm32(thenValue), elseGPR, destGPR);
+
+                emitFunctionEpilogue(jit);
+                jit.ret();
+            });
+
+            // Test with dest == elseCase
+            auto testCodeDestEqualsElse = compile([=] (CCallHelpers& jit) {
+                emitFunctionPrologue(jit);
+
+                GPRReg destGPR = GPRInfo::returnValueGPR;
+                GPRReg testGPR = GPRInfo::regT2;
+                GPRReg elseGPR = destGPR;
+                RELEASE_ASSERT(destGPR == elseGPR);
+                RELEASE_ASSERT(testGPR != destGPR);
+
+                // Move argument to safe register before touching destGPR
+                jit.move(GPRInfo::argumentGPR0, testGPR);
+                jit.move(CCallHelpers::TrustedImm32(elseValue), elseGPR);
+
+                jit.moveConditionallyTest32(cond, testGPR, CCallHelpers::TrustedImm32(mask), CCallHelpers::TrustedImm32(thenValue), elseGPR, destGPR);
+
+                emitFunctionEpilogue(jit);
+                jit.ret();
+            });
+
+            CHECK_EQ(invoke<int32_t>(testCodeDestNotElse, test), expected);
+            CHECK_EQ(invoke<int32_t>(testCodeDestEqualsElse, test), expected);
+        }
+    }
+}
+
+#endif
+
 void testLoadBaseIndex()
 {
 #if CPU(ARM64) || CPU(X86_64) || CPU(RISCV64)
@@ -6718,6 +6942,164 @@ static void testBranchConvertDoubleToInt52()
     CHECK_EQ((invoke<int64_t>(toInt52, static_cast<double>(42.195))), (1LL << 52));
     CHECK_EQ((invoke<int64_t>(toInt52, static_cast<double>(0.3))), (1LL << 52));
     CHECK_EQ((invoke<int64_t>(toInt52, static_cast<double>(-0.1))), (1LL << 52));
+}
+#endif
+
+#if CPU(ARM64)
+// Test that the CachedTempRegister properly normalizes 32-bit immediates
+// to their zero-extended form. On ARM64, 32-bit W-register writes implicitly
+// zero-extend to the full 64-bit X-register. The cache must store the
+// zero-extended value to avoid false hits when mixing 32/64-bit operations.
+static void testCachedTempRegisterImm32Normalization()
+{
+    // Scenario 1: store32(TrustedImm32(-1)) then store64(TrustedImm64(-1))
+    // The 32-bit store caches 0x00000000FFFFFFFF (zero-extended).
+    // The 64-bit store needs 0xFFFFFFFFFFFFFFFF and must NOT cache-hit.
+    {
+        uint32_t val32 = 0;
+        uint64_t val64 = 0;
+        auto test = compile([&] (CCallHelpers& jit) {
+            emitFunctionPrologue(jit);
+            jit.store32(CCallHelpers::TrustedImm32(-1), &val32);
+            jit.store64(CCallHelpers::TrustedImm64(-1LL), &val64);
+            emitFunctionEpilogue(jit);
+            jit.ret();
+        });
+        invoke<void>(test);
+        CHECK_EQ(val32, static_cast<uint32_t>(0xFFFFFFFF));
+        CHECK_EQ(val64, static_cast<uint64_t>(0xFFFFFFFFFFFFFFFF));
+    }
+
+    // Scenario 2: store64(TrustedImm64(-1)) then store32(TrustedImm32(-1))
+    // The 64-bit store caches 0xFFFFFFFFFFFFFFFF.
+    // The 32-bit store must not confuse the cache; result should be correct.
+    {
+        uint64_t val64 = 0;
+        uint32_t val32 = 0;
+        auto test = compile([&] (CCallHelpers& jit) {
+            emitFunctionPrologue(jit);
+            jit.store64(CCallHelpers::TrustedImm64(-1LL), &val64);
+            jit.store32(CCallHelpers::TrustedImm32(-1), &val32);
+            emitFunctionEpilogue(jit);
+            jit.ret();
+        });
+        invoke<void>(test);
+        CHECK_EQ(val64, static_cast<uint64_t>(0xFFFFFFFFFFFFFFFF));
+        CHECK_EQ(val32, static_cast<uint32_t>(0xFFFFFFFF));
+    }
+
+    // Scenario 3: store32 with high bit set (0x80000000) then store64
+    // int32_t(0x80000000) sign-extends to 0xFFFFFFFF80000000 in intptr_t,
+    // but hardware zero-extends to 0x0000000080000000.
+    // After fix, store64(0x80000000) should cache-hit since both are 0x0000000080000000.
+    {
+        uint32_t val32 = 0;
+        uint64_t val64 = 0;
+        auto test = compile([&] (CCallHelpers& jit) {
+            emitFunctionPrologue(jit);
+            jit.store32(CCallHelpers::TrustedImm32(static_cast<int32_t>(0x80000000)), &val32);
+            jit.store64(CCallHelpers::TrustedImm64(0x80000000LL), &val64);
+            emitFunctionEpilogue(jit);
+            jit.ret();
+        });
+        invoke<void>(test);
+        CHECK_EQ(val32, static_cast<uint32_t>(0x80000000));
+        CHECK_EQ(val64, static_cast<uint64_t>(0x80000000));
+    }
+
+    // Scenario 4: store32(0x7FFFFFFF) then store64(0x7FFFFFFF)
+    // Positive value: sign-extension and zero-extension produce the same result.
+    // Should cache-hit.
+    {
+        uint32_t val32 = 0;
+        uint64_t val64 = 0;
+        auto test = compile([&] (CCallHelpers& jit) {
+            emitFunctionPrologue(jit);
+            jit.store32(CCallHelpers::TrustedImm32(0x7FFFFFFF), &val32);
+            jit.store64(CCallHelpers::TrustedImm64(0x7FFFFFFFLL), &val64);
+            emitFunctionEpilogue(jit);
+            jit.ret();
+        });
+        invoke<void>(test);
+        CHECK_EQ(val32, static_cast<uint32_t>(0x7FFFFFFF));
+        CHECK_EQ(val64, static_cast<uint64_t>(0x7FFFFFFF));
+    }
+
+    // Scenario 5: Multiple alternating 32/64-bit stores with different negative values
+    {
+        uint32_t val1 = 0;
+        uint64_t val2 = 0;
+        uint32_t val3 = 0;
+        uint64_t val4 = 0;
+        auto test = compile([&] (CCallHelpers& jit) {
+            emitFunctionPrologue(jit);
+            jit.store32(CCallHelpers::TrustedImm32(-1), &val1);
+            jit.store64(CCallHelpers::TrustedImm64(static_cast<int64_t>(0xDEADBEEFCAFEBABE)), &val2);
+            jit.store32(CCallHelpers::TrustedImm32(-2), &val3);
+            jit.store64(CCallHelpers::TrustedImm64(-1LL), &val4);
+            emitFunctionEpilogue(jit);
+            jit.ret();
+        });
+        invoke<void>(test);
+        CHECK_EQ(val1, static_cast<uint32_t>(0xFFFFFFFF));
+        CHECK_EQ(val2, static_cast<uint64_t>(0xDEADBEEFCAFEBABE));
+        CHECK_EQ(val3, static_cast<uint32_t>(0xFFFFFFFE));
+        CHECK_EQ(val4, static_cast<uint64_t>(0xFFFFFFFFFFFFFFFF));
+    }
+
+    // Scenario 6: Same positive value in both widths (cache should hit)
+    {
+        uint32_t val32 = 0;
+        uint64_t val64 = 0;
+        auto test = compile([&] (CCallHelpers& jit) {
+            emitFunctionPrologue(jit);
+            jit.store32(CCallHelpers::TrustedImm32(42), &val32);
+            jit.store64(CCallHelpers::TrustedImm64(42LL), &val64);
+            emitFunctionEpilogue(jit);
+            jit.ret();
+        });
+        invoke<void>(test);
+        CHECK_EQ(val32, static_cast<uint32_t>(42));
+        CHECK_EQ(val64, static_cast<uint64_t>(42));
+    }
+
+    // Scenario 7: branch32/branch64 mixing with cached registers
+    // branch32 with TrustedImm32(-1) uses moveToCachedReg for values that
+    // don't fit a shifted 12-bit immediate. A subsequent branch64 with
+    // TrustedImm64(-1) must not false-hit on the cached 32-bit value.
+    {
+        uint32_t input32 = 0xFFFFFFFF;
+        uint64_t input64 = 0xFFFFFFFFFFFFFFFF;
+        auto test = compile([&] (CCallHelpers& jit) {
+            emitFunctionPrologue(jit);
+
+            // Load test values into registers
+            jit.load32(&input32, GPRInfo::regT0);
+            jit.load64(&input64, GPRInfo::regT1);
+
+            // branch32 compare: regT0 should equal -1 (as 32-bit)
+            // This uses moveToCachedReg(TrustedImm32(-1), dataMemoryTempRegister())
+            auto fail1 = jit.branch32(CCallHelpers::NotEqual, GPRInfo::regT0, CCallHelpers::TrustedImm32(-1));
+
+            // branch64 compare: regT1 should equal -1 (as 64-bit: 0xFFFFFFFFFFFFFFFF)
+            // This uses moveToCachedReg(TrustedImm64(-1), dataMemoryTempRegister())
+            // Must NOT false-hit on the cached 32-bit 0x00000000FFFFFFFF
+            auto fail2 = jit.branch64(CCallHelpers::NotEqual, GPRInfo::regT1, CCallHelpers::TrustedImm64(-1LL));
+
+            // Both comparisons passed
+            jit.move(CCallHelpers::TrustedImm32(1), GPRInfo::returnValueGPR);
+            auto done = jit.jump();
+
+            fail1.link(&jit);
+            fail2.link(&jit);
+            jit.move(CCallHelpers::TrustedImm32(0), GPRInfo::returnValueGPR);
+
+            done.link(&jit);
+            emitFunctionEpilogue(jit);
+            jit.ret();
+        });
+        CHECK_EQ(invoke<int>(test), 1);
+    }
 }
 #endif
 
@@ -8064,6 +8446,20 @@ void run(const char* filter) WTF_IGNORES_THREAD_SAFETY_ANALYSIS
         RUN(__test(MacroAssembler::DoubleLessThanOrEqualOrUnordered)); \
     } while (false)
 
+#define FOR_EACH_RELATIONAL_CONDITION_RUN(__test) \
+    do { \
+        RUN(__test(MacroAssembler::Equal)); \
+        RUN(__test(MacroAssembler::NotEqual)); \
+        RUN(__test(MacroAssembler::Above)); \
+        RUN(__test(MacroAssembler::AboveOrEqual)); \
+        RUN(__test(MacroAssembler::Below)); \
+        RUN(__test(MacroAssembler::BelowOrEqual)); \
+        RUN(__test(MacroAssembler::GreaterThan)); \
+        RUN(__test(MacroAssembler::GreaterThanOrEqual)); \
+        RUN(__test(MacroAssembler::LessThan)); \
+        RUN(__test(MacroAssembler::LessThanOrEqual)); \
+    } while (false)
+
     FOR_EACH_DOUBLE_CONDITION_RUN(testCompareDouble);
     FOR_EACH_DOUBLE_CONDITION_RUN(testCompareDoubleSameArg);
 
@@ -8253,7 +8649,20 @@ void run(const char* filter) WTF_IGNORES_THREAD_SAFETY_ANALYSIS
     FOR_EACH_DOUBLE_CONDITION_RUN(testMoveConditionallyFloat3SameArg);
     FOR_EACH_DOUBLE_CONDITION_RUN(testMoveDoubleConditionallyDoubleSameArg);
     FOR_EACH_DOUBLE_CONDITION_RUN(testMoveDoubleConditionallyFloatSameArg);
+#endif
 
+#if CPU(X86_64) || CPU(ARM64)
+    // Tests for moveConditionally32 and moveConditionallyTest32 with immediate thenCase.
+    FOR_EACH_RELATIONAL_CONDITION_RUN(testMoveConditionally32WithImmThenCase);
+
+    // For test32 variants, only use Zero and NonZero (Overflow is not valid for TEST).
+    RUN(testMoveConditionallyTest32WithImmThenCaseRegMask(MacroAssembler::Zero));
+    RUN(testMoveConditionallyTest32WithImmThenCaseRegMask(MacroAssembler::NonZero));
+    RUN(testMoveConditionallyTest32WithImmThenCaseImmMask(MacroAssembler::Zero));
+    RUN(testMoveConditionallyTest32WithImmThenCaseImmMask(MacroAssembler::NonZero));
+#endif
+
+#if CPU(X86_64) || CPU(ARM64) || CPU(RISCV64)
     RUN(testSignExtend8To32());
     RUN(testSignExtend16To32());
     RUN(testSignExtend8To64());
@@ -8310,6 +8719,7 @@ void run(const char* filter) WTF_IGNORES_THREAD_SAFETY_ANALYSIS
 #if CPU(ARM64)
     RUN(testMove16ToFloat16Comprehensive());
     RUN(testFMovHalfPrecisionEncoding());
+    RUN(testCachedTempRegisterImm32Normalization());
 #endif
 
     RUN(testGPRInfoConsistency());

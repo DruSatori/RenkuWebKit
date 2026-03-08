@@ -75,8 +75,6 @@ inline CapabilityLevel canCompile(Node* node)
     case PutStructure:
     case GetButterfly:
     case NewObject:
-    case NewGenerator:
-    case NewAsyncGenerator:
     case NewStringObject:
     case NewRegExpUntyped:
     case NewSymbol:
@@ -177,6 +175,7 @@ inline CapabilityLevel canCompile(Node* node)
     case StringFromCharCode:
     case StringIndexOf:
     case StringStartsWith:
+    case StringEndsWith:
     case AllocatePropertyStorage:
     case ReallocatePropertyStorage:
     case NukeStructureAndSetButterfly:
@@ -291,6 +290,7 @@ inline CapabilityLevel canCompile(Node* node)
     case MapIterationEntryKey:
     case MapIterationEntryValue:
     case MapOrSetSize:
+    case GetRegExpFlag:
     case MapStorage:
     case MapStorageOrSentinel:
     case MapIteratorNext:
@@ -387,7 +387,6 @@ inline CapabilityLevel canCompile(Node* node)
     case DeleteById:
     case DeleteByVal:
     case CreateRest:
-    case GetRestLength:
     case RegExpExec:
     case RegExpExecNonGlobalOrSticky:
     case RegExpTest:

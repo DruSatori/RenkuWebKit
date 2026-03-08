@@ -141,11 +141,6 @@ const AtomString& MediaStreamTrack::kind() const
     return m_kind;
 }
 
-const String& MediaStreamTrack::id() const
-{
-    return m_private->id();
-}
-
 const String& MediaStreamTrack::label() const
 {
     return m_private->label();
@@ -214,6 +209,8 @@ bool MediaStreamTrack::enabled() const
 
 void MediaStreamTrack::setEnabled(bool enabled)
 {
+    if (RefPtr keeper = m_keeper.get())
+        keeper->setEnabled(enabled);
     m_private->setEnabled(enabled);
 }
 
@@ -239,7 +236,7 @@ RefPtr<MediaStreamTrack> MediaStreamTrack::clone()
 
     ALWAYS_LOG(LOGIDENTIFIER);
 
-    auto clone = MediaStreamTrack::create(*protectedScriptExecutionContext(), m_private->clone(), RegisterCaptureTrackToOwner::No);
+    auto clone = MediaStreamTrack::create(*protect(scriptExecutionContext()), m_private->clone(), RegisterCaptureTrackToOwner::No);
 
     clone->m_readyState = m_readyState;
     if (clone->ended() && clone->m_readyState == State::Live)
@@ -506,7 +503,7 @@ void MediaStreamTrack::trackEnded(MediaStreamTrackPrivate&)
     ALWAYS_LOG(LOGIDENTIFIER);
 
     if (m_isCaptureTrack && m_private->captureDidFail() && m_readyState != State::Ended)
-        protectedScriptExecutionContext()->addConsoleMessage(MessageSource::JS, MessageLevel::Error, "A MediaStreamTrack ended due to a capture failure"_s);
+        protect(scriptExecutionContext())->addConsoleMessage(MessageSource::JS, MessageLevel::Error, "A MediaStreamTrack ended due to a capture failure"_s);
 
     // http://w3c.github.io/mediacapture-main/#life-cycle
     // When a MediaStreamTrack track ends for any reason other than the stop() method being invoked, the User Agent must
@@ -622,7 +619,7 @@ void MediaStreamTrack::suspend(ReasonForSuspension reason)
 
 bool MediaStreamTrack::virtualHasPendingActivity() const
 {
-    return !m_ended && hasEventListeners();
+    return !m_ended && (hasEventListeners() || m_keeper.get());
 }
 
 #if ENABLE(WEB_AUDIO)
@@ -684,6 +681,17 @@ RefPtr<MediaSessionManagerInterface> MediaStreamTrack::mediaSessionManager() con
 ScriptExecutionContext* MediaStreamTrack::scriptExecutionContext() const
 {
     return ActiveDOMObject::scriptExecutionContext();
+}
+
+Ref<MediaStreamTrack::Keeper> MediaStreamTrack::keeper()
+{
+    RefPtr keeper = m_keeper.get();
+    if (!keeper) {
+        keeper = Keeper::create(enabled());
+        m_keeper = *keeper;
+    }
+
+    return keeper.releaseNonNull();
 }
 
 #if !RELEASE_LOG_DISABLED

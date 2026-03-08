@@ -2,7 +2,7 @@
  * Copyright (C) 1999 Lars Knoll (knoll@kde.org)
  *           (C) 1999 Antti Koivisto (koivisto@kde.org)
  *           (C) 2001 Dirk Mueller (mueller@kde.org)
- * Copyright (C) 2004-2020 Apple Inc. All rights reserved.
+ * Copyright (C) 2004-2020, 2026 Apple Inc. All rights reserved.
  * Copyright (C) 2008, 2009 Torch Mobile Inc. All rights reserved. (http://www.torchmobile.com/)
  *
  * This library is free software; you can redistribute it and/or
@@ -111,7 +111,7 @@ using MutationRecordDeliveryOptions = OptionSet<MutationObserverOptionType>;
 
 enum class IsMutationBySetInnerHTML : uint8_t { No, Yes };
 
-using NodeOrString = Variant<RefPtr<Node>, String>;
+using NodeOrString = Variant<Ref<Node>, String>;
 
 const int initialNodeVectorSize = 11; // Covers 99.5%. See webkit.org/b/80706
 typedef Vector<Ref<Node>, initialNodeVectorSize> NodeVector;
@@ -123,6 +123,9 @@ class Node : public EventTarget, public CanMakeCheckedPtr<Node> {
     friend class Document;
     friend class TreeScope;
 public:
+    // This opts the entire Node family tree into being allocated in the BuiltinTypeDescriptor TZone category.
+    static constexpr bool usesBuiltinTypeDescriptorTZoneCategory = true;
+
     enum NodeType {
         ELEMENT_NODE = 1,
         ATTRIBUTE_NODE = 2,
@@ -275,6 +278,9 @@ public:
     bool hasShadowRootContainingSlots() const { return hasEventTargetFlag(EventTargetFlag::HasShadowRootContainingSlots); }
     void setHasShadowRootContainingSlots(bool flag) { setEventTargetFlag(EventTargetFlag::HasShadowRootContainingSlots, flag); }
 
+    bool hasShadowRoot() const { return hasStateFlag(StateFlag::HasShadowRoot); }
+    void setHasShadowRoot(bool flag) { setStateFlag(StateFlag::HasShadowRoot, flag); }
+
     bool needsSVGRendererUpdate() const { return hasStateFlag(StateFlag::NeedsSVGRendererUpdate); }
     void setNeedsSVGRendererUpdate(bool flag) { setStateFlag(StateFlag::NeedsSVGRendererUpdate, flag); }
 
@@ -321,8 +327,8 @@ public:
     WEBCORE_EXPORT Element* parentElementInComposedTree() const;
     Element* parentOrShadowHostElement() const;
     inline void setParentNode(ContainerNode*);
-    inline Node& rootNode() const;
-    WEBCORE_EXPORT Node& traverseToRootNode() const;
+    inline Node& NODELETE rootNode() const;
+    WEBCORE_EXPORT Node& NODELETE traverseToRootNode() const;
     Node& shadowIncludingRoot() const;
 
     struct GetRootNodeOptions {
@@ -676,8 +682,9 @@ protected:
         IsShadowRootAttachedEventPending = 1 << 20,
         InLargestContentfulPaintTextContentSet = 1 << 21,
         DidMutateSubtreeAfterSetInnerHTML = 1 << 22,
-        WasParsedWithFastPath = 1 << 23
-        // 8 bits free.
+        WasParsedWithFastPath = 1 << 23,
+        HasShadowRoot = 1 << 24
+        // 7 bits free.
     };
 
     enum class TabIndexState : uint8_t {

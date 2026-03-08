@@ -65,7 +65,6 @@ bool doesGC(Graph& graph, Node* node)
     case SetCallee:
     case GetArgumentCountIncludingThis:
     case SetArgumentCountIncludingThis:
-    case GetRestLength:
     case GetLocal:
     case SetLocal:
     case MovHint:
@@ -277,6 +276,7 @@ bool doesGC(Graph& graph, Node* node)
     case PutByOffset:
     case WeakMapGet:
     case MapOrSetSize:
+    case GetRegExpFlag:
     case NumberIsNaN:
     case NumberIsFinite:
     case NumberIsSafeInteger:
@@ -410,8 +410,6 @@ bool doesGC(Graph& graph, Node* node)
     case Arrayify:
     case ArrayifyToStructure:
     case NewObject:
-    case NewGenerator:
-    case NewAsyncGenerator:
     case NewArray:
     case NewArrayWithSpread:
     case NewInternalFieldObject:
@@ -485,6 +483,7 @@ bool doesGC(Graph& graph, Node* node)
     case DateSetTime:
     case StringIndexOf:
     case StringStartsWith:
+    case StringEndsWith:
     case ResolvePromiseFirstResolving:
     case RejectPromiseFirstResolving:
     case FulfillPromiseFirstResolving:

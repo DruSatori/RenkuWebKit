@@ -27,6 +27,7 @@
 #include "NonCompositedFrameRenderer.h"
 
 #if USE(COORDINATED_GRAPHICS)
+#include <WebCore/GraphicsContextSkia.h>
 
 namespace WebKit {
 using namespace WebCore;
@@ -64,15 +65,17 @@ bool NonCompositedFrameRenderer::initialize()
     }
 
     m_surface->didCreateCompositingRunLoop(RunLoop::mainSingleton());
-    LayerTreeContext layerTreeContext;
-    layerTreeContext.contextID = m_surface->surfaceID();
-    m_webPage.get().send(Messages::DrawingAreaProxy::EnterAcceleratedCompositingMode(0, layerTreeContext), m_webPage.get().drawingArea()->identifier().toUInt64(), { });
     return true;
 }
 
 NonCompositedFrameRenderer::~NonCompositedFrameRenderer()
 {
+    if (m_forcedRepaintAsyncCallback)
+        m_forcedRepaintAsyncCallback();
+    if (m_context)
+        m_context->makeContextCurrent();
     m_surface->willDestroyGLContext();
+    m_context = nullptr;
     m_surface->willDestroyCompositingRunLoop();
 }
 
@@ -107,12 +110,30 @@ void NonCompositedFrameRenderer::display()
     webPage->finalizeRenderingUpdate({ });
     webPage->flushPendingEditorStateUpdate();
 
-    m_surface->willRenderFrame(webPage->size());
-    auto* graphicsContext = m_surface->graphicsContext();
-    if (!graphicsContext)
+    IntSize scaledSize = webPage->size();
+    scaledSize.scale(webPage->deviceScaleFactor());
+
+    if (m_context)
+        m_context->makeContextCurrent();
+    m_surface->willRenderFrame(scaledSize);
+
+    auto* canvas = m_surface->canvas();
+    if (!canvas)
         return;
-    if (m_context && !m_context->makeContextCurrent())
-        return;
+
+    if (m_context)
+        PlatformDisplay::sharedDisplay().skiaGLContext()->makeContextCurrent();
+
+    canvas->save();
+    GraphicsContextSkia graphicsContext(*canvas, m_context ? RenderingMode::Accelerated : RenderingMode::Unaccelerated, RenderingPurpose::DOM);
+    graphicsContext.applyDeviceScaleFactor(webPage->deviceScaleFactor());
+
+    if (m_surface->shouldPaintMirrored()) {
+        SkMatrix matrix;
+        matrix.setScaleTranslate(1, -1, 0, webPage->size().height());
+        canvas->concat(matrix);
+    }
+
 #if ENABLE(DAMAGE_TRACKING)
     if (m_frameDamage) {
         {
@@ -132,12 +153,41 @@ void NonCompositedFrameRenderer::display()
             rectToRepaint = renderTargetDamage->bounds();
     }
 #endif
-    webPage->drawRect(*graphicsContext, rectToRepaint);
+    webPage->drawRect(graphicsContext, rectToRepaint);
+    canvas->restore();
+
+    if (m_context) {
+        if (auto* surface = canvas->getSurface())
+            PlatformDisplay::sharedDisplay().skiaGrContext()->flushAndSubmit(surface, GrSyncCpu::kNo);
+
+        m_context->makeContextCurrent();
+    }
 
     m_canRenderNextFrame = false;
     m_surface->didRenderFrame();
 
+    if (RefPtr drawingArea = webPage->drawingArea())
+        drawingArea->dispatchPendingCallbacksAfterEnsuringDrawing();
+
     webPage->didUpdateRendering();
+
+    if (m_forcedRepaintAsyncCallback) {
+        m_forcedRepaintAsyncCallback();
+        m_forcedRepaintAsyncCallback = nullptr;
+    }
+}
+
+void NonCompositedFrameRenderer::updateRenderingWithForcedRepaint()
+{
+    setNeedsDisplayInRect(m_webPage.get().bounds());
+    display();
+}
+
+void NonCompositedFrameRenderer::updateRenderingWithForcedRepaintAsync(CompletionHandler<void()>&& callback)
+{
+    ASSERT(!m_forcedRepaintAsyncCallback);
+    m_forcedRepaintAsyncCallback = WTF::move(callback);
+    updateRenderingWithForcedRepaint();
 }
 
 #if ENABLE(DAMAGE_TRACKING)

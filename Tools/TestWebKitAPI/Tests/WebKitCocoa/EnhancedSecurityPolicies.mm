@@ -163,6 +163,9 @@ static void testAlertWithEnhancedSecurity(RetainPtr<TestUIDelegate> uiDelegate, 
 
     EXPECT_WK_STREQ(result[0], message);
     EXPECT_EQ([result[1] boolValue], enhancedSecurityEnabled);
+
+    if ([result[1] boolValue] != enhancedSecurityEnabled)
+        NSLog(@"Enhanced Security state mismatch for alert: %s (expected: %s, actual: %s)", message.utf8().data() , enhancedSecurityEnabled ? "Enabled" : "Disabled", [result[1] boolValue] ? "Enabled" : "Disabled");
 }
 
 static RetainPtr<TestWKWebView> enhancedSecurityTestConfiguration(
@@ -310,6 +313,20 @@ static void runSameSiteHttpsUpgrade(bool useSiteIsolation)
 }
 TEST_WITH_AND_WITHOUT_SITE_ISOLATION(SameSiteHttpsUpgrade)
 
+static void runHttpLocalhostLoad(bool useSiteIsolation)
+{
+    HTTPServer plaintextServer({
+        { "/"_s, { "<script>alert('insecure-page')</script>"_s } },
+    });
+
+    auto webView = enhancedSecurityTestConfiguration(nullptr, nullptr, useSiteIsolation);
+
+    loadRequestAndCheckEnhancedSecurityAlerts(webView, [plaintextServer.requestWithLocalhost().URL absoluteString], {
+        { "insecure-page"_s, ExpectedEnhancedSecurity::Disabled }
+    });
+}
+TEST_WITH_AND_WITHOUT_SITE_ISOLATION(HttpLocalhostLoad)
+
 // MARK: - Frame Tests
 
 static void runHttpEmbeddingHttpIframe(bool useSiteIsolation)
@@ -454,6 +471,23 @@ static void runHttpsOnlyExplicitlyBypassedWithHttpRedirect(bool useSiteIsolation
 }
 TEST_WITHOUT_SITE_ISOLATION(HttpsOnlyExplicitlyBypassedWithHttpRedirect)
 
+static void runHttpsToSameSiteHttpExplicitRedirect(bool useSiteIsolation)
+{
+    HTTPServer plaintextServer({
+        { "http://download/redirectTarget"_s, { "<script>alert('insecure-site')</script>"_s } },
+    });
+
+    HTTPServer secureServer({
+        { "/originalRequest"_s, { 302, { { "Location"_s, "http://download/redirectTarget"_s } }, emptyString() } },
+    }, HTTPServer::Protocol::HttpsProxy);
+
+    auto webView = enhancedSecurityTestConfiguration(&plaintextServer, &secureServer, useSiteIsolation);
+    loadRequestAndCheckEnhancedSecurityAlerts(webView, @"https://download/originalRequest", {
+        { "insecure-site"_s, ExpectedEnhancedSecurity::Enabled }
+    });
+}
+TEST_WITH_AND_WITHOUT_SITE_ISOLATION(HttpsToSameSiteHttpExplicitRedirect)
+
 // MARK: - Window Tests
 
 static void runHttpOpeningHttpsWindow(bool useSiteIsolation)
@@ -563,8 +597,8 @@ static void runOpenerThenSelfNavigation(bool useSiteIsolation)
         { "navigated"_s, ExpectedEnhancedSecurity::Enabled },
     });
 }
-// FIXME: rdar://164474301 (Fix SiteIsolation compatibility with EnhancedSecurity feature)
-TEST_WITHOUT_SITE_ISOLATION(OpenerThenSelfNavigation)
+
+TEST_WITH_AND_WITHOUT_SITE_ISOLATION(OpenerThenSelfNavigation)
 
 static void runHttpOpeningHttpsNoOpener(bool useSiteIsolation)
 {
@@ -726,7 +760,7 @@ static void runMultiHopThenBack(bool useSiteIsolation)
         { "tainted-https-site"_s, ExpectedEnhancedSecurity::Enabled }
     });
 
-    loadRequestAndCheckEnhancedSecurityAlerts(webView, @"https://secure.example.internal/secure", {
+    loadRequestAndCheckEnhancedSecurityAlerts(webView, @"https://secure.different.internal/secure", {
         { "secure-page"_s, ExpectedEnhancedSecurity::Disabled }
     });
 
@@ -741,9 +775,7 @@ static void runMultiHopThenBack(bool useSiteIsolation)
         { "tainted-https-site"_s, ExpectedEnhancedSecurity::Enabled }
     });
 }
-
-// FIXME: rdar://164474301 (Fix SiteIsolation compatibility with EnhancedSecurity feature)
-TEST_WITHOUT_SITE_ISOLATION(MultiHopThenBack)
+TEST_WITH_AND_WITHOUT_SITE_ISOLATION(MultiHopThenBack)
 
 static void runMultiHopThenBackJavascript(bool useSiteIsolation)
 {
@@ -762,7 +794,7 @@ static void runMultiHopThenBackJavascript(bool useSiteIsolation)
         { "tainted-https-site"_s, ExpectedEnhancedSecurity::Enabled }
     });
 
-    loadRequestAndCheckEnhancedSecurityAlerts(webView, @"https://secure.example.internal/secure", {
+    loadRequestAndCheckEnhancedSecurityAlerts(webView, @"https://secure.different.internal/secure", {
         { "secure-page"_s, ExpectedEnhancedSecurity::Disabled }
     });
 
@@ -772,9 +804,7 @@ static void runMultiHopThenBackJavascript(bool useSiteIsolation)
         { "tainted-https-site"_s, ExpectedEnhancedSecurity::Enabled }
     });
 }
-
-// FIXME: rdar://164474301 (Fix SiteIsolation compatibility with EnhancedSecurity feature)
-TEST_WITHOUT_SITE_ISOLATION(MultiHopThenBackJavascript)
+TEST_WITH_AND_WITHOUT_SITE_ISOLATION(MultiHopThenBackJavascript)
 
 static void runMultiHopThenBackToSecure(bool useSiteIsolation)
 {
@@ -847,6 +877,33 @@ static void runMultiHopThenBackToSecureJavascript(bool useSiteIsolation)
     });
 }
 TEST_WITH_AND_WITHOUT_SITE_ISOLATION(MultiHopThenBackToSecureJavascript)
+
+static void runWebViewSameSiteMainFrameNavigation(bool useSiteIsolation)
+{
+    HTTPServer plaintextServer({
+        { "http://insecure.example.internal/"_s, { "<script>alert('insecure-site');  window.location.href = 'https://secure.example.internal/tainted'; </script>"_s } },
+    });
+
+    HTTPServer secureServer({
+        { "/"_s, { "<script>alert('secure-page');</script>"_s } },
+        { "/tainted"_s, { "<script>alert('tainted-page');</script>"_s } },
+    }, HTTPServer::Protocol::HttpsProxy);
+
+    auto webView = enhancedSecurityTestConfiguration(&plaintextServer, &secureServer, useSiteIsolation);
+    loadRequestAndCheckEnhancedSecurityAlerts(webView, @"http://insecure.example.internal/", {
+        { "insecure-site"_s, ExpectedEnhancedSecurity::Enabled },
+        { "tainted-page"_s, ExpectedEnhancedSecurity::Enabled }
+    });
+
+    loadRequestAndCheckEnhancedSecurityAlerts(webView, @"https://secure.example.internal/", {
+        { "secure-page"_s, ExpectedEnhancedSecurity::Enabled }
+    });
+
+    loadRequestAndCheckEnhancedSecurityAlerts(webView, @"https://secure.different.internal/", {
+        { "secure-page"_s, ExpectedEnhancedSecurity::Disabled }
+    });
+}
+TEST_WITH_SITE_ISOLATION(WebViewSameSiteMainFrameNavigation)
 
 // MARK: - Cookies / Local Storage / Meaningful Site Checks
 
@@ -1016,13 +1073,15 @@ static void runHttpRedirectsHttpsWithExplicitNavigationToMeaningfulSite(bool use
     });
 
     HTTPServer secureServer({
-        { "/"_s, { "<script>alert('location-redirected-site')</script>"_s } },
+        { "/"_s, { "<script>alert('location-redirected-site'); window.location = 'https://secure.other.internal/domain';</script>"_s } },
+        { "/domain"_s, { "<script>alert(window.location);</script>"_s } },
         { "/explicit-set-cookies"_s, { "<script>document.cookie = 'CookieName=CookieValue; Path=/'; alert('explicit-navigation-set-cookies')</script>"_s } },
     }, HTTPServer::Protocol::HttpsProxy);
 
     auto webView = enhancedSecurityTestConfiguration(&plaintextServer, &secureServer, useSiteIsolation);
     loadRequestAndCheckEnhancedSecurityAlerts(webView, @"http://insecure.example.internal/", {
-        { "location-redirected-site"_s, ExpectedEnhancedSecurity::Enabled }
+        { "location-redirected-site"_s, ExpectedEnhancedSecurity::Enabled },
+        { "https://secure.other.internal/domain"_s, ExpectedEnhancedSecurity::Enabled }
     });
 
     loadRequestAndCheckEnhancedSecurityAlerts(webView, @"https://secure.different.internal/explicit-set-cookies", {
@@ -1033,8 +1092,7 @@ static void runHttpRedirectsHttpsWithExplicitNavigationToMeaningfulSite(bool use
         { "location-redirected-site"_s, ExpectedEnhancedSecurity::Disabled }
     });
 }
-// FIXME: rdar://164474301 (Fix SiteIsolation compatibility with EnhancedSecurity feature)
-TEST_WITHOUT_SITE_ISOLATION(HttpRedirectsHttpsWithExplicitNavigationToMeaningfulSite)
+TEST_WITH_AND_WITHOUT_SITE_ISOLATION(HttpRedirectsHttpsWithExplicitNavigationToMeaningfulSite)
 
 static void runWindowOpenThenNavigateToMeaningfulSite(bool useSiteIsolation)
 {

@@ -1,3 +1,11 @@
+const hostname = location.hostname;
+
+const localhost = "localhost";
+const loopbackAddress = "127.0.0.1";
+
+const sameSiteHostname = hostname;
+const crossSiteHostname = hostname === localhost ? loopbackAddress : localhost;
+
 /* `page` must be defined in embedding HTML files */
 function makeMessage(action, arg = "") {
     if (page === null || page === undefined) {
@@ -87,4 +95,10 @@ function navigateTo(url) {
 
 function navigateIframeTo(url) {
     iframeContentWindow().location.href = url;
+}
+
+function crossSiteUrl(path) {
+    const url = new URL(path, location.href);
+    url.hostname = crossSiteHostname;
+    return url.href;
 }

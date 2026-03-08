@@ -29,6 +29,8 @@
 
 #include <WebCore/MediaDeviceRouteLoadURLResult.h>
 #include <WebCore/MediaPlaybackTarget.h>
+#include <wtf/Forward.h>
+#include <wtf/RefPtr.h>
 #include <wtf/UUID.h>
 
 namespace WebCore {
@@ -44,9 +46,7 @@ public:
 
     WEBCORE_EXPORT std::optional<WTF::UUID> identifier() const;
 
-    MediaDeviceRoute* route() const;
-
-    void loadURL(const String&, CompletionHandler<void(const MediaDeviceRouteLoadURLResult&)>&&);
+    MediaDeviceRoute* NODELETE route() const;
 
 private:
     MediaPlaybackTargetWirelessPlayback(RefPtr<MediaDeviceRoute>&&, bool hasActiveRoute);

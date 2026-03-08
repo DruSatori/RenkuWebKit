@@ -91,6 +91,10 @@
 #include "DocumentImmersive.h"
 #endif
 
+#if ENABLE(TOUCH_EVENTS) && ENABLE(GPU_PROCESS_MODEL)
+#include <WebCore/TouchEvent.h>
+#endif
+
 namespace WebCore {
 
 using namespace HTMLNames;
@@ -507,7 +511,7 @@ void HTMLModelElement::createModelPlayer()
 #endif
 
     if (!m_modelPlayerProvider)
-        m_modelPlayerProvider = document().protectedPage()->modelPlayerProvider();
+        m_modelPlayerProvider = protect(document().page())->modelPlayerProvider();
     if (RefPtr modelPlayerProvider = m_modelPlayerProvider.get()) {
         modelPlayer = modelPlayerProvider->createModelPlayer(*this);
         m_modelPlayer = modelPlayer.copyRef();
@@ -560,7 +564,7 @@ void HTMLModelElement::deleteModelPlayer()
 
 #if ENABLE(MODEL_ELEMENT_IMMERSIVE)
     if (immersive())
-        return document().protectedImmersive()->exitRemovedImmersiveElement(this, WTF::move(deleteModelPlayerBlock));
+        return protect(document().immersive())->exitRemovedImmersiveElement(this, WTF::move(deleteModelPlayerBlock));
 #endif
 
     deleteModelPlayerBlock();
@@ -618,7 +622,7 @@ void HTMLModelElement::reloadModelPlayer()
     ASSERT(animationState && transformState);
 
     if (!m_modelPlayerProvider)
-        m_modelPlayerProvider = protect(document())->protectedPage()->modelPlayerProvider();
+        m_modelPlayerProvider = protect(protect(document())->page())->modelPlayerProvider();
     if (RefPtr modelPlayerProvider = m_modelPlayerProvider.get()) {
         modelPlayer = modelPlayerProvider->createModelPlayer(*this);
         m_modelPlayer = modelPlayer.copyRef();
@@ -864,7 +868,25 @@ void HTMLModelElement::defaultEventHandler(Event& event)
         return;
 
     auto type = event.type();
-    if (type != eventNames().mousedownEvent && type != eventNames().mousemoveEvent && type != eventNames().mouseupEvent)
+    bool isMouseEvent = type == eventNames().mousedownEvent || type == eventNames().mousemoveEvent || type == eventNames().mouseupEvent;
+
+#if ENABLE(TOUCH_EVENTS) && ENABLE(GPU_PROCESS_MODEL)
+    bool isTouchEvent = type == eventNames().touchstartEvent || type == eventNames().touchmoveEvent || type == eventNames().touchendEvent;
+
+    if (isTouchEvent) {
+        auto& touchEvent = downcast<TouchEvent>(event);
+
+        if (type == eventNames().touchstartEvent && !m_isDragging && !event.defaultPrevented() && isInteractive())
+            dragDidStart(touchEvent);
+        else if (type == eventNames().touchmoveEvent && m_isDragging)
+            dragDidChange(touchEvent);
+        else if ((type == eventNames().touchendEvent || type == eventNames().touchcancelEvent) && m_isDragging)
+            dragDidEnd(touchEvent);
+        return;
+    }
+#endif
+
+    if (!isMouseEvent)
         return;
 
     auto& mouseEvent = downcast<MouseEvent>(event);
@@ -880,7 +902,7 @@ void HTMLModelElement::defaultEventHandler(Event& event)
         dragDidEnd(mouseEvent);
 }
 
-LayoutPoint HTMLModelElement::flippedLocationInElementForMouseEvent(MouseEvent& event)
+LayoutPoint HTMLModelElement::flippedLocationInElementForMouseEvent(WebCore::MouseRelatedEvent& event)
 {
     LayoutUnit flippedY { event.offsetY() };
     if (CheckedPtr renderModel = dynamicDowncast<RenderModel>(renderer()))
@@ -888,7 +910,7 @@ LayoutPoint HTMLModelElement::flippedLocationInElementForMouseEvent(MouseEvent& 
     return { LayoutUnit(event.offsetX()), flippedY };
 }
 
-void HTMLModelElement::dragDidStart(MouseEvent& event)
+void HTMLModelElement::dragDidStart(WebCore::MouseRelatedEvent& event)
 {
     ASSERT(!m_isDragging);
 
@@ -904,7 +926,7 @@ void HTMLModelElement::dragDidStart(MouseEvent& event)
         modelPlayer->handleMouseDown(flippedLocationInElementForMouseEvent(event), event.timeStamp());
 }
 
-void HTMLModelElement::dragDidChange(MouseEvent& event)
+void HTMLModelElement::dragDidChange(WebCore::MouseRelatedEvent& event)
 {
     ASSERT(m_isDragging);
 
@@ -914,7 +936,7 @@ void HTMLModelElement::dragDidChange(MouseEvent& event)
         modelPlayer->handleMouseMove(flippedLocationInElementForMouseEvent(event), event.timeStamp());
 }
 
-void HTMLModelElement::dragDidEnd(MouseEvent& event)
+void HTMLModelElement::dragDidEnd(WebCore::MouseRelatedEvent& event)
 {
     ASSERT(m_isDragging);
 
@@ -1147,7 +1169,7 @@ URL HTMLModelElement::selectEnvironmentMapURL() const
 void HTMLModelElement::environmentMapRequestResource()
 {
     auto request = createResourceRequest(m_environmentMapURL, FetchOptions::Destination::Environmentmap);
-    auto resource = document().protectedCachedResourceLoader()->requestEnvironmentMapResource(WTF::move(request));
+    auto resource = protect(document().cachedResourceLoader())->requestEnvironmentMapResource(WTF::move(request));
     if (!resource.has_value()) {
         if (!m_environmentMapReadyPromise->isFulfilled())
             m_environmentMapReadyPromise->reject(Exception { ExceptionCode::NetworkError });
@@ -1426,7 +1448,7 @@ bool HTMLModelElement::immersive() const
 
 void HTMLModelElement::requestImmersive(DOMPromiseDeferred<void>&& promise)
 {
-    document().protectedImmersive()->requestImmersive(this, [promise = WTF::move(promise)](ExceptionOr<void> result) mutable {
+    protect(document().immersive())->requestImmersive(this, [promise = WTF::move(promise)](ExceptionOr<void> result) mutable {
         if (result.hasException()) {
             promise.reject(result.releaseException());
             return;
@@ -1633,7 +1655,7 @@ Node::InsertedIntoAncestorResult HTMLModelElement::insertedIntoAncestor(Insertio
 #if ENABLE(MODEL_PROCESS)
         document->incrementModelElementCount();
 #endif
-        m_modelPlayerProvider = document->protectedPage()->modelPlayerProvider();
+        m_modelPlayerProvider = protect(document->page())->modelPlayerProvider();
         LazyLoadModelObserver::observe(*this);
     }
 
@@ -1701,7 +1723,7 @@ void HTMLModelElement::sourceRequestResource()
         return triggerModelPlayerCreationCallbacksIfNeeded(Exception { ExceptionCode::AbortError, "The source URL is empty"_s });
 
     auto request = createResourceRequest(m_sourceURL, FetchOptions::Destination::Model);
-    auto resource = protect(document())->protectedCachedResourceLoader()->requestModelResource(WTF::move(request));
+    auto resource = protect(protect(document())->cachedResourceLoader())->requestModelResource(WTF::move(request));
     if (!resource.has_value()) {
         ActiveDOMObject::queueTaskToDispatchEvent(*this, TaskSource::DOMManipulation, Event::create(eventNames().errorEvent, Event::CanBubble::No, Event::IsCancelable::No));
         if (!m_readyPromise->isFulfilled())
