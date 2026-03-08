@@ -77,7 +77,7 @@ FindController::~FindController() = default;
 
 PluginView* FindController::mainFramePlugIn()
 {
-    return protectedWebPage()->mainFramePlugIn();
+    return protect(m_webPage.get())->mainFramePlugIn();
 }
 
 #endif
@@ -140,11 +140,6 @@ RefPtr<LocalFrame> FindController::frameWithSelection(Page* page)
     return nullptr;
 }
 
-RefPtr<WebPage> FindController::protectedWebPage() const
-{
-    return m_webPage.get();
-}
-
 void FindController::updateFindUIAfterPageScroll(bool found, const String& string, OptionSet<FindOptions> options, unsigned maxMatchCount, WebCore::DidWrap didWrap, std::optional<FrameIdentifier> idOfFrameContainingString, CompletionHandler<void(std::optional<WebCore::FrameIdentifier>, Vector<IntRect>&&, uint32_t, int32_t, bool)>&& completionHandler)
 {
     RefPtr webPage { m_webPage.get() };
@@ -165,7 +160,7 @@ void FindController::updateFindUIAfterPageScroll(bool found, const String& strin
             protect(webPage->corePage())->unmarkAllTextMatches();
 
         if (selectedFrame && shouldSetSelection)
-            selectedFrame->checkedSelection()->clear();
+            protect(selectedFrame->selection())->clear();
 
         hideFindIndicator();
         resetMatchIndex();
@@ -257,7 +252,7 @@ void FindController::updateFindUIAfterPageScroll(bool found, const String& strin
 #if ENABLE(IMAGE_ANALYSIS)
 void FindController::findStringIncludingImages(const String& string, OptionSet<FindOptions> options, unsigned maxMatchCount, CompletionHandler<void(std::optional<FrameIdentifier>, Vector<IntRect>&&, uint32_t, int32_t, bool)>&& completionHandler)
 {
-    protect(protectedWebPage()->corePage())->analyzeImagesForFindInPage([weakPage = WeakPtr { m_webPage }, string, options, maxMatchCount, completionHandler = WTF::move(completionHandler)]() mutable {
+    protect(protect(m_webPage.get())->corePage())->analyzeImagesForFindInPage([weakPage = WeakPtr { m_webPage }, string, options, maxMatchCount, completionHandler = WTF::move(completionHandler)]() mutable {
         if (weakPage)
             weakPage->findController().findString(string, options, maxMatchCount, WTF::move(completionHandler));
         else
@@ -291,7 +286,7 @@ void FindController::findString(const String& string, OptionSet<FindOptions> opt
 #endif
     {
         if (RefPtr selectedFrame = frameWithSelection(protect(webPage->corePage()).get())) {
-            if (selectedFrame->checkedSelection()->selectionBounds().isEmpty()) {
+            if (protect(selectedFrame->selection())->selectionBounds().isEmpty()) {
                 auto result = protect(webPage->corePage())->findTextMatches(string, coreOptions, maxMatchCount);
                 m_foundStringMatchIndex = result.indexForSelection;
                 foundStringStartsAfterSelection = true;
@@ -321,7 +316,7 @@ void FindController::findString(const String& string, OptionSet<FindOptions> opt
         RefPtr selectedFrame = frameWithSelection(protect(webPage->corePage()).get());
         if (foundRange && selectedFrame) {
             m_lastFoundRange = foundRange;
-            m_lastSelection = selectedFrame->checkedSelection()->selection().toNormalizedRange();
+            m_lastSelection = protect(selectedFrame->selection())->selection().toNormalizedRange();
         }
     }
 
@@ -394,7 +389,7 @@ void FindController::selectFindMatch(uint32_t matchIndex)
     RefPtr frame = m_findMatches[matchIndex].start.document().frame();
     if (!frame)
         return;
-    frame->checkedSelection()->setSelection(m_findMatches[matchIndex]);
+    protect(frame->selection())->setSelection(m_findMatches[matchIndex]);
 }
 
 void FindController::indicateFindMatch(uint32_t matchIndex)
@@ -403,7 +398,7 @@ void FindController::indicateFindMatch(uint32_t matchIndex)
 
     selectFindMatch(matchIndex);
 
-    if (!frameWithSelection(protect(protectedWebPage()->corePage()).get()))
+    if (!frameWithSelection(protect(protect(m_webPage.get())->corePage()).get()))
         return;
 
     didFindString();
@@ -422,7 +417,7 @@ void FindController::hideFindUI()
         pluginView->findString(emptyString(), { }, 0);
     else
 #endif
-    protect(protectedWebPage()->corePage())->unmarkAllTextMatches();
+    protect(protect(m_webPage.get())->corePage())->unmarkAllTextMatches();
 
     hideFindIndicator();
     resetMatchIndex();
@@ -450,7 +445,7 @@ bool FindController::updateFindIndicator(bool isShowingOverlay, bool shouldAnima
             return { webPage->mainFrame(), pluginView->textIndicatorForCurrentSelection(textIndicatorOptions, presentationTransition) };
 #endif
         if (RefPtr selectedFrame = frameWithSelection(protect(webPage->corePage()).get())) {
-            auto selectedRange = selectedFrame->checkedSelection()->selection().toNormalizedRange();
+            auto selectedRange = protect(selectedFrame->selection())->selection().toNormalizedRange();
             if (selectedRange && ImageOverlay::isInsideOverlay(*selectedRange))
                 textIndicatorOptions.add({ TextIndicatorOption::PaintAllContent, TextIndicatorOption::PaintBackgrounds });
 
@@ -496,7 +491,7 @@ void FindController::willFindString()
 
 void FindController::didFindString()
 {
-    RefPtr selectedFrame = frameWithSelection(protect(protectedWebPage()->corePage()).get());
+    RefPtr selectedFrame = frameWithSelection(protect(protect(m_webPage.get())->corePage()).get());
     if (!selectedFrame)
         return;
 
@@ -549,7 +544,7 @@ Vector<FloatRect> FindController::rectsForTextMatchesInRect(IntRect clipRect)
 #endif
 
     Vector<FloatRect> rects;
-    RefPtr mainFrameView = protect(protectedWebPage()->corePage())->protectedMainFrame()->virtualView();
+    RefPtr mainFrameView = protect(protect(protect(m_webPage.get())->corePage())->mainFrame())->virtualView();
     for (RefPtr frame = m_webPage->corePage()->mainFrame(); frame; frame = frame->tree().traverseNext()) {
         auto* localFrame = dynamicDowncast<LocalFrame>(frame.get());
         if (!localFrame)
@@ -558,7 +553,7 @@ Vector<FloatRect> FindController::rectsForTextMatchesInRect(IntRect clipRect)
         if (!document)
             continue;
 
-        for (FloatRect rect : document->checkedMarkers()->renderedRectsForMarkers(DocumentMarkerType::TextMatch)) {
+        for (FloatRect rect : protect(document->markers())->renderedRectsForMarkers(DocumentMarkerType::TextMatch)) {
             if (!localFrame->isMainFrame())
                 rect = mainFrameView->windowToContents(localFrame->protectedView()->contentsToWindow(enclosingIntRect(rect)));
 
@@ -625,8 +620,8 @@ void FindController::drawRect(PageOverlay&, GraphicsContext& graphicsContext, co
     if (!m_isShowingFindIndicator)
         return;
 
-    if (RefPtr selectedFrame = frameWithSelection(protect(protectedWebPage()->corePage()).get())) {
-        auto findIndicatorRect = selectedFrame->protectedView()->contentsToRootView(enclosingIntRect(selectedFrame->checkedSelection()->selectionBounds(FrameSelection::ClipToVisibleContent::No)));
+    if (RefPtr selectedFrame = frameWithSelection(protect(protect(m_webPage)->corePage()))) {
+        auto findIndicatorRect = selectedFrame->protectedView()->contentsToRootView(enclosingIntRect(protect(selectedFrame->selection())->selectionBounds(FrameSelection::ClipToVisibleContent::No)));
 
         if (findIndicatorRect != m_findIndicatorRect) {
             // We are underneath painting, so it's not safe to mutate the layer tree synchronously.

@@ -53,6 +53,7 @@ namespace JSC::LOL {
     macro(op_add) \
     macro(op_mul) \
     macro(op_sub) \
+    macro(op_mod) \
     macro(op_negate) \
     macro(op_inc) \
     macro(op_dec) \
@@ -72,6 +73,9 @@ namespace JSC::LOL {
     macro(op_to_string) \
     macro(op_to_object) \
     macro(op_to_numeric) \
+    macro(op_to_property_key) \
+    macro(op_to_property_key_or_number) \
+    macro(op_to_primitive) \
     macro(op_rshift) \
     macro(op_urshift) \
     macro(op_bitnot) \
@@ -112,6 +116,7 @@ namespace JSC::LOL {
     macro(op_jnstricteq) \
     macro(op_jbelow) \
     macro(op_jbeloweq) \
+    macro(op_ret) \
     macro(op_create_lexical_environment) \
     macro(op_create_direct_arguments) \
     macro(op_create_scoped_arguments) \
@@ -128,6 +133,13 @@ namespace JSC::LOL {
     macro(op_new_async_generator_func_exp) \
     macro(op_new_object) \
     macro(op_new_reg_exp) \
+    macro(op_get_prototype_of) \
+    macro(op_to_this) \
+    macro(op_create_this) \
+    macro(op_throw) \
+    macro(op_switch_imm) \
+    macro(op_switch_char) \
+    macro(op_switch_string) \
 
 
 #define FOR_EACH_OP_WITH_SLOW_CASE(macro) \

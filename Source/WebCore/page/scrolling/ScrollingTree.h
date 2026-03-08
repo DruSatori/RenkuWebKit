@@ -155,6 +155,10 @@ public:
     virtual void scrollingTreeNodeDidEndScrollSnapping(ScrollingNodeID) { }
 
     virtual void stickyScrollingTreeNodeBeganSticking(ScrollingNodeID) { }
+#if ENABLE(OVERLAY_REGIONS_REMOTE_EFFECT)
+    virtual void stickyScrollingTreeNodeEndedSticking(ScrollingNodeID) { }
+    virtual void scrollingTreeNodeWillBeRemoved(ScrollingNodeID) { }
+#endif
 
     WEBCORE_EXPORT TrackingType eventTrackingTypeForPoint(EventTrackingRegions::EventType, IntPoint);
 
@@ -233,6 +237,13 @@ public:
     virtual void removePendingScrollAnimationForNode(ScrollingNodeID) { }
 
     WEBCORE_EXPORT FloatBoxExtent mainFrameObscuredContentInsets() const;
+
+#if ENABLE(BANNER_VIEW_OVERLAYS)
+    virtual float bannerViewHeight() const { return 0; }
+    virtual bool hasBannerViewOverlay() const { return false; }
+#endif
+
+    virtual void triggerMainFrameRubberBandSnapBack() { }
 
     WEBCORE_EXPORT FloatPoint mainFrameScrollPosition() const;
 

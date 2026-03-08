@@ -32,6 +32,7 @@
 #include "CredentialRequestCoordinatorClient.h"
 #include "DigitalCredential.h"
 #include "DigitalCredentialsRequestData.h"
+#include "DigitalCredentialsRequestDataBuilder.h"
 #include "DigitalCredentialsResponseData.h"
 #include "DocumentSecurityOrigin.h"
 #include "ExceptionData.h"
@@ -133,31 +134,36 @@ void CredentialRequestCoordinator::prepareCredentialRequest(const Document& docu
     if (validatedRequestsOrException.hasException())
         return promise.reject(validatedRequestsOrException.releaseException());
 
+    setCurrentPromise(WTF::move(promise));
+
     if (signal) {
         // CredentialsContainer handled rejecting pre-aborted signal
         ASSERT(!signal->aborted());
-
-        signal->addAlgorithm([weakThis = WeakPtr { *this }, signal = RefPtr { signal }](JSC::JSValue reason) {
+        m_abortSignal = signal;
+        m_abortAlgorithmIdentifier = signal->addAlgorithm([weakThis = WeakPtr { *this }, signal = RefPtr { signal }](JSC::JSValue reason) {
             if (!weakThis)
                 return;
             LOG(DigitalCredentials, "Credential picker was aborted by AbortSignal");
-            weakThis->abortPicker(WTF::move(reason));
+            weakThis->abortPicker(ExceptionOr<JSC::JSValue> { WTF::move(reason) });
         });
     }
 
-    setState(PickerState::Presenting);
-    setCurrentPromise(WTF::move(promise));
-    observeContext(protect(document.scriptExecutionContext()).get());
+    if (signal && signal->aborted())
+        return;
 
     auto validatedCredentialRequests = validatedRequestsOrException.releaseReturnValue();
-    DigitalCredentialsRequestData requestData {
-        WTF::move(validatedCredentialRequests),
-        protect(document.topOrigin())->data(),
-        protect(document.securityOrigin())->data(),
-    };
+
+    auto requestDataAndRawRequests = DigitalCredentialsRequestDataBuilder::build(validatedCredentialRequests, document, WTF::move(unvalidatedRequests));
+    if (requestDataAndRawRequests.hasException())
+        return promise.reject(requestDataAndRawRequests.releaseException());
+
+    setState(PickerState::Presenting);
+    observeContext(protect(document.scriptExecutionContext()).get());
+
+    auto [requestData, rawRequests] = requestDataAndRawRequests.releaseReturnValue();
 
     m_client->showDigitalCredentialsPicker(
-        WTF::move(unvalidatedRequests),
+        WTF::move(rawRequests),
         requestData,
         [weakThis = WeakPtr { *this }, signal](Expected<DigitalCredentialsResponseData, ExceptionData>&& responseOrException) {
             if (RefPtr protectedThis = weakThis.get())
@@ -167,9 +173,11 @@ void CredentialRequestCoordinator::prepareCredentialRequest(const Document& docu
 
 void CredentialRequestCoordinator::handleDigitalCredentialsPickerResult(Expected<DigitalCredentialsResponseData, ExceptionData>&& responseOrException, RefPtr<AbortSignal> signal)
 {
-    // Abort flow already owns dismiss + settle-after-teardown.
-    if (signal && signal->aborted())
+    if (signal && signal->aborted()) {
+        LOG(DigitalCredentials, "Credential picker result received after AbortSignal aborted");
+        abortPicker(ExceptionOr<JSC::JSValue> { signal->reason().getValue() });
         return;
+    }
 
     PickerStateGuard guard(*this);
 
@@ -241,6 +249,8 @@ ExceptionOr<JSC::JSObject*> CredentialRequestCoordinator::parseDigitalCredential
 
 void CredentialRequestCoordinator::dismissPickerAndSettle(ExceptionOr<RefPtr<BasicCredential>>&& result)
 {
+    clearAbortAlgorithm();
+
     auto promise = WTF::move(m_currentPromise);
     m_currentPromise.reset();
 
@@ -263,8 +273,22 @@ void CredentialRequestCoordinator::dismissPickerAndSettle(ExceptionOr<RefPtr<Bas
     });
 }
 
+void CredentialRequestCoordinator::clearAbortAlgorithm()
+{
+    if (!m_abortAlgorithmIdentifier)
+        return;
+
+    RefPtr signal = m_abortSignal;
+    if (signal)
+        signal->removeAlgorithm(*m_abortAlgorithmIdentifier);
+
+    m_abortAlgorithmIdentifier.reset();
+    m_abortSignal = nullptr;
+}
+
 void CredentialRequestCoordinator::abortPicker(ExceptionOr<JSC::JSValue>&& reason)
 {
+    clearAbortAlgorithm();
     if (m_state == PickerState::Idle) {
         // No UI teardown needed. Settle (defensively) and return.
         if (m_currentPromise) {
@@ -339,6 +363,8 @@ void CredentialRequestCoordinator::contextDestroyed()
 
 CredentialRequestCoordinator::~CredentialRequestCoordinator()
 {
+    clearAbortAlgorithm();
+
     if (m_currentPromise) {
         m_currentPromise->reject(ExceptionCode::AbortError);
         m_currentPromise.reset();

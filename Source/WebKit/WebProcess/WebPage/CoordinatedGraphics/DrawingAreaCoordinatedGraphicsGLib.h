@@ -33,12 +33,12 @@
 
 namespace WebCore {
 class GraphicsContext;
+class RunLoopObserver;
 }
 
 namespace WebKit {
 class NonCompositedFrameRenderer;
 struct RenderProcessInfo;
-struct UpdateInfo;
 
 class DrawingAreaCoordinatedGraphics final : public DrawingArea {
 public:
@@ -91,11 +91,7 @@ private:
 
     // IPC message handlers.
     void updateGeometry(const WebCore::IntSize&, CompletionHandler<void()>&&) override;
-    void displayDidRefresh(MonotonicTime) override;
     void setDeviceScaleFactor(float, CompletionHandler<void()>&&) override;
-    void forceUpdate() override;
-    void didDiscardBackingStore() override;
-
     void dispatchAfterEnsuringDrawing(IPC::AsyncReplyID) override;
     void dispatchPendingCallbacksAfterEnsuringDrawing() override;
 
@@ -112,9 +108,11 @@ private:
     void suspendPainting();
     void resumePainting();
 
-    void scheduleDisplay();
-    void displayTimerFired();
-    void display();
+    void scheduleUpdate();
+    void scheduleRenderingUpdateRunLoopObserver();
+    void invalidateRenderingUpdateRunLoopObserver();
+    void renderingUpdateRunLoopObserverFired();
+    void updateRendering();
 
     // Whether we're currently processing an UpdateGeometry message.
     bool m_inUpdateGeometry { false };
@@ -136,14 +134,9 @@ private:
     // Frame renderer used in non-composited mode.
     std::unique_ptr<NonCompositedFrameRenderer> m_nonCompositedFrameRenderer;
 
-    // Whether we're waiting for a DidUpdate message. Used for throttling paints so that the
-    // web process won't paint more frequent than the UI process can handle.
-    bool m_isWaitingForDidUpdate { false };
-    bool m_scheduledWhileWaitingForDidUpdate { false };
-
     bool m_supportsAsyncScrolling { true };
 
-    RunLoop::Timer m_displayTimer;
+    std::unique_ptr<WebCore::RunLoopObserver> m_renderingUpdateRunLoopObserver;
 
 #if PLATFORM(GTK)
     bool m_transientZoom { false };

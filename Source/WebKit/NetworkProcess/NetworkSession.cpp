@@ -105,11 +105,6 @@ NetworkStorageSession* NetworkSession::networkStorageSession() const
     return m_networkProcess->storageSession(m_sessionID);
 }
 
-CheckedPtr<NetworkStorageSession> NetworkSession::checkedNetworkStorageSession() const
-{
-    return networkStorageSession();
-}
-
 static Ref<PCM::ManagerInterface> managerOrProxy(NetworkSession& networkSession, NetworkProcess& networkProcess, const NetworkSessionCreationParameters& parameters)
 {
     if (!parameters.pcmMachServiceName.isEmpty() && !networkSession.sessionID().isEphemeral())
@@ -322,6 +317,15 @@ bool NetworkSession::isTrackingPreventionEnabled() const
     return !!m_resourceLoadStatistics;
 }
 
+bool NetworkSession::isRequestBlockable(const WebCore::ResourceRequest& request, bool needsAdvancedPrivacyProtections)
+{
+#if ENABLE(ADVANCED_PRIVACY_PROTECTIONS)
+    return WebKit::isRequestBlockable(request, needsAdvancedPrivacyProtections);
+#else
+    return false;
+#endif
+}
+
 IsKnownCrossSiteTracker NetworkSession::isRequestToKnownCrossSiteTracker(const ResourceRequest& request)
 {
 #if ENABLE(ADVANCED_PRIVACY_PROTECTIONS)
@@ -336,6 +340,17 @@ IsKnownCrossSiteTracker NetworkSession::isResourceFromKnownCrossSiteTracker(cons
     ResourceRequest request { URL { resource } };
     request.setFirstPartyForCookies(firstParty);
     return isRequestToKnownCrossSiteTracker(request);
+}
+
+bool NetworkSession::shouldBlockRequestForTrackingPolicyAndUpdatePolicy(const WebCore::ResourceRequest& request, WebPageProxyIdentifier webPageID, bool mayBlockScriptLoad, bool needsAdvancedPrivacyProtections)
+{
+    if (!mayBlockScriptLoad && !isRequestBlockable(request, needsAdvancedPrivacyProtections))
+        return false;
+    auto it = m_trackerBlockingPolicyByPageIdentifier.find(webPageID);
+    if (it == m_trackerBlockingPolicyByPageIdentifier.end())
+        it = m_trackerBlockingPolicyByPageIdentifier.set(webPageID, HashSet<RegistrableDomain> { }).iterator;
+    RegistrableDomain domain { request.url() };
+    return !it->value.add(domain).isNewEntry || !mayBlockScriptLoad;
 }
 
 void NetworkSession::deleteAndRestrictWebsiteDataForRegistrableDomains(OptionSet<WebsiteDataType> dataTypes, RegistrableDomainsToDeleteOrRestrictWebsiteDataFor&& domains, CompletionHandler<void(HashSet<RegistrableDomain>&&)>&& completionHandler)
@@ -941,7 +956,7 @@ void NetworkSession::setPersistedDomains(HashSet<WebCore::RegistrableDomain>&& d
         resourceLoadStatistics->setPersistedDomains(m_persistedDomains);
 }
 
-CheckedRef<PrefetchCache> NetworkSession::checkedPrefetchCache()
+PrefetchCache& NetworkSession::prefetchCache()
 {
     return m_prefetchCache.get();
 }

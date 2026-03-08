@@ -62,6 +62,7 @@
 #include "HandleUserInputEventResult.h"
 #include "HighlightRegistry.h"
 #include "HitTestResult.h"
+#include "Image.h"
 #include "ImageOverlay.h"
 #include "JSNode.h"
 #include "LocalFrame.h"
@@ -193,6 +194,13 @@ static inline TextNodesAndText collectText(const SimpleRange& range, IncludeText
     return nodesAndText;
 }
 
+static String stringOnlyIfHumanReadable(const String& string)
+{
+    if (StringEntropyHelpers::isProbablyHumanReadable(string))
+        return string;
+    return { };
+}
+
 static void addBoxShadowIfNeeded(Node& node, String&& styleValue)
 {
     Ref document = node.document();
@@ -227,7 +235,6 @@ struct TraversalContext {
     bool mergeParagraphs { false };
     bool skipNearlyTransparentContent { false };
     NodeIdentifierInclusion nodeIdentifierInclusion { NodeIdentifierInclusion::None };
-    bool includeEventListeners { false };
     bool includeAccessibilityAttributes { false };
     unsigned visibleTextLength { 0 };
 
@@ -400,7 +407,7 @@ static inline String labelText(HTMLElement& element)
     }
 
     if (firstRenderedLabel)
-        return firstRenderedLabel->textContent();
+        return firstRenderedLabel->textContent().simplifyWhiteSpace(isASCIIWhitespace);
 
     return { };
 }
@@ -458,8 +465,19 @@ static inline Variant<SkipExtraction, ItemData, URL, Editable> extractItemData(N
 
                 auto shortenedURLString = [&] {
                     auto shortenedURL = StringEntropyHelpers::removeHighEntropyComponents(url);
-                    if (shortenedURL.protocolIsFile())
+                    if (shortenedURL.protocolIsFile()) {
+                        String lastComponent;
+                        String secondToLastComponent;
+                        for (auto component : shortenedURL.path().split('/')) {
+                            std::swap(secondToLastComponent, lastComponent);
+                            lastComponent = component.toString();
+                        }
+
+                        if (!secondToLastComponent.isEmpty())
+                            shortenedURL.setPath(makeString(WTF::move(secondToLastComponent), '/', WTF::move(lastComponent)));
+
                         return shortenedURL.path().toString();
+                    }
 
                     auto shortenedString = shortenedURL.string();
                     if (!shortenedURL.protocolIsInHTTPFamily())
@@ -506,9 +524,16 @@ static inline Variant<SkipExtraction, ItemData, URL, Editable> extractItemData(N
 
     if (RefPtr image = dynamicDowncast<HTMLImageElement>(element)) {
         auto completedSourceURL = image->getURLAttribute(HTMLNames::srcAttr);
+        String mimeType;
+        if (RefPtr underlyingImage = image->image())
+            mimeType = underlyingImage->mimeType();
+
+        if (mimeType.isEmpty())
+            mimeType = "image/png"_s;
+
         return { ImageItemData {
             .completedSource = completedSourceURL,
-            .shortenedName = StringEntropyHelpers::lowEntropyLastPathComponent(completedSourceURL, "image"_s),
+            .shortenedName = StringEntropyHelpers::lowEntropyLastPathComponent(completedSourceURL, "image"_s, mimeType),
             .altText = image->altText(),
         } };
     }
@@ -527,7 +552,7 @@ static inline Variant<SkipExtraction, ItemData, URL, Editable> extractItemData(N
     if (RefPtr form = dynamicDowncast<HTMLFormElement>(element)) {
         return { FormData {
             .autocomplete = form->autocomplete(),
-            .name = form->name(),
+            .name = stringOnlyIfHumanReadable(form->name()),
         } };
     }
 
@@ -555,7 +580,7 @@ static inline Variant<SkipExtraction, ItemData, URL, Editable> extractItemData(N
                 .controlType = control->type(),
                 .autocomplete = control->autocomplete(),
                 .pattern = control->attributeWithoutSynchronization(HTMLNames::patternAttr),
-                .name = input ? input->name() : String { },
+                .name = input ? stringOnlyIfHumanReadable(input->name()) : String { },
                 .minLength = input ? wholeNumberOrNull(input->minLength()) : std::optional<int> { },
                 .maxLength = input ? wholeNumberOrNull(input->maxLength()) : std::optional<int> { },
                 .isRequired = control->isRequired(),
@@ -740,23 +765,24 @@ static inline void extractRecursive(Node& node, Item& parentItem, TraversalConte
     bool shouldSkipSubtree = false;
 
     OptionSet<EventListenerCategory> eventListeners;
-    if (context.includeEventListeners) {
+    if (auto requestedCategories = context.originalRequest.eventListenerCategories) {
         node.enumerateEventListenerTypes([&](auto& type, unsigned) {
             auto typeInfo = eventNames().typeInfoForEvent(type);
-            if (typeInfo.isInCategory(EventCategory::Wheel))
+            if (typeInfo.isInCategory(EventCategory::Wheel) && requestedCategories.contains(EventListenerCategory::Wheel))
                 eventListeners.add(EventListenerCategory::Wheel);
-            else if (typeInfo.isInCategory(EventCategory::MouseClickRelated))
+            else if (typeInfo.isInCategory(EventCategory::MouseClickRelated) && requestedCategories.contains(EventListenerCategory::Click))
                 eventListeners.add(EventListenerCategory::Click);
-            else if (typeInfo.isInCategory(EventCategory::MouseMoveRelated))
+            else if (typeInfo.isInCategory(EventCategory::MouseMoveRelated) && requestedCategories.contains(EventListenerCategory::Hover))
                 eventListeners.add(EventListenerCategory::Hover);
-            else if (typeInfo.isInCategory(EventCategory::TouchRelated))
+            else if (typeInfo.isInCategory(EventCategory::TouchRelated) && requestedCategories.contains(EventListenerCategory::Touch))
                 eventListeners.add(EventListenerCategory::Touch);
 
             switch (typeInfo.type()) {
             case EventType::keydown:
             case EventType::keypress:
             case EventType::keyup:
-                eventListeners.add(EventListenerCategory::Keyboard);
+                if (requestedCategories.contains(EventListenerCategory::Keyboard))
+                    eventListeners.add(EventListenerCategory::Keyboard);
                 break;
 
             default:
@@ -801,7 +827,8 @@ static inline void extractRecursive(Node& node, Item& parentItem, TraversalConte
                 continue;
 
             static constexpr auto maximumLengthForAttributeText = 32;
-            auto elementText = normalizeText(plainText(makeRangeSelectingNodeContents(*elementForAttribute)).trim(isASCIIWhitespace<char16_t>), maximumLengthForAttributeText);
+            auto rawText = plainText(makeRangeSelectingNodeContents(*elementForAttribute)).simplifyWhiteSpace(isASCIIWhitespace);
+            auto elementText = normalizeText(WTF::move(rawText), maximumLengthForAttributeText);
             if (elementText.isEmpty())
                 continue;
 
@@ -1181,7 +1208,6 @@ Result extractItem(Request&& request, LocalFrame& frame)
             .mergeParagraphs = request.mergeParagraphs,
             .skipNearlyTransparentContent = request.skipNearlyTransparentContent,
             .nodeIdentifierInclusion = request.nodeIdentifierInclusion,
-            .includeEventListeners = request.includeEventListeners,
             .includeAccessibilityAttributes = request.includeAccessibilityAttributes,
         };
         extractRecursive(*extractionRootNode, root, context);
@@ -1778,7 +1804,7 @@ void handleInteraction(Interaction&& interaction, LocalFrame& frame, CompletionH
         if (RefPtr body = documentBodyElement(frame); body && !interaction.text.isEmpty())
             return dispatchSimulatedClick(*body, WTF::move(interaction.text), WTF::move(completion));
 
-        return completion(false, "Missing location and nodeIdentifier"_s);
+        return completion(false, "Missing nodeIdentifier and/or text"_s);
     }
     case Action::SelectMenuItem: {
         if (auto identifier = interaction.nodeIdentifier) {
@@ -2184,7 +2210,7 @@ void applyRules(const String& input, std::optional<NodeIdentifier>&& containerNo
                 return jsNull();
 
             JSLockHolder lock { &lexicalGlobalObject };
-            return toJS(&lexicalGlobalObject, mainFrame->checkedScript()->globalObject(world), *containerNode);
+            return toJS(&lexicalGlobalObject, protect(mainFrame->script())->globalObject(world), *containerNode);
         });
         return std::make_optional(WTF::move(argumentMap));
     };
@@ -2222,7 +2248,7 @@ void applyRules(const String& input, std::optional<NodeIdentifier>&& containerNo
         };
 
         JSLockHolder lock(commonVM());
-        mainFrame->checkedScript()->executeAsynchronousUserAgentScriptInWorld(world, WTF::move(parameters), [document, aggregator, filteredStrings](auto valueOrException) {
+        protect(mainFrame->script())->executeAsynchronousUserAgentScriptInWorld(world, WTF::move(parameters), [document, aggregator, filteredStrings](auto valueOrException) {
             if (!valueOrException)
                 return;
 

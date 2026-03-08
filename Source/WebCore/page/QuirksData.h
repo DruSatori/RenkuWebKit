@@ -214,6 +214,7 @@ struct QuirksData {
 #endif
         ShouldUseLegacySelectPopoverDismissalBehaviorInDataActivationQuirk,
 #if PLATFORM(IOS_FAMILY)
+        ShouldUseLayoutViewportForClientRectsQuirk,
         ShouldSilenceWindowResizeEventsDuringApplicationSnapshotting,
 #endif
 #if PLATFORM(IOS) || PLATFORM(VISION)
@@ -228,6 +229,8 @@ struct QuirksData {
 #endif
 #if PLATFORM(IOS_FAMILY)
         ShouldSynthesizeTouchEventsAfterNonSyntheticClickQuirk,
+#endif
+#if ENABLE(CONTENT_CHANGE_OBSERVER)
         ShouldTreatAddingMouseOutEventListenerAsContentChange,
 #endif
         ShouldUnloadHeavyFrames,

@@ -697,6 +697,10 @@ static constexpr auto removeLineLimitForChildrenMenuOption = static_cast<UIMenuO
 
 - (void)contextMenuInteraction:(UIContextMenuInteraction *)interaction willDisplayMenuForConfiguration:(UIContextMenuConfiguration *)configuration animator:(id <UIContextMenuInteractionAnimating>)animator
 {
+    RetainPtr view = _view.get();
+    if (RefPtr page = [view page])
+        page->setSelectElementIsOpen([view focusedElementInformation].elementContext, true);
+
     [animator addCompletion:[weakSelf = WeakObjCPtr<WKSelectPicker>(self)] {
         auto strongSelf = weakSelf.get();
         if (strongSelf)
@@ -706,8 +710,13 @@ static constexpr auto removeLineLimitForChildrenMenuOption = static_cast<UIMenuO
 
 - (void)contextMenuInteraction:(UIContextMenuInteraction *)interaction willEndForConfiguration:(UIContextMenuConfiguration *)configuration animator:(id <UIContextMenuInteractionAnimating>)animator
 {
+    RetainPtr view = _view.get();
+    auto elementContext = [view focusedElementInformation].elementContext;
+    if (RefPtr page = [view page])
+        page->setSelectElementIsOpen(elementContext, false);
+
     _isAnimatingContextMenuDismissal = YES;
-    [animator addCompletion:[weakSelf = WeakObjCPtr<WKSelectPicker>(self), elementContext = [_view.get() focusedElementInformation].elementContext] {
+    [animator addCompletion:[weakSelf = WeakObjCPtr<WKSelectPicker>(self), elementContext] {
         if (RetainPtr strongSelf = weakSelf.get()) {
             RetainPtr view = strongSelf->_view.get();
             if ([view _isSameAsFocusedElement:elementContext])
@@ -726,6 +735,8 @@ static constexpr auto removeLineLimitForChildrenMenuOption = static_cast<UIMenuO
     _selectContextMenuPresenter = nullptr;
     RetainPtr view = _view.get();
     [view _removeContextMenuHintContainerIfPossible];
+    if (RefPtr page = [view page])
+        page->setSelectElementIsOpen([view focusedElementInformation].elementContext, false);
 
     if (!_isAnimatingContextMenuDismissal)
         [[view webView] _didDismissContextMenu];
@@ -965,7 +976,7 @@ static NSString *optionCellReuseIdentifier = @"WKSelectPickerTableViewCell";
     _collapsedSections = adoptNS([[NSMutableSet alloc] init]);
 
     _numberOfSections = 1;
-    for (auto& option : _contentView.focusedSelectElementOptions) {
+    for (auto& option : protect(_contentView).get().focusedSelectElementOptions) {
         if (option.isGroup)
             _numberOfSections++;
     }

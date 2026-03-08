@@ -92,7 +92,7 @@ void NetworkLoad::startWithScheduling()
     RefPtr task = m_task;
     if (!task || !task->networkSession())
         return;
-    Ref scheduler = task->checkedNetworkSession()->networkLoadScheduler();
+    Ref scheduler = protect(task->networkSession())->networkLoadScheduler();
     m_scheduler = scheduler.get();
     scheduler->schedule(*this);
 }
@@ -376,11 +376,6 @@ String NetworkLoad::attributedBundleIdentifier(WebPageProxyIdentifier pageID)
     if (RefPtr task = m_task)
         return task->attributedBundleIdentifier(pageID);
     return { };
-}
-
-RefPtr<NetworkDataTask> NetworkLoad::protectedTask()
-{
-    return m_task;
 }
 
 size_t NetworkLoad::bytesTransferredOverNetwork() const

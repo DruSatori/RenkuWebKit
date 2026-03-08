@@ -35,6 +35,7 @@
 #import "GPUProcessProxy.h"
 #import "Logging.h"
 #import "ModelProcessProxy.h"
+#import "PDFDisplayMode.h"
 #import "PageClientImplIOS.h"
 #import "PickerDismissalReason.h"
 #import "PrintInfo.h"
@@ -333,6 +334,7 @@ typedef NS_ENUM(NSInteger, _WKPrintRenderingCallbackType) {
 
     [self registerForTraitChanges:@[ UITraitDisplayScale.class ] withTarget:self action:@selector(_displayScaleDidChange)];
     [self registerForTraitChanges:@[ UITraitSceneCaptureState.class ] withTarget:self action:@selector(_sceneCaptureStateDidChange)];
+    [self registerForTraitChanges:@[ UITraitHorizontalSizeClass.class ] withTarget:self action:@selector(_horizontalSizeClassDidChange)];
 
     return self;
 }
@@ -347,26 +349,39 @@ typedef NS_ENUM(NSInteger, _WKPrintRenderingCallbackType) {
     }
 #endif
 
-    [self _setupVisibilityPropagationForWebProcess];
+    [self _setupVisibilityPropagationForAllWebProcesses];
 #if ENABLE(GPU_PROCESS)
     [self _setupVisibilityPropagationForGPUProcess];
 #endif
 }
 
-- (void)_setupVisibilityPropagationForWebProcess
+- (void)_setupVisibilityPropagationForWebProcess:(WebKit::WebProcessProxy&)webProcess
+{
+#if USE(EXTENSIONKIT)
+    for (WKVisibilityPropagationView *visibilityPropagationView in _visibilityPropagationViews.get())
+        [visibilityPropagationView propagateVisibilityToProcess:webProcess];
+#endif
+}
+
+- (void)_removeVisibilityPropagationForWebProcess:(WebKit::WebProcessProxy&)webProcess
+{
+#if USE(EXTENSIONKIT)
+    for (WKVisibilityPropagationView *visibilityPropagationView in _visibilityPropagationViews.get())
+        [visibilityPropagationView stopPropagatingVisibilityToProcess:webProcess];
+#endif
+}
+
+- (void)_setupVisibilityPropagationForAllWebProcesses
 {
     if (!protect(_page)->hasRunningProcess())
         return;
 
 #if USE(EXTENSIONKIT)
-    auto& mainFrameProcess = _page->siteIsolatedProcess();
-    for (WKVisibilityPropagationView *visibilityPropagationView in _visibilityPropagationViews.get())
-        [visibilityPropagationView propagateVisibilityToProcess:mainFrameProcess];
-    auto remotePages = mainFrameProcess.remotePages();
-    for (auto& remotePage : remotePages) {
-        for (WKVisibilityPropagationView *visibilityPropagationView in _visibilityPropagationViews.get())
-            [visibilityPropagationView propagateVisibilityToProcess:remotePage->process()];
-    }
+    Ref mainFrameProcess = _page->siteIsolatedProcess();
+    [self _setupVisibilityPropagationForWebProcess:mainFrameProcess];
+    auto remotePages = mainFrameProcess->remotePages();
+    for (auto& remotePage : remotePages)
+        [self _setupVisibilityPropagationForWebProcess:remotePage->process()];
 #else
 
     auto processID = _page->legacyMainFrameProcess().processID();
@@ -443,10 +458,10 @@ typedef NS_ENUM(NSInteger, _WKPrintRenderingCallbackType) {
 {
 #if USE(EXTENSIONKIT)
     if (RefPtr page = _page.get()) {
-        auto& mainFrameProcess = _page->siteIsolatedProcess();
+        Ref mainFrameProcess = _page->siteIsolatedProcess();
         for (WKVisibilityPropagationView *visibilityPropagationView in _visibilityPropagationViews.get())
             [visibilityPropagationView stopPropagatingVisibilityToProcess:mainFrameProcess];
-        auto remotePages = mainFrameProcess.remotePages();
+        auto remotePages = mainFrameProcess->remotePages();
         for (auto& remotePage : remotePages) {
             for (WKVisibilityPropagationView *visibilityPropagationView in _visibilityPropagationViews.get())
                 [visibilityPropagationView stopPropagatingVisibilityToProcess:remotePage->process()];
@@ -920,7 +935,7 @@ static void storeAccessibilityRemoteConnectionInformation(id element, pid_t pid,
     [self _accessibilityRegisterUIProcessTokens];
     [self setUpInteraction];
 #if HAVE(VISIBILITY_PROPAGATION_VIEW)
-    [self _setupVisibilityPropagationForWebProcess];
+    [self _setupVisibilityPropagationForAllWebProcesses];
 #if ENABLE(GPU_PROCESS)
     [self _setupVisibilityPropagationForGPUProcess];
 #endif
@@ -930,10 +945,24 @@ static void storeAccessibilityRemoteConnectionInformation(id element, pid_t pid,
 #endif
 }
 
+- (void)_didStartUsingProcessForSiteIsolation:(WebKit::WebProcessProxy&)process
+{
+#if HAVE(VISIBILITY_PROPAGATION_VIEW)
+    [self _setupVisibilityPropagationForWebProcess:process];
+#endif
+}
+
+- (void)_didStopUsingProcessForSiteIsolation:(WebKit::WebProcessProxy&)process
+{
+#if HAVE(VISIBILITY_PROPAGATION_VIEW)
+    [self _removeVisibilityPropagationForWebProcess:process];
+#endif
+}
+
 #if HAVE(VISIBILITY_PROPAGATION_VIEW)
 - (void)_webProcessDidCreateContextForVisibilityPropagation
 {
-    [self _setupVisibilityPropagationForWebProcess];
+    [self _setupVisibilityPropagationForAllWebProcesses];
 }
 
 - (void)_gpuProcessDidCreateContextForVisibilityPropagation
@@ -957,7 +986,7 @@ static void storeAccessibilityRemoteConnectionInformation(id element, pid_t pid,
     RetainPtr visibilityPropagationView = adoptNS([[WKVisibilityPropagationView alloc] init]);
     [_visibilityPropagationViews addObject:visibilityPropagationView.get()];
 
-    [self _setupVisibilityPropagationForWebProcess];
+    [self _setupVisibilityPropagationForAllWebProcesses];
 #if ENABLE(GPU_PROCESS)
     [self _setupVisibilityPropagationForGPUProcess];
 #endif
@@ -1118,6 +1147,36 @@ static void storeAccessibilityRemoteConnectionInformation(id element, pid_t pid,
 - (void)_sceneCaptureStateDidChange
 {
     protect(_page)->setScreenIsBeingCaptured([self screenIsBeingCaptured]);
+}
+
+#if ENABLE(UNIFIED_PDF)
+- (void)_updatePDFDisplayModeForHorizontalSizeClassChangeIfNeeded
+{
+    if (![_webView.get() _isDisplayingPDF])
+        return;
+
+    RefPtr page = _page.get();
+
+    if (!page->preferences().twoUpPDFDisplayModeSupportEnabled())
+        return;
+
+    auto pdfDisplayMode = page->pdfDisplayMode();
+    BOOL isSinglePage = pdfDisplayMode == WebKit::PDFDisplayMode::SinglePageDiscrete || pdfDisplayMode == WebKit::PDFDisplayMode::SinglePageContinuous;
+    if (isSinglePage)
+        return;
+
+    if (self.traitCollection.horizontalSizeClass == UIUserInterfaceSizeClassRegular)
+        return;
+
+    page->requestPDFDisplayMode(WebKit::PDFDisplayMode::SinglePageContinuous);
+}
+#endif
+
+- (void)_horizontalSizeClassDidChange
+{
+#if ENABLE(UNIFIED_PDF)
+    [self _updatePDFDisplayModeForHorizontalSizeClassChangeIfNeeded];
+#endif
 }
 
 - (BOOL)_shouldExposeRollAngleAsTwist

@@ -44,14 +44,12 @@ struct MeshDescriptor;
 namespace WebCore {
 class IntSize;
 class GraphicsContext;
-class Mesh;
 class NativeImage;
-class Mesh;
-class ModelConvertToBackingContext;
 }
 
 namespace WebKit {
 class ConvertToBackingContext;
+class Mesh;
 class ModelConvertToBackingContext;
 class RemoteRenderingBackendProxy;
 class WebPage;
@@ -160,8 +158,6 @@ private:
     // SerialFunctionDispatcher
     void dispatch(Function<void()>&&) final;
     bool isCurrent() const final;
-
-    RefPtr<IPC::StreamClientConnection> protectedStreamConnection() const { return m_streamConnection; }
 
     const Ref<WebGPU::ConvertToBackingContext> m_convertToBackingContext;
     const Ref<ModelConvertToBackingContext> m_modelConvertToBackingContext;

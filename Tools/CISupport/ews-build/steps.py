@@ -1455,10 +1455,11 @@ class FindModifiedLayoutTests(shell.ShellCommand, AnalyzeChange):
     RE_LAYOUT_TEST = br'^(\+\+\+).*(LayoutTests.*\.html|LayoutTests.*\.svg|LayoutTests.*\.xml)'
     DIRECTORIES_TO_IGNORE = ['reference', 'reftest', 'resources', 'support', 'script-tests', 'tools']
     SUFFIXES_TO_IGNORE = ['-expected', '-expected-mismatch', '-ref', '-notref']
-    command = ['diff', '-u', '-w', 'base-expectations.txt', 'new-expectations.txt']
+    MAX_MODIFIED_TESTS = 100
 
     def __init__(self, skipBuildIfNoResult=True):
         self.skipBuildIfNoResult = skipBuildIfNoResult
+        self.command = ['bash', '-c', f'diff -u -w base-expectations.txt new-expectations.txt | grep "^+[^+]" | grep -v "\\[.SKIP.\\]" | head -n {self.MAX_MODIFIED_TESTS * 10} || true']
         super().__init__(logEnviron=False)
 
     @defer.inlineCallbacks
@@ -1491,6 +1492,10 @@ class FindModifiedLayoutTests(shell.ShellCommand, AnalyzeChange):
         modified_tests += tests_from_patch
 
         if modified_tests:
+            total_tests = len(modified_tests)
+            if total_tests > self.MAX_MODIFIED_TESTS:
+                yield self._addToLog('stdio', f'\nFound {total_tests} modified layout tests, limiting to first {self.MAX_MODIFIED_TESTS}\n')
+                modified_tests = modified_tests[:self.MAX_MODIFIED_TESTS]
             yield self._addToLog('stdio', '\nThis change modifies following tests: {}\n'.format(modified_tests))
             self.setProperty('modified_tests', modified_tests)
             self.results = SUCCESS
@@ -2633,7 +2638,7 @@ class CheckStatusOfPR(buildstep.BuildStep, GitHubMixin, AddToLogMixin):
     haltOnFailure = False
     EMBEDDED_CHECKS = ['ios', 'ios-sim', 'ios-wk2', 'ios-wk2-wpt', 'api-ios', 'vision', 'vision-sim', 'vision-wk2', 'tv', 'tv-sim', 'watch', 'watch-sim']
     MACOS_CHECKS = ['mac', 'mac-AS-debug', 'api-mac', 'api-mac-debug', 'mac-wk1', 'mac-wk2', 'mac-AS-debug-wk2', 'mac-wk2-stress', 'mac-safer-cpp', 'jsc', 'jsc-debug-arm64']
-    LINUX_CHECKS = ['gtk', 'gtk-wk2', 'api-gtk', 'wpe', 'wpe-libwebrtc', 'wpe-wk2', 'api-wpe']
+    LINUX_CHECKS = ['gtk', 'gtk-wk2', 'api-gtk', 'wpe', 'gtk3-libwebrtc', 'wpe-wk2', 'api-wpe']
     WINDOWS_CHECKS = ['win']
     EWS_WEBKIT_FAILED = 0
     EWS_WEBKIT_PASSED = 1
@@ -4564,7 +4569,7 @@ class ReRunWebKitTests(RunWebKitTests):
 
             # The significant additional build time isn't worth it on Windows, we'd rather
             # the worker start on another job in the queue.
-            if platform != 'win':
+            if platform not in ('win',):
                 steps_to_add += [
                     ArchiveTestResults(),
                     UploadTestResults(identifier='rerun'),
@@ -6656,16 +6661,15 @@ class PrintConfiguration(steps.ShellSequence, ShellMixin):
         self.setProperty('xcode_version', xcode_version)
         os_version_builder = self.getProperty('os_version_builder', '')
         xcode_version_builder = self.getProperty('xcode_version_builder', '')
-        # TEMPORARY: Disabled OS/SDK version mismatch check
-        # os_major_version_mismatch = os_version and os_version_builder and (os_version.split('.')[:2] != os_version_builder.split('.')[:2])
-        # xcode_version_mismatch = xcode_version and xcode_version_builder and (xcode_version != xcode_version_builder)
+        os_major_version_mismatch = os_version and os_version_builder and (os_version.split('.')[:2] != os_version_builder.split('.')[:2])
+        xcode_version_mismatch = xcode_version and xcode_version_builder and (xcode_version != xcode_version_builder)
 
-        # if os_major_version_mismatch or xcode_version_mismatch:
-        #     message = f'Error: OS/SDK version mismatch, please inform an admin.'
-        #     detailed_message = message + f' Builder: OS={os_version_builder}, Xcode={xcode_version_builder}; Tester: OS={os_version}, Xcode={xcode_version}'
-        #     print(f'\n{detailed_message}')
-        #     self.build.stopBuild(reason=detailed_message, results=FAILURE)
-        #     self.build.buildFinished([message], FAILURE)
+        if os_major_version_mismatch or xcode_version_mismatch:
+            message = f'Error: OS/SDK version mismatch, please inform an admin.'
+            detailed_message = message + f' Builder: OS={os_version_builder}, Xcode={xcode_version_builder}; Tester: OS={os_version}, Xcode={xcode_version}'
+            print(f'\n{detailed_message}')
+            self.build.stopBuild(reason=detailed_message, results=FAILURE)
+            self.build.buildFinished([message], FAILURE)
 
     def getResultSummary(self):
         if self.results not in [SUCCESS, WARNINGS, EXCEPTION]:
@@ -7171,7 +7175,7 @@ class ValidateSquashed(shell.ShellCommand, AddToLogMixin):
 
 
 class AddReviewerMixin(object):
-    NOBODY_SED = 's/NOBODY (OO*PP*S!*)/{}/g'
+    NOBODY_SED = 's/by NOBODY( \\(OO*PP*S!*\\))?/by {}/g'
 
     @defer.inlineCallbacks
     def gitCommitEnvironment(self):
@@ -7228,7 +7232,7 @@ class AddReviewerToCommitMessage(shell.ShellCommand, AddReviewerMixin):
         self.command = [
             'git', 'filter-branch', '-f',
             '--env-filter', f"GIT_AUTHOR_DATE='{date}';GIT_COMMITTER_DATE='{date}'",
-            '--msg-filter', f'sed "{self.NOBODY_SED.format(self.reviewers())}"',
+            '--msg-filter', f'sed -E "{self.NOBODY_SED.format(self.reviewers())}"',
             f'{head_ref}...{base_ref}',
         ]
 
@@ -7314,6 +7318,7 @@ class ValidateCommitMessage(steps.ShellSequence, ShellMixin, AddToLogMixin):
         self.commands = []
         commands = [
             f"git log {head_ref} ^{base_ref} | grep -q '{self.OOPS_RE}' && echo 'Commit message contains (OOPS!){reviewer_error_msg}' || test $? -eq 1",
+            f"git log {head_ref} ^{base_ref} | grep -q 'by NOBODY' && echo 'Commit message contains \"by NOBODY\"{reviewer_error_msg}' || test $? -eq 1",
             "git log {} ^{} > commit_msg.txt; grep -q '\\({}\\)' commit_msg.txt || echo 'No reviewer information in commit message';".format(
                 head_ref, base_ref,
                 '\\|'.join(self.REVIEWED_STRINGS)

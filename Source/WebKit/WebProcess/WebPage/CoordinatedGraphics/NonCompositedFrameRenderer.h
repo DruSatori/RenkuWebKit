@@ -48,6 +48,10 @@ public:
     void updateRenderingWithForcedRepaint();
     void updateRenderingWithForcedRepaintAsync(CompletionHandler<void()>&&);
 
+#if PLATFORM(WPE) && ENABLE(WPE_PLATFORM) && (USE(GBM) || OS(ANDROID))
+    void preferredBufferFormatsDidChange();
+#endif
+
 #if ENABLE(DAMAGE_TRACKING)
     void resetDamageHistoryForTesting();
     void foreachRegionInDamageHistoryForTesting(Function<void(const WebCore::Region&)>&&);
@@ -68,8 +72,7 @@ private:
     CompletionHandler<void()> m_forcedRepaintAsyncCallback;
 #if ENABLE(DAMAGE_TRACKING)
     std::optional<WebCore::Damage> m_frameDamage;
-    Lock m_frameDamageHistoryForTestingLock;
-    std::optional<Vector<WebCore::Region>> m_frameDamageHistoryForTesting WTF_GUARDED_BY_LOCK(m_frameDamageHistoryForTestingLock);
+    std::optional<Vector<WebCore::Region>> m_frameDamageHistoryForTesting;
 #endif
 };
 

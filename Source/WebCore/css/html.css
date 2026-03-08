@@ -998,7 +998,7 @@ input[type="file"]:disabled {
 input:is([type="button"], [type="submit"], [type="reset"]):disabled,
 input[type="file"]:disabled::file-selector-button,
 button:disabled,
-select:disabled {
+select:-internal-uses-menulist:disabled {
     background-color: -apple-system-opaque-secondary-fill-disabled;
     color: -apple-system-tertiary-label;
     opacity: initial;
@@ -1055,16 +1055,21 @@ input[type="color"]::-webkit-color-swatch {
 select {
     box-sizing: border-box;
     appearance: auto;
+    border: 1px solid;
+    -webkit-rtl-ordering: logical;
+#if !(defined(WTF_PLATFORM_IOS_FAMILY) && WTF_PLATFORM_IOS_FAMILY)
+    color: CanvasText;
+    background-color: Canvas;
+#endif
+}
+
+select:-internal-uses-menulist {
 #if defined(WTF_PLATFORM_IOS_FAMILY) && WTF_PLATFORM_IOS_FAMILY
-    letter-spacing: normal;
-    word-spacing: normal;
-    line-height: normal;
     padding-block: 0;
     padding-inline: 0.4em;
     color: -apple-system-blue;
     font: 11px system-ui;
-    border: 1px solid -webkit-control-background;
-    border-radius: initial;
+    border-color: -webkit-control-background;
 #if defined(WTF_PLATFORM_VISION) && WTF_PLATFORM_VISION
     background-color: rgba(0, 0, 0, 0.04);
 #else
@@ -1072,32 +1077,28 @@ select {
 #endif /* defined(WTF_PLATFORM_VISION) && WTF_PLATFORM_VISION */
 #else
     border-radius: 5px;
-    border: 1px solid;
-    color: CanvasText;
-    background-color: Canvas;
-#endif
+#endif /* defined(WTF_PLATFORM_IOS_FAMILY) && WTF_PLATFORM_IOS_FAMILY */
     align-items: center;
     white-space: pre;
-    -webkit-rtl-ordering: logical;
     cursor: default;
 }
 
-#if !(defined(WTF_PLATFORM_IOS_FAMILY) && WTF_PLATFORM_IOS_FAMILY)
-select:is([size], [multiple]), select[size][multiple] {
-    align-items: normal;
-    cursor: auto;
-    border: 1px inset gray;
-    border-radius: initial;
-    white-space: initial;
+select:not(:-internal-uses-menulist) {
+    border-style: inset;
+    border-color: gray;
 }
 
-select:is([size=""], [size="0"], [size="1"]) {
-    align-items: center;
-    border: 1px solid;
-    border-radius: 5px;
-    white-space: pre;
+select:not([multiple]):-internal-uses-menulist > button:first-child {
+    all: unset;
+    /* FIXME: add display: contents; once it works as expected */
 }
-#endif
+
+select::picker-icon {
+    /* FIXME: Switch to disclosure-open counter once it works */
+    content: "\25BC" / "";
+    display: block;
+    margin-inline-start: auto;
+}
 
 optgroup {
     font-weight: bolder;

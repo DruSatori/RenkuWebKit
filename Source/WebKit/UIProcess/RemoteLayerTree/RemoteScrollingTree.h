@@ -85,12 +85,25 @@ public:
     void scrollingTreeNodeDidEndScrollSnapping(WebCore::ScrollingNodeID) override;
 
     void stickyScrollingTreeNodeBeganSticking(WebCore::ScrollingNodeID) final;
+#if ENABLE(OVERLAY_REGIONS_REMOTE_EFFECT)
+    void stickyScrollingTreeNodeEndedSticking(WebCore::ScrollingNodeID) final;
+    void scrollingTreeNodeWillBeRemoved(WebCore::ScrollingNodeID) final;
+#endif
 
     void currentSnapPointIndicesDidChange(WebCore::ScrollingNodeID, std::optional<unsigned> horizontal, std::optional<unsigned> vertical) override;
     void reportExposedUnfilledArea(MonotonicTime, unsigned unfilledArea) override;
     void reportSynchronousScrollingReasonsChanged(MonotonicTime, OptionSet<WebCore::SynchronousScrollingReason>) override;
 
     void tryToApplyLayerPositions();
+
+#if ENABLE(BANNER_VIEW_OVERLAYS)
+    float bannerViewHeight() const override { return m_bannerViewHeight; }
+    void setBannerViewHeight(float height) { m_bannerViewHeight = height; }
+    void triggerMainFrameRubberBandSnapBack() override { }
+
+    bool hasBannerViewOverlay() const override { return m_hasBannerViewOverlay; }
+    void setHasBannerViewOverlay(bool hasBannerViewOverlay) { m_hasBannerViewOverlay = hasBannerViewOverlay; }
+#endif
 
 #if ENABLE(THREADED_ANIMATIONS)
     void updateTimelinesRegistration(WebCore::ProcessIdentifier, const WebCore::AcceleratedTimelinesUpdate&);
@@ -111,6 +124,10 @@ protected:
     // This gets nulled out via invalidate(), since the scrolling thread can hold a ref to the ScrollingTree after the RemoteScrollingCoordinatorProxy has gone away.
     WeakPtr<RemoteScrollingCoordinatorProxy> m_scrollingCoordinatorProxy;
     bool m_hasNodesWithSynchronousScrollingReasons WTF_GUARDED_BY_LOCK(m_treeLock) { false };
+#if ENABLE(BANNER_VIEW_OVERLAYS)
+    float m_bannerViewHeight { 0 };
+    bool m_hasBannerViewOverlay { false };
+#endif
 
 #if ENABLE(THREADED_ANIMATIONS)
     void updateProgressBasedTimelinesForNode(const WebCore::ScrollingTreeScrollingNode&);

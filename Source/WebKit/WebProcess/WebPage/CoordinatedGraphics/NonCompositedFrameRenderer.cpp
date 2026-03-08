@@ -28,6 +28,7 @@
 
 #if USE(COORDINATED_GRAPHICS)
 #include <WebCore/GraphicsContextSkia.h>
+#include <wtf/SystemTracing.h>
 
 namespace WebKit {
 using namespace WebCore;
@@ -43,6 +44,7 @@ std::unique_ptr<NonCompositedFrameRenderer> NonCompositedFrameRenderer::create(W
 NonCompositedFrameRenderer::NonCompositedFrameRenderer(WebPage& webPage)
     : m_webPage(webPage)
     , m_surface(AcceleratedSurface::create(m_webPage, [this] {
+        WTFEmitSignpost(this, FrameComplete);
         m_canRenderNextFrame = true;
         if (m_shouldRenderFollowupFrame) {
             m_shouldRenderFollowupFrame = false;
@@ -82,8 +84,11 @@ NonCompositedFrameRenderer::~NonCompositedFrameRenderer()
 void NonCompositedFrameRenderer::setNeedsDisplayInRect(const IntRect& rect)
 {
 #if ENABLE(DAMAGE_TRACKING)
-    if (m_frameDamage)
-        m_frameDamage->add(rect);
+    if (m_frameDamage) {
+        IntRect scaledRect = rect;
+        scaledRect.scale(protect(m_webPage)->deviceScaleFactor());
+        m_frameDamage->add(scaledRect);
+    }
 #else
     UNUSED_PARAM(rect);
 #endif
@@ -93,8 +98,20 @@ void NonCompositedFrameRenderer::setNeedsDisplayInRect(const IntRect& rect)
 void NonCompositedFrameRenderer::resetFrameDamage()
 {
     Ref webPage = m_webPage.get();
-    if (webPage->corePage()->settings().propagateDamagingInformation())
-        m_frameDamage = std::make_optional<Damage>(webPage->bounds(), webPage->corePage()->settings().unifyDamagedRegions() ? Damage::Mode::BoundingBox : Damage::Mode::Rectangles);
+    IntRect scaledRect = webPage->bounds();
+    scaledRect.scale(webPage->deviceScaleFactor());
+    if (!m_context) {
+        // For CPU rendering use the damage unconditionally to reduce the amount of pixels to upload to the GPU for the UI process.
+        m_frameDamage = std::make_optional<Damage>(scaledRect, Damage::Mode::Rectangles, 4);
+        return;
+    }
+
+    if (!webPage->corePage()->settings().propagateDamagingInformation()) {
+        m_frameDamage = std::nullopt;
+        return;
+    }
+
+    m_frameDamage = std::make_optional<Damage>(webPage->bounds(), webPage->corePage()->settings().unifyDamagedRegions() ? Damage::Mode::BoundingBox : Damage::Mode::Rectangles, 4);
 }
 #endif
 
@@ -105,6 +122,8 @@ void NonCompositedFrameRenderer::display()
         return;
     }
 
+    WTFBeginSignpost(this, NonCompositedRenderingUpdate);
+
     Ref webPage = m_webPage.get();
     webPage->updateRendering();
     webPage->finalizeRenderingUpdate({ });
@@ -113,13 +132,16 @@ void NonCompositedFrameRenderer::display()
     IntSize scaledSize = webPage->size();
     scaledSize.scale(webPage->deviceScaleFactor());
 
+    RefPtr drawingArea = webPage->drawingArea();
+    if (drawingArea)
+        drawingArea->willStartRenderingUpdateDisplay();
+
     if (m_context)
         m_context->makeContextCurrent();
     m_surface->willRenderFrame(scaledSize);
 
     auto* canvas = m_surface->canvas();
-    if (!canvas)
-        return;
+    RELEASE_ASSERT(canvas);
 
     if (m_context)
         PlatformDisplay::sharedDisplay().skiaGLContext()->makeContextCurrent();
@@ -136,24 +158,32 @@ void NonCompositedFrameRenderer::display()
 
 #if ENABLE(DAMAGE_TRACKING)
     if (m_frameDamage) {
-        {
-            Locker locker { m_frameDamageHistoryForTestingLock };
-            if (m_frameDamageHistoryForTesting)
-                m_frameDamageHistoryForTesting->append(m_frameDamage->regionForTesting());
-        }
+        if (m_frameDamageHistoryForTesting)
+            m_frameDamageHistoryForTesting->append(m_frameDamage->regionForTesting());
         m_surface->setFrameDamage(WTF::move(*m_frameDamage));
         resetFrameDamage();
     }
 #endif
 
-    auto rectToRepaint = webPage->bounds();
+    auto drawRect = [&](const IntRect& rect) {
+        WTFBeginSignpost(canvas, DrawRect, "Skia/%s, dirty region %ix%i+%i+%i", m_context ? "GPU" : "CPU", rect.x(), rect.y(), rect.width(), rect.height());
+        webPage->drawRect(graphicsContext, rect);
+        WTFEndSignpost(canvas, DrawRect);
+    };
+
 #if ENABLE(DAMAGE_TRACKING)
-    if (webPage->corePage()->settings().useDamagingInformationForCompositing()) {
-        if (auto& renderTargetDamage = m_surface->renderTargetDamage())
-            rectToRepaint = renderTargetDamage->bounds();
-    }
+    if (auto& renderTargetDamage = m_surface->renderTargetDamage()) {
+        for (const auto& rect : *renderTargetDamage) {
+            IntRect scaledRect = rect;
+            scaledRect.scale(1 / webPage->deviceScaleFactor());
+            drawRect(scaledRect);
+        }
+    } else
+        drawRect(webPage->bounds());
+#else
+    drawRect(webPage->bounds());
 #endif
-    webPage->drawRect(graphicsContext, rectToRepaint);
+
     canvas->restore();
 
     if (m_context) {
@@ -170,6 +200,11 @@ void NonCompositedFrameRenderer::display()
         drawingArea->dispatchPendingCallbacksAfterEnsuringDrawing();
 
     webPage->didUpdateRendering();
+
+    if (drawingArea)
+        drawingArea->didCompleteRenderingUpdateDisplay();
+
+    WTFEndSignpost(this, NonCompositedRenderingUpdate);
 
     if (m_forcedRepaintAsyncCallback) {
         m_forcedRepaintAsyncCallback();
@@ -190,16 +225,22 @@ void NonCompositedFrameRenderer::updateRenderingWithForcedRepaintAsync(Completio
     updateRenderingWithForcedRepaint();
 }
 
+#if PLATFORM(WPE) && ENABLE(WPE_PLATFORM) && (USE(GBM) || OS(ANDROID))
+void NonCompositedFrameRenderer::preferredBufferFormatsDidChange()
+{
+    ASSERT(RunLoop::isMain());
+    m_surface->preferredBufferFormatsDidChange();
+}
+#endif
+
 #if ENABLE(DAMAGE_TRACKING)
 void NonCompositedFrameRenderer::resetDamageHistoryForTesting()
 {
-    Locker locker { m_frameDamageHistoryForTestingLock };
     m_frameDamageHistoryForTesting = std::make_optional<Vector<WebCore::Region>>();
 }
 
 void NonCompositedFrameRenderer::foreachRegionInDamageHistoryForTesting(Function<void(const Region&)>&& callback)
 {
-    Locker locker { m_frameDamageHistoryForTestingLock };
     if (m_frameDamageHistoryForTesting) {
         for (const auto& region : *m_frameDamageHistoryForTesting)
             callback(region);

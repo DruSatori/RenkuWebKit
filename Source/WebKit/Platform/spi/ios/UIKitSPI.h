@@ -643,6 +643,8 @@ extern NSString * const UIPresentationControllerDismissalTransitionDidEndComplet
 @end
 @interface UIView ()
 - (void)_requestRemoteEffects:(NSArray *)effects forKey:(NSString *)key;
+- (void)_removeRemoteEffectsForKey:(NSString *)key;
+- (NSArray *)_remoteEffectsForKey:(NSString *)key;
 @end
 #endif // PLATFORM(VISION)
 
@@ -1399,6 +1401,14 @@ typedef NS_ENUM(NSUInteger, _UIScrollDeviceCategory) {
 @end
 
 #endif // HAVE(LIQUID_GLASS)
+
+#if PLATFORM(VISION)
+
+@interface UIScrollView ()
+@property (nonatomic, setter=_setUseVisionAlternateScrollIndicatorRendering:) BOOL _useVisionAlternateScrollIndicatorRendering;
+@end
+
+#endif // PLATFORM(VISION)
 
 WTF_EXTERN_C_BEGIN
 

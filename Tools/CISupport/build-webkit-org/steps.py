@@ -1714,11 +1714,11 @@ class ScanBuild(steps.ShellSequence, ShellMixin):
         build_command = f"Tools/Scripts/build-and-analyze --output-dir {os.path.join(self.getProperty('builddir'), f'build/{SCAN_BUILD_OUTPUT_DIR}')} --configuration {self.build.getProperty('configuration')} --only-smart-pointers "
         if self.getProperty('platform', '').lower() == 'ios':
             sdkroot = 'iphonesimulator'
-            build_command += f'--toolchain {SWIFT_TOOLCHAIN_BUNDLE_IDENTIFIER} '
+            build_command += f'--toolchains={SWIFT_TOOLCHAIN_BUNDLE_IDENTIFIER} --swift-conditions=SWIFT_WEBKIT_TOOLCHAIN '
         else:
             sdkroot = 'macosx'
-            build_command += f"--analyzer-path={os.path.join(self.getProperty('builddir'), 'llvm-project/build/bin/clang')} "
-        build_command += f'--scan-build-path=../llvm-project/clang/tools/scan-build/bin/scan-build --sdkroot={sdkroot} --preprocessor-additions=CLANG_WEBKIT_BRANCH=1 '
+            build_command += f"--analyzer-path={os.path.join(self.getProperty('builddir'), 'llvm-project/build/bin/clang')} --preprocessor-additions=CLANG_WEBKIT_BRANCH=1 "
+        build_command += f'--scan-build-path=../llvm-project/clang/tools/scan-build/bin/scan-build --sdkroot={sdkroot} '
         build_command += '2>&1 | python3 Tools/Scripts/filter-test-logs scan-build --output build-log.txt'
 
         for command in [
@@ -2298,12 +2298,13 @@ class RebootWithUpdatedCrossTargetImage(shell.ShellCommand):
         defer.returnValue(rc)
 
 
-class BuildSwift(shell.ShellCommand, ShellMixin):
+class BuildSwift(steps.ShellSequence, ShellMixin):
     name = 'build-swift'
     flunkOnFailure = True
 
     def __init__(self, **kwargs):
         super().__init__(logEnviron=False, workdir=SWIFT_DIR, **kwargs)
+        self.commands = []
 
     @defer.inlineCallbacks
     def run(self):
@@ -2311,7 +2312,7 @@ class BuildSwift(shell.ShellCommand, ShellMixin):
         swift_install_dir = f'{builddir}/{SWIFT_DIR}/swift-nightly-install'
         swift_symroot_dir = f'{builddir}/{SWIFT_DIR}/swift-nightly-symroot'
 
-        self.command = [
+        build_script_args = [
             'utils/build-script',
             '--swift-install-components=autolink-driver;back-deployment;compiler;clang-resource-dir-symlink;libexec;stdlib;sdk-overlay;static-mirror-lib;toolchain-tools;license;sourcekit-xpc-service;sourcekit-inproc;swift-remote-mirror;swift-remote-mirror-headers',
             '--llvm-install-components=llvm-ar;llvm-nm;llvm-ranlib;llvm-cov;llvm-profdata;llvm-objdump;llvm-objcopy;llvm-symbolizer;IndexStore;clang;clang-resource-headers;builtins;runtimes;clangd;libclang;dsymutil;LTO;clang-features-file;lld',
@@ -2341,8 +2342,6 @@ class BuildSwift(shell.ShellCommand, ShellMixin):
             '--darwin-toolchain-version=6.0.0',
             '--darwin-toolchain-alias=webkit',
             '--darwin-toolchain-require-use-os-runtime=0',
-            '--skip-test-swift=1',
-            '--skip-test-cmark=1',
             '--swift-testing=1',
             '--install-swift-testing=1',
             '--swift-testing-macros=1',
@@ -2351,8 +2350,14 @@ class BuildSwift(shell.ShellCommand, ShellMixin):
             '--install-swift-driver=1',
         ]
 
-        filter_command = ' '.join(quote(str(c)) for c in self.command) + f" 2>&1 | python3 {self.getProperty('builddir')}/build/Tools/Scripts/filter-test-logs swift --output {self.getProperty('builddir')}/build/swift-build-log.txt"
-        self.command = self.shell_command(filter_command)
+        filter_command = ' '.join(quote(str(c)) for c in build_script_args) + f" 2>&1 | python3 {builddir}/build/Tools/Scripts/filter-test-logs swift --output {builddir}/build/swift-build-log.txt"
+
+        self.commands = [
+            util.ShellArg(command=self.shell_command('rm -rf ../build'), logname='stdio', haltOnFailure=False),
+            util.ShellArg(command=self.shell_command('rm -rf "$(getconf DARWIN_USER_CACHE_DIR)org.llvm.clang"'), logname='stdio', haltOnFailure=False),
+            util.ShellArg(command=self.shell_command('rm -rf /Users/buildbot/Library/Developer/Xcode/DerivedData'), logname='stdio'),
+            util.ShellArg(command=self.shell_command(filter_command), logname='stdio', haltOnFailure=True),
+        ]
 
         rc = yield super().run()
 
@@ -2369,7 +2374,6 @@ class BuildSwift(shell.ShellCommand, ShellMixin):
                 content_type='text/plain',
             )
         ]
-        self.build.addStepsAfterCurrentStep(steps_to_add)
 
         if rc != SUCCESS:
             if self.getProperty('current_swift_tag', ''):
@@ -2377,7 +2381,7 @@ class BuildSwift(shell.ShellCommand, ShellMixin):
             self.build.buildFinished(['Failed to set up swift, retrying update'], RETRY)
         else:
             self.setProperty('swift_toolchain_rebuilt', True)
-            steps_to_add += [InstallSwiftToolchain(), InstallMetalToolchain()]
+            steps_to_add += [InstallSwiftToolchain()]
 
         self.build.addStepsAfterCurrentStep(steps_to_add)
 

@@ -27,11 +27,14 @@
 
 #if ENABLE(JIT) && USE(JSVALUE64)
 
+#include "BaselineJITRegisters.h"
 #include "BytecodeStructs.h"
 #include "CodeBlock.h"
 #include "Opcode.h"
 #include "SimpleRegisterAllocator.h"
 #include "VirtualRegister.h"
+
+#include <wtf/Scope.h>
 
 namespace JSC::LOL {
 
@@ -114,8 +117,13 @@ public:
     template<size_t useCount, size_t defCount, size_t scratchCount>
     ALWAYS_INLINE void releaseScratches(const AllocationBindings<useCount, defCount, scratchCount>& allocations)
     {
+#if ASSERT_ENABLED
+        m_needsReleaseScratches = false;
+#endif
+
         for (JSValueRegs scratch : allocations.scratches) {
             ASSERT(!bindingFor(scratch.gpr()).isValid());
+            m_allocator.unlock(scratch.gpr());
             m_allocator.unbind(scratch.gpr());
         }
     }
@@ -133,7 +141,14 @@ private:
     template<size_t scratchCount, size_t useCount, size_t defCount>
     ALWAYS_INLINE AllocationBindings<useCount, defCount, scratchCount> allocateImpl(Backend& jit, const auto& instruction, BytecodeIndex index, const std::array<AllocationHint, useCount>& uses, const std::array<AllocationHint, defCount>& defs)
     {
-        // TODO: Validation.
+#if ASSERT_ENABLED
+        ASSERT(!m_needsReleaseScratches);
+        auto setter = makeScopeExit([&] {
+            m_needsReleaseScratches = true;
+        });
+#endif
+        m_allocator.assertAllValidRegistersAreUnlocked();
+        // TODO: More validation.
         UNUSED_PARAM(instruction);
         // Bump the spill count for our uses so we don't spill them when allocating below.
         for (auto operand : uses) {
@@ -167,9 +182,12 @@ private:
         for (size_t i = 0; i < defs.size(); ++i)
             result.defs[i] = doAllocate(defs[i], true);
 
-        // TODO: Maybe lock the register here for debugging purposes.
-        for (size_t i = 0; i < result.scratches.size(); ++i)
-            result.scratches[i] = JSValueRegs(m_allocator.allocate(*this, VirtualRegister(), 0));
+        for (size_t i = 0; i < result.scratches.size(); ++i) {
+            GPRReg scratch = m_allocator.allocate(*this, VirtualRegister(), 0);
+            result.scratches[i] = JSValueRegs(scratch);
+            // Lock the register so it doesn't get spilled subsequently.
+            m_allocator.lock(scratch);
+        }
 
         return result;
     }
@@ -220,6 +238,9 @@ private:
     FixedVector<Location> m_locations;
     SimpleRegisterAllocator<GPRBank> m_allocator;
     Backend& m_backend;
+#if ASSERT_ENABLED
+    bool m_needsReleaseScratches { false };
+#endif
 };
 
 class ReplayBackend {
@@ -237,9 +258,14 @@ using ReplayRegisterAllocator = RegisterAllocator<ReplayBackend>;
     macro(OpToString, m_operand, 0) \
     macro(OpToObject, m_operand, 0) \
     macro(OpToNumeric, m_operand, 0) \
+    macro(OpToPropertyKey, m_src, 0) \
+    macro(OpToPropertyKeyOrNumber, m_src, 0) \
+    macro(OpToPrimitive, m_src, 0) \
     macro(OpBitnot, m_operand, 0) \
     macro(OpResolveScope, m_scope, 1) \
     macro(OpGetFromScope, m_scope, 1) \
+    macro(OpGetPrototypeOf, m_value, 0) \
+    macro(OpCreateThis, m_callee, 3) \
     macro(OpIsEmpty, m_operand, 0) \
     macro(OpTypeofIsUndefined, m_operand, 0) \
     macro(OpTypeofIsFunction, m_operand, 0) \
@@ -292,6 +318,68 @@ FOR_EACH_BINARY_OP(ALLOCATE_USE_DEFS_FOR_BINARY_OP)
 #undef ALLOCATE_USE_DEFS_FOR_BINARY_OP
 #undef FOR_EACH_BINARY_OP
 
+#define FOR_EACH_FLUSHING_UNARY_OP(macro) \
+    macro(OpJtrue, m_condition, BaselineJITRegisters::JTrue::valueJSR) \
+    macro(OpJfalse, m_condition, BaselineJITRegisters::JFalse::valueJSR) \
+    macro(OpJeqNull, m_value, JSValueRegs()) \
+    macro(OpJneqNull, m_value, JSValueRegs()) \
+    macro(OpJundefinedOrNull, m_value, JSValueRegs()) \
+    macro(OpJnundefinedOrNull, m_value, JSValueRegs()) \
+    macro(OpJeqPtr, m_value, JSValueRegs()) \
+    macro(OpJneqPtr, m_value, JSValueRegs()) \
+    macro(OpThrow, m_value, BaselineJITRegisters::Throw::thrownValueJSR) \
+    macro(OpSwitchImm, m_scrutinee, JSValueRegs()) \
+    macro(OpSwitchChar, m_scrutinee, JSValueRegs()) \
+    macro(OpSwitchString, m_scrutinee, BaselineJITRegisters::SwitchString::scrutineeJSR)
+
+#define ALLOCATE_FOR_FLUSHING_UNARY_OP(Struct, operand, hint) \
+template<typename Backend> \
+auto RegisterAllocator<Backend>::allocate(Backend& jit, const Struct& instruction, BytecodeIndex index) \
+{ \
+    std::array<AllocationHint, 1> uses = { AllocationHint(instruction.operand, hint) }; \
+    std::array<AllocationHint, 0> defs = { }; \
+    auto result = allocateImpl<0>(jit, instruction, index, uses, defs); \
+    m_allocator.flushAllRegisters(*this); \
+    return result; \
+}
+
+FOR_EACH_FLUSHING_UNARY_OP(ALLOCATE_FOR_FLUSHING_UNARY_OP)
+
+#undef ALLOCATE_FOR_FLUSHING_UNARY_OP
+#undef FOR_EACH_FLUSHING_UNARY_OP
+
+#define FOR_EACH_FLUSHING_BINARY_OP(macro) \
+    macro(OpJeq) \
+    macro(OpJneq) \
+    macro(OpJless) \
+    macro(OpJlesseq) \
+    macro(OpJgreater) \
+    macro(OpJgreatereq) \
+    macro(OpJnless) \
+    macro(OpJnlesseq) \
+    macro(OpJngreater) \
+    macro(OpJngreatereq) \
+    macro(OpJstricteq) \
+    macro(OpJnstricteq) \
+    macro(OpJbelow) \
+    macro(OpJbeloweq)
+
+#define ALLOCATE_FOR_FLUSHING_BINARY_OP(Struct) \
+template<typename Backend> \
+auto RegisterAllocator<Backend>::allocate(Backend& jit, const Struct& instruction, BytecodeIndex index) \
+{ \
+    std::array<AllocationHint, 2> uses = { instruction.m_lhs, instruction.m_rhs }; \
+    std::array<AllocationHint, 0> defs = { }; \
+    auto result = allocateImpl<0>(jit, instruction, index, uses, defs); \
+    m_allocator.flushAllRegisters(*this); \
+    return result; \
+}
+
+FOR_EACH_FLUSHING_BINARY_OP(ALLOCATE_FOR_FLUSHING_BINARY_OP)
+
+#undef ALLOCATE_FOR_FLUSHING_BINARY_OP
+#undef FOR_EACH_FLUSHING_BINARY_OP
+
 template<typename Backend>
 auto RegisterAllocator<Backend>::allocate(Backend& jit, const OpPutToScope& instruction, BytecodeIndex index)
 {
@@ -335,26 +423,6 @@ auto RegisterAllocator<Backend>::allocate(Backend& jit, const OpMov& instruction
 }
 
 template<typename Backend>
-auto RegisterAllocator<Backend>::allocate(Backend& jit, const OpJeq& instruction, BytecodeIndex index)
-{
-    std::array<AllocationHint, 2> uses = { instruction.m_lhs, instruction.m_rhs };
-    std::array<AllocationHint, 0> defs = { };
-    auto result = allocateImpl<0>(jit, instruction, index, uses, defs);
-    m_allocator.flushAllRegisters(*this);
-    return result;
-}
-
-template<typename Backend>
-auto RegisterAllocator<Backend>::allocate(Backend& jit, const OpJneq& instruction, BytecodeIndex index)
-{
-    std::array<AllocationHint, 2> uses = { instruction.m_lhs, instruction.m_rhs };
-    std::array<AllocationHint, 0> defs = { };
-    auto result = allocateImpl<0>(jit, instruction, index, uses, defs);
-    m_allocator.flushAllRegisters(*this);
-    return result;
-}
-
-template<typename Backend>
 auto RegisterAllocator<Backend>::allocate(Backend& jit, const OpJmp& instruction, BytecodeIndex index)
 {
     std::array<AllocationHint, 0> uses = { };
@@ -365,203 +433,11 @@ auto RegisterAllocator<Backend>::allocate(Backend& jit, const OpJmp& instruction
 }
 
 template<typename Backend>
-auto RegisterAllocator<Backend>::allocate(Backend& jit, const OpJtrue& instruction, BytecodeIndex index)
+auto RegisterAllocator<Backend>::allocate(Backend& jit, const OpNewObject& instruction, BytecodeIndex index)
 {
-    std::array<AllocationHint, 1> uses = { AllocationHint(instruction.m_condition, BaselineJITRegisters::JTrue::valueJSR) };
-    std::array<AllocationHint, 0> defs = { };
-    auto result = allocateImpl<0>(jit, instruction, index, uses, defs);
-    m_allocator.flushAllRegisters(*this);
-    return result;
-}
-
-template<typename Backend>
-auto RegisterAllocator<Backend>::allocate(Backend& jit, const OpJfalse& instruction, BytecodeIndex index)
-{
-    std::array<AllocationHint, 1> uses = { AllocationHint(instruction.m_condition, BaselineJITRegisters::JFalse::valueJSR) };
-    std::array<AllocationHint, 0> defs = { };
-    auto result = allocateImpl<0>(jit, instruction, index, uses, defs);
-    m_allocator.flushAllRegisters(*this);
-    return result;
-}
-
-template<typename Backend>
-auto RegisterAllocator<Backend>::allocate(Backend& jit, const OpJeqNull& instruction, BytecodeIndex index)
-{
-    std::array<AllocationHint, 1> uses = { instruction.m_value };
-    std::array<AllocationHint, 0> defs = { };
-    auto result = allocateImpl<0>(jit, instruction, index, uses, defs);
-    m_allocator.flushAllRegisters(*this);
-    return result;
-}
-
-template<typename Backend>
-auto RegisterAllocator<Backend>::allocate(Backend& jit, const OpJneqNull& instruction, BytecodeIndex index)
-{
-    std::array<AllocationHint, 1> uses = { instruction.m_value };
-    std::array<AllocationHint, 0> defs = { };
-    auto result = allocateImpl<0>(jit, instruction, index, uses, defs);
-    m_allocator.flushAllRegisters(*this);
-    return result;
-}
-
-template<typename Backend>
-auto RegisterAllocator<Backend>::allocate(Backend& jit, const OpJundefinedOrNull& instruction, BytecodeIndex index)
-{
-    std::array<AllocationHint, 1> uses = { instruction.m_value };
-    std::array<AllocationHint, 0> defs = { };
-    auto result = allocateImpl<0>(jit, instruction, index, uses, defs);
-    m_allocator.flushAllRegisters(*this);
-    return result;
-}
-
-template<typename Backend>
-auto RegisterAllocator<Backend>::allocate(Backend& jit, const OpJnundefinedOrNull& instruction, BytecodeIndex index)
-{
-    std::array<AllocationHint, 1> uses = { instruction.m_value };
-    std::array<AllocationHint, 0> defs = { };
-    auto result = allocateImpl<0>(jit, instruction, index, uses, defs);
-    m_allocator.flushAllRegisters(*this);
-    return result;
-}
-
-template<typename Backend>
-auto RegisterAllocator<Backend>::allocate(Backend& jit, const OpJeqPtr& instruction, BytecodeIndex index)
-{
-    std::array<AllocationHint, 1> uses = { instruction.m_value };
-    std::array<AllocationHint, 0> defs = { };
-    auto result = allocateImpl<0>(jit, instruction, index, uses, defs);
-    m_allocator.flushAllRegisters(*this);
-    return result;
-}
-
-template<typename Backend>
-auto RegisterAllocator<Backend>::allocate(Backend& jit, const OpJneqPtr& instruction, BytecodeIndex index)
-{
-    std::array<AllocationHint, 1> uses = { instruction.m_value };
-    std::array<AllocationHint, 0> defs = { };
-    auto result = allocateImpl<0>(jit, instruction, index, uses, defs);
-    m_allocator.flushAllRegisters(*this);
-    return result;
-}
-
-template<typename Backend>
-auto RegisterAllocator<Backend>::allocate(Backend& jit, const OpJless& instruction, BytecodeIndex index)
-{
-    std::array<AllocationHint, 2> uses = { instruction.m_lhs, instruction.m_rhs };
-    std::array<AllocationHint, 0> defs = { };
-    auto result = allocateImpl<0>(jit, instruction, index, uses, defs);
-    m_allocator.flushAllRegisters(*this);
-    return result;
-}
-
-template<typename Backend>
-auto RegisterAllocator<Backend>::allocate(Backend& jit, const OpJlesseq& instruction, BytecodeIndex index)
-{
-    std::array<AllocationHint, 2> uses = { instruction.m_lhs, instruction.m_rhs };
-    std::array<AllocationHint, 0> defs = { };
-    auto result = allocateImpl<0>(jit, instruction, index, uses, defs);
-    m_allocator.flushAllRegisters(*this);
-    return result;
-}
-
-template<typename Backend>
-auto RegisterAllocator<Backend>::allocate(Backend& jit, const OpJgreater& instruction, BytecodeIndex index)
-{
-    std::array<AllocationHint, 2> uses = { instruction.m_lhs, instruction.m_rhs };
-    std::array<AllocationHint, 0> defs = { };
-    auto result = allocateImpl<0>(jit, instruction, index, uses, defs);
-    m_allocator.flushAllRegisters(*this);
-    return result;
-}
-
-template<typename Backend>
-auto RegisterAllocator<Backend>::allocate(Backend& jit, const OpJgreatereq& instruction, BytecodeIndex index)
-{
-    std::array<AllocationHint, 2> uses = { instruction.m_lhs, instruction.m_rhs };
-    std::array<AllocationHint, 0> defs = { };
-    auto result = allocateImpl<0>(jit, instruction, index, uses, defs);
-    m_allocator.flushAllRegisters(*this);
-    return result;
-}
-
-template<typename Backend>
-auto RegisterAllocator<Backend>::allocate(Backend& jit, const OpJnless& instruction, BytecodeIndex index)
-{
-    std::array<AllocationHint, 2> uses = { instruction.m_lhs, instruction.m_rhs };
-    std::array<AllocationHint, 0> defs = { };
-    auto result = allocateImpl<0>(jit, instruction, index, uses, defs);
-    m_allocator.flushAllRegisters(*this);
-    return result;
-}
-
-template<typename Backend>
-auto RegisterAllocator<Backend>::allocate(Backend& jit, const OpJnlesseq& instruction, BytecodeIndex index)
-{
-    std::array<AllocationHint, 2> uses = { instruction.m_lhs, instruction.m_rhs };
-    std::array<AllocationHint, 0> defs = { };
-    auto result = allocateImpl<0>(jit, instruction, index, uses, defs);
-    m_allocator.flushAllRegisters(*this);
-    return result;
-}
-
-template<typename Backend>
-auto RegisterAllocator<Backend>::allocate(Backend& jit, const OpJngreater& instruction, BytecodeIndex index)
-{
-    std::array<AllocationHint, 2> uses = { instruction.m_lhs, instruction.m_rhs };
-    std::array<AllocationHint, 0> defs = { };
-    auto result = allocateImpl<0>(jit, instruction, index, uses, defs);
-    m_allocator.flushAllRegisters(*this);
-    return result;
-}
-
-template<typename Backend>
-auto RegisterAllocator<Backend>::allocate(Backend& jit, const OpJngreatereq& instruction, BytecodeIndex index)
-{
-    std::array<AllocationHint, 2> uses = { instruction.m_lhs, instruction.m_rhs };
-    std::array<AllocationHint, 0> defs = { };
-    auto result = allocateImpl<0>(jit, instruction, index, uses, defs);
-    m_allocator.flushAllRegisters(*this);
-    return result;
-}
-
-template<typename Backend>
-auto RegisterAllocator<Backend>::allocate(Backend& jit, const OpJstricteq& instruction, BytecodeIndex index)
-{
-    std::array<AllocationHint, 2> uses = { instruction.m_lhs, instruction.m_rhs };
-    std::array<AllocationHint, 0> defs = { };
-    auto result = allocateImpl<0>(jit, instruction, index, uses, defs);
-    m_allocator.flushAllRegisters(*this);
-    return result;
-}
-
-template<typename Backend>
-auto RegisterAllocator<Backend>::allocate(Backend& jit, const OpJnstricteq& instruction, BytecodeIndex index)
-{
-    std::array<AllocationHint, 2> uses = { instruction.m_lhs, instruction.m_rhs };
-    std::array<AllocationHint, 0> defs = { };
-    auto result = allocateImpl<0>(jit, instruction, index, uses, defs);
-    m_allocator.flushAllRegisters(*this);
-    return result;
-}
-
-template<typename Backend>
-auto RegisterAllocator<Backend>::allocate(Backend& jit, const OpJbelow& instruction, BytecodeIndex index)
-{
-    std::array<AllocationHint, 2> uses = { instruction.m_lhs, instruction.m_rhs };
-    std::array<AllocationHint, 0> defs = { };
-    auto result = allocateImpl<0>(jit, instruction, index, uses, defs);
-    m_allocator.flushAllRegisters(*this);
-    return result;
-}
-
-template<typename Backend>
-auto RegisterAllocator<Backend>::allocate(Backend& jit, const OpJbeloweq& instruction, BytecodeIndex index)
-{
-    std::array<AllocationHint, 2> uses = { instruction.m_lhs, instruction.m_rhs };
-    std::array<AllocationHint, 0> defs = { };
-    auto result = allocateImpl<0>(jit, instruction, index, uses, defs);
-    m_allocator.flushAllRegisters(*this);
-    return result;
+    std::array<AllocationHint, 0> uses = { };
+    std::array<AllocationHint, 1> defs = { instruction.m_dst };
+    return allocateImpl<2>(jit, instruction, index, uses, defs);
 }
 
 // These ops always call C++ operations, so we just flush everything
@@ -708,16 +584,6 @@ auto RegisterAllocator<Backend>::allocate(Backend& jit, const OpNewAsyncGenerato
 }
 
 template<typename Backend>
-auto RegisterAllocator<Backend>::allocate(Backend& jit, const OpNewObject& instruction, BytecodeIndex index)
-{
-    std::array<AllocationHint, 0> uses = { };
-    std::array<AllocationHint, 0> defs = { };
-    auto result = allocateImpl<0>(jit, instruction, index, uses, defs);
-    m_allocator.flushAllRegisters(*this);
-    return result;
-}
-
-template<typename Backend>
 auto RegisterAllocator<Backend>::allocate(Backend& jit, const OpNewRegExp& instruction, BytecodeIndex index)
 {
     std::array<AllocationHint, 0> uses = { };
@@ -741,6 +607,48 @@ auto RegisterAllocator<Backend>::allocate(Backend& jit, const OpDec& instruction
     std::array<AllocationHint, 1> uses = { instruction.m_srcDst };
     std::array<AllocationHint, 1> defs = { instruction.m_srcDst };
     return allocateImpl<0>(jit, instruction, index, uses, defs);
+}
+
+template<typename Backend>
+auto RegisterAllocator<Backend>::allocate(Backend& jit, const OpMod& instruction, BytecodeIndex index)
+{
+    std::array<AllocationHint, 2> uses = { instruction.m_lhs, instruction.m_rhs };
+    std::array<AllocationHint, 1> defs = { instruction.m_dst };
+
+    auto result = allocateImpl<0>(jit, instruction, index, uses, defs);
+#if CPU(X86_64)
+    // TODO: FIX X86 clobbering rules for eax/edx/ecx. This is inefficient and hacky.
+    m_allocator.flushAllRegisters(*this);
+    Location& dstLocation = locationOfImpl(instruction.m_dst);
+    dstLocation.regs = result.defs[0];
+    ASSERT(!dstLocation.isFlushed);
+    m_allocator.bind(result.defs[0].payloadGPR(), instruction.m_dst, index.offset());
+#endif
+    return result;
+}
+
+template<typename Backend>
+auto RegisterAllocator<Backend>::allocate(Backend& jit, const OpToThis& instruction, BytecodeIndex index)
+{
+    std::array<AllocationHint, 1> uses = { instruction.m_srcDst };
+    std::array<AllocationHint, 1> defs = { instruction.m_srcDst };
+    return allocateImpl<0>(jit, instruction, index, uses, defs);
+}
+
+template<typename Backend>
+auto RegisterAllocator<Backend>::allocate(Backend& jit, const OpRet& instruction, BytecodeIndex index)
+{
+    std::array<AllocationHint, 1> uses = { AllocationHint(instruction.m_value, JSRInfo::returnValueJSR) };
+    std::array<AllocationHint, 0> defs = { };
+    auto result = allocateImpl<0>(jit, instruction, index, uses, defs);
+    // unbind everything without flushing since we're returning anyway.
+    for (auto reg : m_allocator.allocatedRegisters()) {
+        VirtualRegister binding = bindingFor(reg.gpr());
+        Location& location = locationOfImpl(binding);
+        location = Location();
+        m_allocator.unbind(reg.gpr());
+    }
+    return result;
 }
 
 } // namespace JSC
