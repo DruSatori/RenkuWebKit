@@ -278,17 +278,20 @@ AllowMultiElementImplicitSubmission:
 
 AllowMultipleCommitLayerTreePending:
   type: bool
-  status: testable
+  status: internal
   category: dom
   humanReadableName: "Allow requesting CommitLayerTree before the previous has completed"
   humanReadableDescription: "Allow requesting CommitLayerTree before the previous has completed"
   defaultValue:
     WebKitLegacy:
-      default: false
+      "PLATFORM(IOS_FAMILY)": false
+      default: true
     WebKit:
-      default: false
+      "PLATFORM(IOS_FAMILY)": false
+      default: true
     WebCore:
-      default: false
+      "PLATFORM(IOS_FAMILY)": false
+      default: true
 
 AllowPrivacySensitiveOperationsInNonPersistentDataStores:
   type: bool
@@ -7926,6 +7929,18 @@ SystemPreviewEnabled:
   disableInLockdownMode: true
   sharedPreferenceForWebProcess: true
 
+SystemTextExtractionEnabled:
+  type: bool
+  status: internal
+  humanReadableName: "System Text Extraction"
+  humanReadableDescription: "Enable System Text Extraction"
+  condition: ENABLE(SYSTEM_TEXT_EXTRACTION)
+  webcoreBinding: none
+  exposed: [ WebKit ]
+  defaultValue:
+    WebKit:
+      default: false
+
 TabsToLinks:
   type: bool
   status: embedder
@@ -8083,6 +8098,16 @@ TextExtractionFilterEnabled:
     WebKit:
       "ENABLE(TEXT_EXTRACTION_FILTER)": true
       default: false
+
+TextInputClientSelectionUpdatesEnabled:
+  type: bool
+  status: embedder
+  webcoreBinding: none
+  condition: PLATFORM(MAC)
+  exposed: [ WebKit ]
+  defaultValue:
+    WebKit:
+      default: WebKit::defaultTextInputClientSelectionUpdatesEnabled()
 
 TextInteractionEnabled:
   type: bool
