@@ -30,7 +30,6 @@
 #include "config.h"	// WebCore/config.h
 #include "ChromeClientHaiku.h"
 
-#include <WebCore/CookieConsentDecisionResult.h>
 #include <WebCore/Cursor.h>
 #include <WebCore/DataListSuggestionPicker.h>
 #include <WebCore/DocumentView.h>
@@ -495,11 +494,6 @@ WebCore::IntRect ChromeClientHaiku::rootViewToAccessibilityScreen(WebCore::IntRe
 RefPtr<WebCore::DateTimeChooser> ChromeClientHaiku::createDateTimeChooser(WebCore::DateTimeChooserClient& client)
 {
     return adoptRef(* new DateTimeChooserHaiku(&client));
-}
-
-void ChromeClientHaiku::requestCookieConsent(CompletionHandler<void(CookieConsentDecisionResult)>&& completion)
-{
-    completion(CookieConsentDecisionResult::NotSupported);
 }
 
 void ChromeClientHaiku::EnterVideoFullscreenForVideoElement(HTMLVideoElement& videoElement)
