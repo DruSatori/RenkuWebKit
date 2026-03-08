@@ -31,6 +31,7 @@
 #include "config.h"
 #include "ResourceLoadNotifier.h"
 
+#include "CachedResourceHandle.h"
 #include "DocumentLoader.h"
 #include "DocumentPage.h"
 #include "FrameInlines.h"
@@ -53,14 +54,9 @@ ResourceLoadNotifier::ResourceLoadNotifier(LocalFrame& frame)
 {
 }
 
-Ref<LocalFrame> ResourceLoadNotifier::protectedFrame() const
-{
-    return m_frame;
-}
-
 void ResourceLoadNotifier::didReceiveAuthenticationChallenge(ResourceLoaderIdentifier identifier, DocumentLoader* loader, const AuthenticationChallenge& currentWebChallenge)
 {
-    protectedFrame()->loader().client().dispatchDidReceiveAuthenticationChallenge(loader, identifier, currentWebChallenge);
+    protect(m_frame)->loader().client().dispatchDidReceiveAuthenticationChallenge(loader, identifier, currentWebChallenge);
 }
 
 bool ResourceLoadNotifier::didReceiveInvalidCertificate(ResourceLoader* loader, const CertificateInfo& certificate, const char* message)
@@ -70,9 +66,9 @@ bool ResourceLoadNotifier::didReceiveInvalidCertificate(ResourceLoader* loader, 
 
 void ResourceLoadNotifier::willSendRequest(ResourceLoader& loader, ResourceLoaderIdentifier identifier, ResourceRequest& clientRequest, const ResourceResponse& redirectResponse)
 {
-    protectedFrame()->loader().applyUserAgentIfNeeded(clientRequest);
+    protect(m_frame)->loader().applyUserAgentIfNeeded(clientRequest);
 
-    dispatchWillSendRequest(loader.protectedDocumentLoader().get(), identifier, clientRequest, redirectResponse, loader.protectedCachedResource().get(), &loader);
+    dispatchWillSendRequest(protect(loader.documentLoader()), identifier, clientRequest, redirectResponse, protect(loader.cachedResource()).get(), &loader);
 }
 
 void ResourceLoadNotifier::didReceiveResponse(ResourceLoader& loader, ResourceLoaderIdentifier identifier, const ResourceResponse& r)
@@ -82,7 +78,7 @@ void ResourceLoadNotifier::didReceiveResponse(ResourceLoader& loader, ResourceLo
     if (RefPtr page = m_frame->page())
         page->checkedProgress()->incrementProgress(identifier, r);
 
-    dispatchDidReceiveResponse(loader.protectedDocumentLoader().get(), identifier, r, &loader);
+    dispatchDidReceiveResponse(protect(loader.documentLoader()), identifier, r, &loader);
 }
 
 void ResourceLoadNotifier::didReceiveData(ResourceLoader& loader, ResourceLoaderIdentifier identifier, const SharedBuffer& buffer, int encodedDataLength)
@@ -90,7 +86,7 @@ void ResourceLoadNotifier::didReceiveData(ResourceLoader& loader, ResourceLoader
     if (RefPtr page = m_frame->page())
         page->checkedProgress()->incrementProgress(identifier, buffer.size());
 
-    dispatchDidReceiveData(loader.protectedDocumentLoader().get(), identifier, &buffer, buffer.size(), encodedDataLength);
+    dispatchDidReceiveData(protect(loader.documentLoader()), identifier, &buffer, buffer.size(), encodedDataLength);
 }
 
 void ResourceLoadNotifier::didFinishLoad(ResourceLoader& loader, ResourceLoaderIdentifier identifier, const NetworkLoadMetrics& networkLoadMetrics)
@@ -98,7 +94,7 @@ void ResourceLoadNotifier::didFinishLoad(ResourceLoader& loader, ResourceLoaderI
     if (RefPtr page = m_frame->page())
         page->checkedProgress()->completeProgress(identifier);
 
-    dispatchDidFinishLoading(loader.protectedDocumentLoader().get(), identifier, networkLoadMetrics, &loader);
+    dispatchDidFinishLoading(protect(loader.documentLoader()), identifier, networkLoadMetrics, &loader);
 }
 
 void ResourceLoadNotifier::didFailToLoad(ResourceLoader& loader, ResourceLoaderIdentifier identifier, const ResourceError& error)
@@ -112,9 +108,9 @@ void ResourceLoadNotifier::didFailToLoad(ResourceLoader& loader, ResourceLoaderI
     // Notifying the LocalFrameLoaderClient may cause the frame to be destroyed.
     Ref frame = m_frame.get();
     if (!error.isNull())
-        frame->loader().client().dispatchDidFailLoading(loader.protectedDocumentLoader().get(), identifier, error);
+        frame->loader().client().dispatchDidFailLoading(protect(loader.documentLoader()), identifier, error);
 
-    InspectorInstrumentation::didFailLoading(frame.ptr(), loader.protectedDocumentLoader().get(), identifier, error);
+    InspectorInstrumentation::didFailLoading(frame.ptr(), protect(loader.documentLoader()), identifier, error);
 }
 
 void ResourceLoadNotifier::assignIdentifierToInitialRequest(ResourceLoaderIdentifier identifier, DocumentLoader* loader, const ResourceRequest& request)
@@ -126,7 +122,7 @@ void ResourceLoadNotifier::assignIdentifierToInitialRequest(ResourceLoaderIdenti
     if (pageIsProvisionallyLoading)
         m_initialRequestIdentifier = identifier;
 
-    protectedFrame()->loader().client().assignIdentifierToInitialRequest(identifier, loader, request);
+    protect(m_frame)->loader().client().assignIdentifierToInitialRequest(identifier, loader, request);
 }
 
 void ResourceLoadNotifier::dispatchWillSendRequest(DocumentLoader* loader, ResourceLoaderIdentifier identifier, ResourceRequest& request, const ResourceResponse& redirectResponse, const CachedResource* cachedResource, ResourceLoader* resourceLoader)

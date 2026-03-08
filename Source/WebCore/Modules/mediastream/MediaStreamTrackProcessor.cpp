@@ -53,7 +53,7 @@ ExceptionOr<Ref<MediaStreamTrackProcessor>> MediaStreamTrackProcessor::create(Sc
     if (init.track->ended())
         return Exception { ExceptionCode::TypeError, "Track is ended"_s };
 
-    return adoptRef(*new MediaStreamTrackProcessor(context, *init.track, init.maxBufferSize));
+    return adoptRef(*new MediaStreamTrackProcessor(context, WTF::move(init.track), init.maxBufferSize.value_or(1)));
 }
 
 MediaStreamTrackProcessor::MediaStreamTrackProcessor(ScriptExecutionContext& context, Ref<MediaStreamTrack>&& track, unsigned short maxVideoFramesCount)
@@ -262,6 +262,10 @@ void MediaStreamTrackProcessor::Source::doPull()
 
 void MediaStreamTrackProcessor::Source::doCancel(JSC::JSValue)
 {
+    auto scope = makeScopeExit([&] {
+        cancelFinished();
+    });
+
     m_isCancelled = true;
     Ref { m_processor.get() }->stopVideoFrameObserver();
 }
