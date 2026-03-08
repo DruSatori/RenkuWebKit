@@ -55,6 +55,7 @@ list(APPEND WebCore_INCLUDE_DIRECTORIES
   "${THIRDPARTY_DIR}/ANGLE/"
   "${THIRDPARTY_DIR}/ANGLE/include/KHR"
   "${WEBCORE_DIR}/page/scrolling/coordinatedgraphics"
+  "${WEBCORE_DIR}/platform/glib"
   "${WEBCORE_DIR}/platform/haiku"
   "${WEBCORE_DIR}/platform/graphics/egl"
   "${WEBCORE_DIR}/platform/graphics/opengl"
@@ -69,7 +70,7 @@ list(APPEND WebCore_SOURCES
   accessibility/playstation/AXObjectCachePlayStation.cpp
   accessibility/playstation/AccessibilityObjectPlayStation.cpp
 
-  editing/haiku/EditorHaiku.cpp
+  editing/glib/EditorGLib.cpp
 
   platform/Cursor.cpp
 
