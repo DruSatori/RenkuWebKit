@@ -441,16 +441,6 @@ void ChromeClientHaiku::scheduleAnimation()
 }
 #endif
 
-bool ChromeClientHaiku::selectItemWritingDirectionIsNatural()
-{
-    return false;
-}
-
-bool ChromeClientHaiku::selectItemAlignmentFollowsMenuWritingDirection()
-{
-    return false;
-}
-
 RefPtr<PopupMenu> ChromeClientHaiku::createPopupMenu(PopupMenuClient& client) const
 {
     return adoptRef(new PopupMenuHaiku(&client));

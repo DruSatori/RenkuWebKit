@@ -159,8 +159,6 @@ namespace WebCore {
         void postAccessibilityNodeTextChangeNotification(AccessibilityObject*, AXTextChange, unsigned, const String&) override {};
         void postAccessibilityFrameLoadingEventNotification(AccessibilityObject*, AXLoadingEvent) override {};
 
-        bool selectItemWritingDirectionIsNatural() override;
-        bool selectItemAlignmentFollowsMenuWritingDirection() override;
         RefPtr<PopupMenu> createPopupMenu(PopupMenuClient&) const override;
         RefPtr<SearchPopupMenu> createSearchPopupMenu(PopupMenuClient&) const override;
 
