@@ -155,8 +155,7 @@ class FrameLoaderClientHaiku : public LocalFrameLoaderClient {
     void updateGlobalHistoryRedirectLinks() override;
     void updateOpener(std::optional<FrameIdentifier>) override;
 
-    ShouldGoToHistoryItem shouldGoToHistoryItem(HistoryItem&, WebCore::IsSameDocumentNavigation,
-        ProcessSwapDisposition) const override;
+    ShouldGoToHistoryItem shouldGoToHistoryItem(HistoryItem&, WebCore::IsSameDocumentNavigation) const override;
     bool supportsAsyncShouldGoToHistoryItem() const override { return false; }
     void shouldGoToHistoryItemAsync(HistoryItem&,
         WTF::CompletionHandler<void(ShouldGoToHistoryItem)>&&) const override;

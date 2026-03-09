@@ -701,7 +701,7 @@ void FrameLoaderClientHaiku::updateOpener(std::optional<FrameIdentifier> newOpen
 }
 
 ShouldGoToHistoryItem FrameLoaderClientHaiku::shouldGoToHistoryItem(HistoryItem&,
-    WebCore::IsSameDocumentNavigation, ProcessSwapDisposition) const
+    WebCore::IsSameDocumentNavigation) const
 {
     // FIXME this may want to ask the user for confirmation if the request contained a form post or
     // similar, and re-doing the request could have side effects. It may be easier to use the async
