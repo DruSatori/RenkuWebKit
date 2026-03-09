@@ -1113,7 +1113,7 @@ bool Quirks::shouldEnableRTCEncodedStreamsQuirk() const
 {
     QUIRKS_EARLY_RETURN_IF_DISABLED_WITH_VALUE(false);
 
-    return m_quirksData.quirkIsEnabled(QuirksData::SiteSpecificQuirk::ShouldEnableRTCEncodedStreamsQuirk) && protectedDocument() && protectedDocument()->settings().rtcEncodedStreamsQuirkEnabled();
+    return m_quirksData.quirkIsEnabled(QuirksData::SiteSpecificQuirk::ShouldEnableRTCEncodedStreamsQuirk) && m_document && protect(m_document)->settings().rtcEncodedStreamsQuirkEnabled();
 }
 #endif
 
@@ -1250,11 +1250,6 @@ Quirks::StorageAccessResult Quirks::requestStorageAccessAndHandleClick(Completio
         });
     });
     return Quirks::StorageAccessResult::ShouldCancelEvent;
-}
-
-RefPtr<Document> Quirks::protectedDocument() const
-{
-    return m_document.get();
 }
 
 void Quirks::triggerOptionalStorageAccessIframeQuirk(const URL& frameURL, CompletionHandler<void()>&& completionHandler) const
@@ -1785,7 +1780,7 @@ bool Quirks::shouldUseEphemeralPartitionedStorageForDOMCookies(const URL& url) c
 {
     QUIRKS_EARLY_RETURN_IF_DISABLED_WITH_VALUE(false);
 
-    auto firstPartyDomain = RegistrableDomain(protectedDocument()->firstPartyForCookies()).string();
+    auto firstPartyDomain = RegistrableDomain(protect(m_document)->firstPartyForCookies()).string();
     auto domain = RegistrableDomain(url).string();
 
     // rdar://113830141
@@ -1811,7 +1806,7 @@ bool Quirks::needsLaxSameSiteCookieQuirk(const URL& requestURL) const
 {
     QUIRKS_EARLY_RETURN_IF_DISABLED_WITH_VALUE(false);
 
-    auto url = protectedDocument()->url();
+    auto url = protect(m_document)->url();
     return url.protocolIs("https"_s) && url.host() == "login.microsoftonline.com"_s && requestURL.protocolIs("https"_s) && requestURL.host() == "www.bing.com"_s;
 }
 
@@ -1830,9 +1825,12 @@ bool Quirks::needsConsistentQueryParameterFilteringQuirk(const URL& url) const
     bool enableQuirk = m_document->settings().consistentQueryParameterFilteringInternalQuirkEnabled()
         && needsConsistentQueryParameterFilteringInternal(lowercaseURL);
 
+    if (RefPtr page = m_document->page())
+        enableQuirk |= page->requiresConsistentPrivacyQuirkForDomain(url);
+
     if (enableQuirk && !wasLoggedOnce) {
         RELEASE_LOG(Loading, "Quirks::needsConsistentQueryParameterFilteringQuirk: Enabling consistent privacy protections");
-        m_document->addConsoleMessage(MessageSource::Other, MessageLevel::Info, makeString("Enabling consistent privacy protections on \""_s, lowercaseURL.string(), "\""_s));
+        protect(m_document)->addConsoleMessage(MessageSource::Other, MessageLevel::Info, makeString("Enabling consistent privacy protections on \""_s, lowercaseURL.string(), "\""_s));
         wasLoggedOnce = true;
     }
 
@@ -2173,7 +2171,7 @@ bool Quirks::needsFacebookStoriesCreationFormQuirk(const Element& element, const
     if (m_facebookStoriesCreationFormContainer)
         return m_facebookStoriesCreationFormContainer.get() == &element;
 
-    if (computedStyle.display() != DisplayType::None)
+    if (computedStyle.display() != Style::DisplayType::None)
         return false;
 
     if (accessibilityRole(element) != AccessibilityRole::LandmarkNavigation)
@@ -2199,7 +2197,7 @@ bool Quirks::needsHotelsAnimationQuirk(Element& element, const RenderStyle& styl
     if (!m_quirksData.quirkIsEnabled(QuirksData::SiteSpecificQuirk::NeedsHotelsAnimationQuirk))
         return false;
 
-    if (!style.hasAnimations())
+    if (style.animations().isInitial())
         return false;
 
     auto matches = Ref { element }->matches(".uitk-menu-mounted .uitk-menu-container.uitk-menu-container-autoposition.uitk-menu-container-has-intersection-root-el"_s);
@@ -2275,7 +2273,7 @@ std::optional<Quirks::TikTokOverflowingContentQuirkType> Quirks::needsTikTokOver
     if (!m_quirksData.quirkIsEnabled(QuirksData::SiteSpecificQuirk::NeedsTikTokOverflowingContentQuirk))
         return { };
 
-    if (parentStyle.display() != DisplayType::Flex)
+    if (parentStyle.display() != Style::DisplayType::BlockFlex)
         return { };
 
     if (parentStyle.position() != PositionType::Fixed)
@@ -2322,7 +2320,7 @@ bool Quirks::needsInstagramResizingReelsQuirk(const Element& element, const Rend
     if (!m_quirksData.quirkIsEnabled(QuirksData::SiteSpecificQuirk::NeedsInstagramResizingReelsQuirk))
         return false;
 
-    if (elementStyle.display() != DisplayType::Block)
+    if (elementStyle.display() != Style::DisplayType::BlockFlow)
         return false;
 
     if (elementStyle.isOverflowVisible())
@@ -2331,7 +2329,7 @@ bool Quirks::needsInstagramResizingReelsQuirk(const Element& element, const Rend
     if (!elementStyle.width().isAuto())
         return false;
 
-    if (parentStyle.display() != DisplayType::Flex)
+    if (parentStyle.display() != Style::DisplayType::BlockFlex)
         return false;
 
     if (!parentStyle.width().isPercent())
@@ -2411,7 +2409,7 @@ URL Quirks::topDocumentURL() const
     if (!m_topDocumentURLForTesting.isEmpty()) [[unlikely]]
         return m_topDocumentURLForTesting;
 
-    return protectedDocument()->topURL();
+    return protect(m_document)->topURL();
 }
 
 void Quirks::setTopDocumentURLForTesting(URL&& url)

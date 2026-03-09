@@ -34,6 +34,9 @@ private import CxxStdlib
 extension WKTextSelectionController {
     private weak let view: WKWebView?
 
+    @nonobjc
+    private var currentRangeSelectionGranularity: NSTextSelection.Granularity? = nil
+
     init(view: WKWebView) {
         self.view = view
         super.init()
@@ -85,7 +88,7 @@ extension WKTextSelectionController {
             return false
         }
 
-        Logger.viewGestures.log("[pageProxyID=\(page.logIdentifier())] Checking if text is selected at point \(point.debugDescription)...")
+        Logger.viewGestures.log("[pageProxyID=\(page.logIdentifier())] \(#function) point: \(String(reflecting: point))")
 
         let editorState = unsafe page.editorState
         let hasSelection = unsafe !editorState.selectionIsNone
@@ -129,7 +132,7 @@ extension WKTextSelectionController {
             return
         }
 
-        Logger.viewGestures.log("[pageProxyID=\(page.logIdentifier())] \(#function) point: \(String(reflecting: point))...")
+        Logger.viewGestures.log("[pageProxyID=\(page.logIdentifier())] \(#function) point: \(String(reflecting: point))")
 
         Task.immediate {
             await page.selectPosition(
@@ -139,26 +142,28 @@ extension WKTextSelectionController {
         }
     }
 
-    @objc(handleClickAtPoint:clickCount:)
-    func handleClick(at point: NSPoint, clickCount: Int) {
-        Task.immediate {
-            await handleClickInternal(at: point, clickCount: clickCount)
-        }
-    }
-
     @MainActor
-    private func handleClickInternal(at point: NSPoint, clickCount: Int) async {
-        // The `point` location is relative to the view.
-
+    private func handleDoubleClick(at point: NSPoint) async {
         guard let view, let page = view._protectedPage().get() else {
             return
         }
 
-        Logger.viewGestures.log(
-            "[pageProxyID=\(page.logIdentifier())] \(#function) point \(point.debugDescription) clickCount \(clickCount)"
+        // Select the nearest word and then open a context menu.
+
+        await page.selectWithGesture(
+            at: WebCore.IntPoint(point),
+            type: .OneFingerDoubleTap,
+            state: .Ended,
+            isInteractingWithFocusedElement: true, // FIXME: Properly handle the case where this isn't actually true.
         )
 
-        guard clickCount == 1 else {
+        let pointInGlobalCoordinateSpace = view.convert(point, to: nil)
+        showContextMenu(at: pointInGlobalCoordinateSpace)
+    }
+
+    @MainActor
+    private func handleSingleClick(at point: NSPoint) async {
+        guard let view, let page = view._protectedPage().get() else {
             return
         }
 
@@ -199,6 +204,35 @@ extension WKTextSelectionController {
         }
     }
 
+    @objc(handleClickAtPoint:)
+    func handleClick(at point: NSPoint) {
+        handleClick(at: point, clickCount: 1)
+    }
+
+    @objc(handleClickAtPoint:clickCount:)
+    func handleClick(at point: NSPoint, clickCount: Int) {
+        // The `point` location is relative to the view.
+
+        guard let view, let page = view._protectedPage().get() else {
+            return
+        }
+
+        Logger.viewGestures.log(
+            "[pageProxyID=\(page.logIdentifier())] \(#function) point: \(String(reflecting: point)) clickCount: \(clickCount)"
+        )
+
+        Task.immediate {
+            switch clickCount {
+            case 1:
+                await handleSingleClick(at: point)
+            case 2:
+                await handleDoubleClick(at: point)
+            default:
+                break
+            }
+        }
+    }
+
     @objc(showContextMenuAtPoint:)
     func showContextMenu(at point: NSPoint) {
         // The `point` location is relative to the window.
@@ -207,7 +241,7 @@ extension WKTextSelectionController {
             return
         }
 
-        Logger.viewGestures.log("[pageProxyID=\(page.logIdentifier())] Showing context menu at point \(point.debugDescription)...")
+        Logger.viewGestures.log("[pageProxyID=\(page.logIdentifier())] \(#function) point: \(String(reflecting: point))")
 
         let timestamp = GetCurrentEventTime()
         let windowNumber = unsafe impl.windowNumber()
@@ -257,6 +291,16 @@ extension WKTextSelectionController {
         Logger.viewGestures.log(
             "[pageProxyID=\(page.logIdentifier())] \(#function) point: \(String(reflecting: point)) granularity: \(String(reflecting: granularity))"
         )
+
+        currentRangeSelectionGranularity = granularity
+
+        Task.immediate {
+            await page.selectText(
+                at: WebCore.IntPoint(point),
+                by: .init(granularity),
+                isInteractingWithFocusedElement: true // FIXME: Properly handle the case where this isn't actually true.
+            )
+        }
     }
 
     @objc(continueRangeSelectionAtPoint:)
@@ -266,6 +310,20 @@ extension WKTextSelectionController {
         }
 
         Logger.viewGestures.log("[pageProxyID=\(page.logIdentifier())] \(#function) point: \(String(reflecting: point))")
+
+        guard let currentRangeSelectionGranularity else {
+            assertionFailure("continueRangeSelection was called with a nil currentRangeSelectionGranularity")
+            return
+        }
+
+        Task.immediate {
+            await page.updateSelection(
+                withExtentPoint: WebCore.IntPoint(point),
+                by: .init(currentRangeSelectionGranularity),
+                isInteractingWithFocusedElement: true, // FIXME: Properly handle the case where this isn't actually true.
+                source: .Mouse
+            )
+        }
     }
 
     @objc(endRangeSelectionAtPoint:)
@@ -275,15 +333,27 @@ extension WKTextSelectionController {
         }
 
         Logger.viewGestures.log("[pageProxyID=\(page.logIdentifier())] \(#function) point: \(String(reflecting: point))")
-    }
 
-    @objc(selectionManager:makeDraggingSessionWithGesture:)
-    func selectionManager(
-        _ selectionManager: NSTextSelectionManager,
-        makeDraggingSessionWithGesture gesture: NSGestureRecognizer
-    ) -> NSDraggingSession {
-        // This function exists to satisfy a `respondsToSelector(_:)` check, but is never actually called.
-        fatalError("This function should never be called")
+        guard currentRangeSelectionGranularity != nil else {
+            assertionFailure("endRangeSelection was called with a nil currentRangeSelectionGranularity")
+            return
+        }
+
+        currentRangeSelectionGranularity = nil
+    }
+}
+
+extension WebCore.TextGranularity {
+    fileprivate init(_ value: NSTextSelection.Granularity) {
+        self =
+            switch value {
+            case .character: .CharacterGranularity
+            case .word: .WordGranularity
+            case .line: .LineGranularity
+            case .sentence: .SentenceGranularity
+            case .paragraph: .ParagraphGranularity
+            @unknown default: .CharacterGranularity
+            }
     }
 }
 

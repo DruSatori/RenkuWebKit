@@ -664,7 +664,7 @@ bool LocalFrame::requestDOMPasteAccess(DOMPasteAccessCategory pasteAccessCategor
     case DOMPasteAccessPolicy::Denied:
         return false;
     case DOMPasteAccessPolicy::NotRequestedYet: {
-        auto* client = editor().client();
+        CheckedPtr client = editor().client();
         if (!client)
             return false;
 
@@ -1009,11 +1009,6 @@ void LocalFrame::createView(const IntSize& viewportSize, const std::optional<Col
 LocalDOMWindow* LocalFrame::window() const
 {
     return document() ? document()->window() : nullptr;
-}
-
-RefPtr<LocalDOMWindow> LocalFrame::protectedWindow() const
-{
-    return window();
 }
 
 DOMWindow* LocalFrame::virtualWindow() const

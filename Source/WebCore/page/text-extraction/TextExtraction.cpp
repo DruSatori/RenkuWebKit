@@ -72,6 +72,7 @@
 #include "PositionInlines.h"
 #include "RenderBox.h"
 #include "RenderDescendantIterator.h"
+#include "RenderElementInlines.h"
 #include "RenderIFrame.h"
 #include "RenderLayer.h"
 #include "RenderLayerModelObject.h"
@@ -410,6 +411,32 @@ static inline String labelText(HTMLElement& element)
         return firstRenderedLabel->textContent().simplifyWhiteSpace(isASCIIWhitespace);
 
     return { };
+}
+
+template<typename T>
+RefPtr<T> shadowHostOrSelfInclusiveParent(Node& node)
+{
+    if (node.isInUserAgentShadowTree())
+        return dynamicDowncast<T>(node.shadowHost());
+
+    if (RefPtr element = dynamicDowncast<T>(node))
+        return element;
+
+    return dynamicDowncast<T>(node.parentElement());
+}
+
+static bool canBeEdited(Node& node)
+{
+    if (RefPtr control = shadowHostOrSelfInclusiveParent<HTMLTextFormControlElement>(node))
+        return !control->isReadOnly();
+
+    return node.isContentEditable() || node.isRootEditableElement();
+}
+
+static bool isInDisabledFormControl(Node& node)
+{
+    RefPtr control = shadowHostOrSelfInclusiveParent<HTMLFormControlElement>(node);
+    return control && control->isDisabledFormControl();
 }
 
 enum class SkipExtraction : bool {
@@ -1047,14 +1074,13 @@ static Node* nodeFromJSHandle(JSHandleIdentifier identifier)
     return nullptr;
 }
 
-static RefPtr<ContainerNode> findLargeContainerAboveNode(Node& node, Node* belowRootNode = nullptr)
+static RefPtr<ContainerNode> findLargeContainerAboveNode(Node& node, FloatSize minimumSize, Node* belowRootNode = nullptr)
 {
-    // FIXME: Consider making this size threshold client-configurable in the future.
-    static constexpr FloatSize minimumSize { 280, 300 };
     for (CheckedPtr renderer = node.renderer(); renderer; renderer = renderer->parent()) {
-        bool wasFixed = false;
-        auto bounds = renderer->absoluteBoundingBoxRect(true, &wasFixed);
-        if ((bounds.width() < minimumSize.width() || bounds.height() < minimumSize.height()) && !wasFixed)
+        auto bounds = renderer->absoluteBoundingBoxRect();
+        CheckedPtr renderElement = dynamicDowncast<RenderElement>(*renderer);
+        bool isFixedOrSticky = renderElement && (renderElement->isFixedPositioned() || renderElement->isStickilyPositioned());
+        if ((bounds.width() < minimumSize.width() || bounds.height() < minimumSize.height()) && !isFixedOrSticky)
             continue;
 
         RefPtr node = renderer->node();
@@ -1100,7 +1126,9 @@ static RefPtr<ContainerNode> findContainerNodeForDataDetectorResults(Node& rootN
     if (!commonAncestor)
         return { };
 
-    return findLargeContainerAboveNode(*commonAncestor, &rootNode);
+    // FIXME: Consider making this size threshold client-configurable in the future.
+    static constexpr FloatSize minimumSize { 280, 300 };
+    return findLargeContainerAboveNode(*commonAncestor, minimumSize, &rootNode);
 }
 
 #endif // ENABLE(DATA_DETECTION)
@@ -1185,7 +1213,8 @@ Result extractItem(Request&& request, LocalFrame& frame)
             }
 
             for (Ref passwordField : passwordFields) {
-                if (RefPtr container = findLargeContainerAboveNode(passwordField)) {
+                static constexpr FloatSize minimumSize { 280, 200 };
+                if (RefPtr container = findLargeContainerAboveNode(passwordField, minimumSize)) {
                     addBoxShadowIfNeeded(*container, "0 0 10px #cb30e0"_s);
                     additionalContainersToCollect.add(container.releaseNonNull());
                 }
@@ -1286,7 +1315,7 @@ static void extractRenderedTokens(Vector<TokenAndBlockOffset>& tokensAndOffsets,
 
     RefPtr frameView = renderer->view().frameView();
     auto appendReplacedContentOrBackgroundImage = [&](auto& renderer) {
-        if (!renderer.style().hasBackgroundImage() && !is<RenderReplaced>(renderer))
+        if (!Style::hasImageInAnyLayer(renderer.style().backgroundLayers()) && !is<RenderReplaced>(renderer))
             return;
 
         auto absoluteRect = renderer.absoluteBoundingBoxRect();
@@ -1562,6 +1591,9 @@ static void dispatchSimulatedClick(Node& targetNode, const String& searchText, C
         }
     }
 
+    if (isInDisabledFormControl(*element))
+        return completion(false, "Click target is disabled"_s);
+
     if (!targetRectInRootView)
         targetRectInRootView = rootViewBounds(*element);
 
@@ -1589,22 +1621,30 @@ static void dispatchSimulatedClick(NodeIdentifier identifier, const String& sear
     dispatchSimulatedClick(*foundNode, searchText, WTF::move(completion));
 }
 
-static bool selectOptionByValue(NodeIdentifier identifier, const String& optionText)
+struct SelectOptionResult {
+    bool handled { false };
+    String failureReason;
+};
+
+static SelectOptionResult selectOptionByValue(NodeIdentifier identifier, const String& optionText)
 {
     RefPtr foundNode = Node::fromIdentifier(identifier);
     if (!foundNode)
-        return false;
+        return { };
 
     if (RefPtr select = dynamicDowncast<HTMLSelectElement>(*foundNode)) {
+        if (select->isDisabledFormControl())
+            return { true, "Select is disabled"_s };
+
         if (optionText.isEmpty())
-            return false;
+            return { };
 
         addBoxShadowIfNeeded(*select, "0 0 16px #34c759"_s);
         select->setValue(optionText);
-        return select->selectedIndex() != -1;
+        return { select->selectedIndex() != -1, { } };
     }
 
-    return false;
+    return { };
 }
 
 static HTMLElement* documentBodyElement(const LocalFrame& frame)
@@ -1753,6 +1793,9 @@ static void focusAndInsertText(NodeIdentifier identifier, String&& text, bool re
     if (!foundNode)
         return completion(false, invalidNodeIdentifierDescription(identifier));
 
+    if (!canBeEdited(*foundNode))
+        return completion(false, "Target is readonly"_s);
+
     RefPtr<Element> elementToFocus;
     if (RefPtr element = dynamicDowncast<Element>(*foundNode); element && element->isTextField())
         elementToFocus = element;
@@ -1808,8 +1851,12 @@ void handleInteraction(Interaction&& interaction, LocalFrame& frame, CompletionH
     }
     case Action::SelectMenuItem: {
         if (auto identifier = interaction.nodeIdentifier) {
-            if (selectOptionByValue(*identifier, interaction.text))
-                return completion(true, interactedWithSelectElementDescription);
+            if (auto [handled, failureReason] = selectOptionByValue(*identifier, interaction.text); handled) {
+                if (failureReason.isEmpty())
+                    return completion(true, interactedWithSelectElementDescription);
+
+                return completion(false, WTF::move(failureReason));
+            }
 
             return dispatchSimulatedClick(*identifier, interaction.text, WTF::move(completion));
         }
@@ -1818,8 +1865,12 @@ void handleInteraction(Interaction&& interaction, LocalFrame& frame, CompletionH
     }
     case Action::SelectText: {
         if (auto identifier = interaction.nodeIdentifier) {
-            if (selectOptionByValue(WTF::move(*identifier), interaction.text))
-                return completion(true, interactedWithSelectElementDescription);
+            if (auto [handled, failureReason] = selectOptionByValue(WTF::move(*identifier), interaction.text); handled) {
+                if (failureReason.isEmpty())
+                    return completion(true, interactedWithSelectElementDescription);
+
+                return completion(false, WTF::move(failureReason));
+            }
         }
 
         if (interaction.text.isEmpty() && !interaction.nodeIdentifier)

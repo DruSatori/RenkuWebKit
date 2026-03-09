@@ -80,6 +80,22 @@ ARIAActionsSupportEnabled:
     WebCore:
       default: false
 
+AVExperienceControllerFullscreenEnabled:
+  type: bool
+  status: unstable
+  category: media
+  getter: isAVExperienceControllerFullscreenEnabled
+  humanReadableName: "AVExperienceController Fullscreen"
+  humanReadableDescription: "Enable fullscreen video via AVExperienceController"
+  condition: HAVE(AVEXPERIENCECONTROLLER)
+  defaultValue:
+    WebCore:
+      default: false
+    WebKit:
+      default: false
+    WebKitLegacy:
+      default: false
+
 AVFoundationEnabled:
   type: bool
   status: embedder
@@ -94,21 +110,6 @@ AVFoundationEnabled:
     WebKit:
       "PLATFORM(WATCHOS)": false
       default: true
-
-AVKitContentSourceEnabled:
-  type: bool
-  status: unstable
-  getter: isAVKitContentSourceEnabled
-  humanReadableName: "AVKit Content Source"
-  humanReadableDescription: "Enable AVKit Content Source"
-  condition: HAVE(AVKIT_CONTENT_SOURCE)
-  defaultValue:
-    WebKitLegacy:
-      default: false
-    WebKit:
-      default: false
-    WebCore:
-      default: false
 
 AcceleratedCompositingEnabled:
   type: bool
@@ -1346,17 +1347,17 @@ CSSRhythmicSizingEnabled:
 
 CSSScrollAnchoringEnabled:
   type: bool
-  status: testable
+  status: stable
   category: css
   humanReadableName: "CSS Scroll Anchoring"
   humanReadableDescription: "Enable CSS Scroll Anchoring"
   defaultValue:
     WebKitLegacy:
-      default: false
+      default: true
     WebKit:
-      default: false
+      default: true
     WebCore:
-      default: false
+      default: true
 
 CSSScrollbarColorEnabled:
   type: bool
@@ -1923,17 +1924,17 @@ ConsistentQueryParameterFilteringInternalQuirkEnabled:
 
 ConsistentQueryParameterFilteringQuirkEnabled:
   type: bool
-  status: internal
+  status: stable
   category: dom
   humanReadableName: "Consistent Query Parameter Filtering"
   humanReadableDescription: "Enable consistent query parameter filtering"
   defaultValue:
     WebKitLegacy:
-      default: false
+      default: true
     WebKit:
-      default: false
+      default: true
     WebCore:
-      default: false
+      default: true
 
 ContactPickerAPIEnabled:
   type: bool
@@ -3443,17 +3444,17 @@ GridLanesEnabled:
 
 HTMLEnhancedSelectEnabled:
    type: bool
-   status: testable
-   category: css
+   status: stable
+   category: dom
    humanReadableName: "Enhanced HTML select element"
    humanReadableDescription: "Enable enhanced HTML select element"
    defaultValue:
      WebKitLegacy:
-       default: false
+       default: true
      WebKit:
-       default: false
+       default: true
      WebCore:
-       default: false
+       default: true
 
 HTMLEnhancedSelectParsingEnabled:
    type: bool
@@ -3844,6 +3845,21 @@ IndexedDBAPIEnabled:
   disableInLockdownMode: true
   sharedPreferenceForWebProcess: true
   richJavaScript: true
+
+IndexedDBSQLiteMemoryBackingStoreEnabled:
+  type: bool
+  status: stable
+  category: dom
+  humanReadableName: "IndexedDB SQLite Memory Backing Store"
+  humanReadableDescription: "Use SQLite in-memory database for ephemeral IndexedDB instead of MemoryIDBBackingStore"
+  defaultValue:
+    WebKitLegacy:
+      default: true
+    WebKit:
+      default: true
+    WebCore:
+      default: true
+  sharedPreferenceForWebProcess: true
 
 InlineMediaPlaybackRequiresPlaysInlineAttribute:
   type: bool
@@ -5521,17 +5537,20 @@ ModelElementEnabled:
 
 ModelElementImmersiveEnabled:
   type: bool
-  status: testable
+  status: stable
   category: javascript
   condition: ENABLE(MODEL_ELEMENT_IMMERSIVE)
   humanReadableName: "Immersive <model> API"
   humanReadableDescription: "Enable <model> element immersive API"
   defaultValue:
     WebKitLegacy:
+      "ENABLE(MODEL_ELEMENT_IMMERSIVE)": true
       default: false
     WebKit:
+      "ENABLE(MODEL_ELEMENT_IMMERSIVE)": true
       default: false
     WebCore:
+      "ENABLE(MODEL_ELEMENT_IMMERSIVE)": true
       default: false
   disableInLockdownMode: true
   sharedPreferenceForWebProcess: true
@@ -6948,11 +6967,11 @@ ScriptTrackingPrivacyNetworkRequestBlockingEnabled:
   exposed: [ WebKit ]
   defaultValue:
     WebKitLegacy:
-      default: false
+      default: true
     WebKit:
-      default: false
+      default: true
     WebCore:
-      default: false
+      default: true
 
 ScriptTrackingPrivacyNetworkRequestBlockingLatchEnabled:
   type: bool
@@ -6962,11 +6981,11 @@ ScriptTrackingPrivacyNetworkRequestBlockingLatchEnabled:
   exposed: [ WebKit ]
   defaultValue:
     WebKitLegacy:
-      default: false
+      default: true
     WebKit:
-      default: false
+      default: true
     WebCore:
-      default: false
+      default: true
 
 ScriptTrackingPrivacyProtectionsEnabled:
   type: bool
@@ -8418,9 +8437,9 @@ TwoUpPDFDisplayModeSupportEnabled:
     WebKitLegacy:
       default: false
     WebKit:
-      default: false
+      default: true
     WebCore:
-      default: false
+      default: true
 
 UAVisualTransitionDetectionEnabled:
   type: bool
@@ -10068,7 +10087,7 @@ WindowFocusRestricted:
 
 WirelessPlaybackMediaPlayerEnabled:
   type: bool
-  status: unstable
+  status: internal
   category: media
   humanReadableName: "Wireless Playback Media Player"
   humanReadableDescription: "Enable wireless playback via MediaPlayerPrivateWirelessPlayback"
@@ -10077,7 +10096,7 @@ WirelessPlaybackMediaPlayerEnabled:
     WebCore:
       default: false
     WebKit:
-      default: false
+      default: true
     WebKitLegacy:
       default: false
   disableInLockdownMode: true

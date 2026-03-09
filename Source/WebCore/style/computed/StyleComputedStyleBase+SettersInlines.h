@@ -183,9 +183,9 @@ inline void ComputedStyleBase::setUsedPositionOptionIndex(std::optional<size_t> 
     SET_NESTED(m_nonInheritedData, rareData, usedPositionOptionIndex, index);
 }
 
-inline void ComputedStyleBase::setEffectiveDisplay(DisplayType effectiveDisplay)
+inline void ComputedStyleBase::setDisplayMaintainingOriginalDisplay(Display display)
 {
-    m_nonInheritedFlags.effectiveDisplay = static_cast<unsigned>(effectiveDisplay);
+    m_nonInheritedFlags.display = display.toRaw();
 }
 
 inline void ComputedStyleBase::setUsedAppearance(StyleAppearance a)
