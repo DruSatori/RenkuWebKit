@@ -123,6 +123,10 @@ public:
     bool usesGL() const { return m_renderingPurpose == RenderingPurpose::Composited || m_hardwareAccelerationEnabled; }
 #endif
 
+#if PLATFORM(HAIKU)
+    bool usesGL() const { return false; }
+#endif
+
     SkCanvas* canvas();
 
     void willDestroyGLContext();
