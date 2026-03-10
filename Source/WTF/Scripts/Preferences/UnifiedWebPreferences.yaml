@@ -3547,13 +3547,16 @@ HardwareAccelerationEnabled:
   status: internal
   humanReadableName: "Hardware acceleration"
   humanReadableDescription: "Enable hardware acceleration"
-  condition: PLATFORM(GTK) || ENABLE(WPE_PLATFORM)
+  condition: PLATFORM(GTK) || ENABLE(WPE_PLATFORM) || PLATFORM(HAIKU)
   defaultValue:
     WebKitLegacy:
+      PLATFORM(HAIKU): false
       default: true
     WebKit:
+      PLATFORM(HAIKU): false
       default: true
     WebCore:
+      PLATFORM(HAIKU): false
       default: true
 
 HiddenPageCSSAnimationSuspensionEnabled:
