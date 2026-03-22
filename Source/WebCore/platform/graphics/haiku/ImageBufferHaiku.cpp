@@ -172,8 +172,12 @@ unsigned ImageBufferHaikuSurfaceBackend::bytesPerRow() const
 
 
 // TODO: quality
-Vector<uint8_t> encodeData(BBitmap* bitmap, const String& mimeType, std::optional<double> /*quality*/)
+Vector<uint8_t> platformEncodeData(const NativeImage& image, const String& mimeType, std::optional<double> /*quality*/)
 {
+    auto* bitmap = image.platformImage().get();
+    if (!bitmap)
+        return { };
+
     BString mimeTypeString(mimeType);
 
     uint32 translatorType = 0;
@@ -212,7 +216,6 @@ Vector<uint8_t> encodeData(BBitmap* bitmap, const String& mimeType, std::optiona
 
 
     BMallocIO translatedStream;
-        // BBitmapStream doesn't take "const Bitmap*"...
     BBitmapStream bitmapStream(bitmap);
     BBitmap* tmp = NULL;
     if (roster->Translate(&bitmapStream, 0, 0, &translatedStream, translatorType,

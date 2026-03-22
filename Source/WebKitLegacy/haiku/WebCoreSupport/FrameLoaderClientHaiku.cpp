@@ -517,7 +517,7 @@ void FrameLoaderClientHaiku::dispatchWillSubmitForm(FormState&, URL&&, String&&,
     function();
 }
 
-LocalFrame* FrameLoaderClientHaiku::dispatchCreatePage(const NavigationAction& /*action*/, NewFrameOpenerPolicy)
+LocalFrame* FrameLoaderClientHaiku::dispatchCreatePage(const NavigationAction& /*action*/, NewFrameOpenerPolicy, const WTF::String& openedMainFrame)
 {
     CALLED();
     WebCore::Page* page = m_webPage->createNewPage();

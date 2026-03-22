@@ -122,7 +122,7 @@ void GraphicsContextHaiku::drawRect(const FloatRect& rect, float borderThickness
     strokeRect(rect, borderThickness);
 }
 
-void GraphicsContextHaiku::drawNativeImage(NativeImage& image, const FloatRect& destRect, const FloatRect& srcRect, ImagePaintingOptions options)
+void GraphicsContextHaiku::drawNativeImage(const NativeImage& image, const FloatRect& destRect, const FloatRect& srcRect, ImagePaintingOptions options)
 {
     HGTRACE(("drawNativeImage:  src([%f:%f] [%f:%f])\n", srcRect.x(), srcRect.y(), srcRect.width(), srcRect.height()));
     HGTRACE(("                 dest([%f:%f] [%f:%f])\n", destRect.x(), destRect.y(), destRect.width(), destRect.height()));
@@ -514,7 +514,7 @@ void GraphicsContextHaiku::resetClip()
 }
 
 
-void GraphicsContextHaiku::drawPattern(NativeImage& image, const FloatRect& destRect,
+void GraphicsContextHaiku::drawPattern(const NativeImage& image, const FloatRect& destRect,
     const FloatRect& tileRect, const AffineTransform& transform,
     const FloatPoint& phase, const FloatSize& spacing, ImagePaintingOptions options)
 {

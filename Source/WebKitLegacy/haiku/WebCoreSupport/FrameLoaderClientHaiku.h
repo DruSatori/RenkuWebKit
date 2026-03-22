@@ -114,7 +114,7 @@ class FrameLoaderClientHaiku : public LocalFrameLoaderClient {
     void dispatchDidFinishDocumentLoad() override;
     void dispatchDidFinishLoad() override;
 
-    LocalFrame* dispatchCreatePage(const NavigationAction&, NewFrameOpenerPolicy) override;
+    LocalFrame* dispatchCreatePage(const NavigationAction&, NewFrameOpenerPolicy, const WTF::String&) override;
     void dispatchShow() override;
 
     void dispatchDecidePolicyForResponse(const ResourceResponse&,

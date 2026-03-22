@@ -65,8 +65,8 @@ public:
     void setLineDash(const DashArray&, float dashOffset) override;
     void setLineJoin(LineJoin) override;
     void setMiterLimit(float) override;
-    void drawNativeImage(NativeImage&, const FloatRect& destRect, const FloatRect& srcRect, ImagePaintingOptions) override;
-    void drawPattern(NativeImage&, const FloatRect& destRect, const FloatRect& tileRect, const AffineTransform& patternTransform, const FloatPoint& phase, const FloatSize& spacing, ImagePaintingOptions = { }) override;
+    void drawNativeImage(const NativeImage&, const FloatRect& destRect, const FloatRect& srcRect, ImagePaintingOptions) override;
+    void drawPattern(const NativeImage&, const FloatRect& destRect, const FloatRect& tileRect, const AffineTransform& patternTransform, const FloatPoint& phase, const FloatSize& spacing, ImagePaintingOptions = { }) override;
     void clip(const FloatRect&) override;
     void clipOut(const FloatRect&) override;
     void clipOut(const Path&) override;
