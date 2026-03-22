@@ -94,7 +94,7 @@ enum class IncludeReasons : bool {
     }
 #endif
 
-static inline bool mayHaveScrollbarOrScrollableOverflow(const RenderStyle& style)
+static inline bool NODELETE mayHaveScrollbarOrScrollableOverflow(const RenderStyle& style)
 {
     return !style.isOverflowVisible() || !style.scrollbarGutter().isAuto();
 }
@@ -348,7 +348,7 @@ bool canUseForPreferredWidthComputation(const RenderBlockFlow& blockContainer)
         if (!renderer->isInFlow())
             return false;
 
-        auto isFullySupportedInFlowRenderer = renderer->isRenderText() || is<RenderLineBreak>(renderer.get()) || is<RenderInline>(renderer.get()) || is<RenderListMarker>(renderer.get());
+        auto isFullySupportedInFlowRenderer = isAnyOf<RenderText, RenderLineBreak, RenderInline, RenderListMarker>(renderer);
         if (isFullySupportedInFlowRenderer)
             continue;
 

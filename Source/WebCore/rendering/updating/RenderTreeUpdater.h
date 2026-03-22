@@ -69,7 +69,7 @@ private:
     void updateBeforeDescendants(Element&, const Style::ElementUpdate*);
     void updateAfterDescendants(Element&, const Style::ElementUpdate*);
     bool textRendererIsNeeded(const Text& textNode);
-    void storePreviousRenderer(Node&);
+    void NODELETE storePreviousRenderer(Node&);
 
     void destroyAndCancelAnimationsForSubtree(RenderElement&);
 
@@ -85,21 +85,24 @@ private:
         Parent(ContainerNode& root);
         Parent(Element&, const Style::ElementUpdate*);
     };
-    Parent& parent() { return m_parentStack.last(); }
-    Parent& renderingParent();
-    RenderTreePosition& renderTreePosition();
+    Parent& parent() LIFETIME_BOUND { return m_parentStack.last(); }
+    Parent& NODELETE renderingParent();
+    RenderTreePosition& NODELETE renderTreePosition();
 
-    GeneratedContent& generatedContent() { return m_generatedContent; }
-    ViewTransition& viewTransition() { return m_viewTransition; }
+    GeneratedContent& generatedContent() LIFETIME_BOUND { return m_generatedContent; }
+    ViewTransition& viewTransition() LIFETIME_BOUND { return m_viewTransition; }
 
     void pushParent(Element&, const Style::ElementUpdate*);
     void popParent();
     void popParentsToDepth(unsigned depth);
 
     // FIXME: Use OptionSet.
-    enum class TeardownType { Full, FullAfterSlotOrShadowRootChange, RendererUpdate, RendererUpdateCancelingAnimations };
+    enum class TeardownType { Full, FullAfterShadowRootInsertion, RendererUpdate, RendererUpdateCancelingAnimations };
     static void tearDownRenderers(Element&, TeardownType);
     static void tearDownRenderers(Element&, TeardownType, RenderTreeBuilder&);
+    static void tearDownDescendantRenderers(Element&, TeardownType, RenderTreeBuilder&);
+    enum class TeardownScope { IncludingRoot, DescendantsOnly };
+    template<TeardownScope> static void tearDownRenderersInternal(Element&, TeardownType, RenderTreeBuilder&);
     enum class NeedsRepaintAndLayout : bool { No, Yes };
     static void tearDownTextRenderer(Text&, const ContainerNode* root, RenderTreeBuilder&, NeedsRepaintAndLayout = NeedsRepaintAndLayout::Yes);
     static void tearDownLeftoverChildrenOfComposedTree(Element&, RenderTreeBuilder&);
@@ -107,7 +110,7 @@ private:
 
     void updateRebuildRoots();
 
-    RenderView& renderView();
+    RenderView& NODELETE renderView();
 
     const Ref<Document> m_document;
     std::unique_ptr<Style::Update> m_styleUpdate;

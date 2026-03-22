@@ -67,7 +67,7 @@ public:
     }
 
     ~RemoteImageBufferProxy();
-    bool isValid() const;
+    bool NODELETE isValid() const;
 
     void disconnect();
 
@@ -107,7 +107,7 @@ private:
 
     void prepareForBackingStoreChange();
 
-    void assertDispatcherIsCurrent() const;
+    void NODELETE assertDispatcherIsCurrent() const;
     template<typename T> void send(T&& message) const;
     template<typename T> auto sendSync(T&& message) const;
     RefPtr<IPC::StreamClientConnection> connection() const;
@@ -133,8 +133,8 @@ public:
         return m_info.memoryCost;
     }
 
-    const WebCore::ImageBuffer::Parameters& parameters() const { return m_parameters; }
-    const WebCore::ImageBufferBackend::Info& info() const { return m_info; }
+    const WebCore::ImageBuffer::Parameters& parameters() const LIFETIME_BOUND { return m_parameters; }
+    const WebCore::ImageBufferBackend::Info& info() const LIFETIME_BOUND { return m_info; }
 private:
     RefPtr<WebCore::ImageBuffer> sinkIntoImageBuffer() final
     {

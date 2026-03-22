@@ -32,7 +32,9 @@
 
 #include "CommonVM.h"
 #include "DocumentPage.h"
+#include "FrameConsoleAgent.h"
 #include "FrameInlines.h"
+#include "FrameRuntimeAgent.h"
 #include "InspectorInstrumentation.h"
 #include "InspectorWebAgentBase.h"
 #include "InstrumentingAgents.h"
@@ -43,6 +45,7 @@
 #include "Settings.h"
 #include "WebInjectedScriptHost.h"
 #include "WebInjectedScriptManager.h"
+#include <JavaScriptCore/Debugger.h>
 #include <JavaScriptCore/InspectorAgentBase.h>
 #include <JavaScriptCore/InspectorBackendDispatcher.h>
 #include <JavaScriptCore/InspectorFrontendRouter.h>
@@ -59,14 +62,16 @@ using namespace Inspector;
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(FrameInspectorController);
 
-FrameInspectorController::FrameInspectorController(LocalFrame& frame)
+FrameInspectorController::FrameInspectorController(LocalFrame& frame, PageInspectorController& parentPageController)
     : m_frame(frame)
-    , m_instrumentingAgents(InstrumentingAgents::create(*this, protect(frame.page())->protectedInspectorController()->instrumentingAgents()))
-    , m_injectedScriptManager(protect(frame.page())->protectedInspectorController()->injectedScriptManager())
+    , m_instrumentingAgents(InstrumentingAgents::create(*this, parentPageController.instrumentingAgents()))
+    , m_injectedScriptManager(WebInjectedScriptManager::create(*this, WebInjectedScriptHost::create()))
     , m_frontendRouter(FrontendRouter::create())
-    , m_backendDispatcher(BackendDispatcher::create(m_frontendRouter.copyRef(), &protect(frame.page())->protectedInspectorController()->backendDispatcher()))
+    , m_backendDispatcher(BackendDispatcher::create(m_frontendRouter.copyRef(), &parentPageController.backendDispatcher()))
     , m_executionStopwatch(Stopwatch::create())
 {
+    if (protect(frame.settings())->siteIsolationEnabled())
+        createConsoleAgent();
 }
 
 FrameInspectorController::~FrameInspectorController()
@@ -102,12 +107,55 @@ FrameAgentContext FrameInspectorController::frameAgentContext()
     };
 }
 
+// For the main frame, the siteIsolationEnabled setting is loaded separately after the creation of the LocalFrame
+// and thus this controller.
+void FrameInspectorController::siteIsolationFirstEnabled()
+{
+    createConsoleAgent();
+}
+
+void FrameInspectorController::createConsoleAgent()
+{
+    if (m_didCreateConsoleAgent)
+        return;
+
+    auto context = frameAgentContext();
+    UniqueRef consoleAgent = makeUniqueRef<FrameConsoleAgent>(context);
+    m_instrumentingAgents->setWebConsoleAgent(consoleAgent.ptr());
+    m_agents.append(WTF::move(consoleAgent));
+    m_didCreateConsoleAgent = true;
+}
+
+void FrameInspectorController::createRuntimeAgent()
+{
+    if (m_didCreateRuntimeAgent)
+        return;
+
+    RefPtr frame = m_frame.get();
+    if (!frame)
+        return;
+
+    auto context = frameAgentContext();
+    m_agents.append(makeUniqueRef<FrameRuntimeAgent>(context));
+    m_didCreateRuntimeAgent = true;
+}
+
 void FrameInspectorController::createLazyAgents()
 {
     if (m_didCreateLazyAgents)
         return;
 
     m_didCreateLazyAgents = true;
+
+    RefPtr frame = m_frame.get();
+    if (!frame || !protect(frame->settings())->siteIsolationEnabled())
+        return;
+
+    // Create debugger before agents that depend on it.
+    // FIXME: <https://webkit.org/b/298909> Add FrameDebuggerAgent to actively use this debugger.
+    m_debugger = makeUnique<JSC::Debugger>(vm());
+
+    createRuntimeAgent();
 }
 
 void FrameInspectorController::connectFrontend(Inspector::FrontendChannel& frontendChannel, bool isAutomaticInspection, bool immediatelyPause)
@@ -205,8 +253,8 @@ Stopwatch& FrameInspectorController::executionStopwatch() const
 
 JSC::Debugger* FrameInspectorController::debugger()
 {
-    // FIXME <https://webkit.org/b/298909> Add Debugger support for frame targets.
-    return nullptr;
+    // FIXME: <https://webkit.org/b/298909> Add full Debugger domain support for frame targets.
+    return m_debugger.get();
 }
 
 JSC::VM& FrameInspectorController::vm()

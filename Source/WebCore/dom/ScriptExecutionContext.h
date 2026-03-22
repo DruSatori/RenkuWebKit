@@ -55,6 +55,9 @@ class Exception;
 class JSGlobalObject;
 class JSPromise;
 class VM;
+template<typename> struct WeakGCSetHash;
+template<typename> struct WeakGCSetHashTraits;
+template<typename, typename, typename> class WeakGCSet;
 enum class MessageLevel : uint8_t;
 enum class MessageSource : uint8_t;
 enum class MessageType : uint8_t;
@@ -203,7 +206,7 @@ public:
     bool activeDOMObjectsAreSuspended() const { return m_activeDOMObjectsAreSuspended; }
     bool activeDOMObjectsAreStopped() const { return m_activeDOMObjectsAreStopped; }
 
-    JSC::ScriptExecutionStatus jscScriptExecutionStatus() const;
+    JSC::ScriptExecutionStatus NODELETE jscScriptExecutionStatus() const;
 
     enum class CallStackPosition : bool { BottomMost, TopMost };
     URL currentSourceURL(CallStackPosition = CallStackPosition::BottomMost) const;
@@ -231,9 +234,9 @@ public:
     virtual void beginLoadingFontSoon(FontLoadRequest&) { }
 
     WEBCORE_EXPORT static void setCrossOriginMode(CrossOriginMode);
-    static CrossOriginMode crossOriginMode();
+    static CrossOriginMode NODELETE crossOriginMode();
 
-    WEBCORE_EXPORT void ref();
+    WEBCORE_EXPORT void NODELETE ref();
     WEBCORE_EXPORT void deref();
 
     uint32_t checkedPtrCount() const final { return CanMakeThreadSafeCheckedPtr::checkedPtrCount(); }
@@ -288,7 +291,7 @@ public:
     void postTaskToResponsibleDocument(Function<void(Document&)>&&);
 
     // Gets the next id in a circular sequence from 1 to 2^31-1.
-    int circularSequentialID();
+    int NODELETE circularSequentialID();
 
     inline bool addTimeout(int timeoutId, DOMTimer&); // Defined in ScriptExecutionContextInlines.h
     inline RefPtr<DOMTimer> takeTimeout(int timeoutId); // Defined in ScriptExecutionContextInlines.h
@@ -387,6 +390,12 @@ public:
 
     bool isAlwaysOnLoggingAllowed() const;
 
+    void addMicrotaskGlobalObject(JSC::JSGlobalObject*);
+    template<typename Functor>
+    void forEachMicrotaskGlobalObject(const Functor&);
+    void clearMicrotaskGlobalObjects();
+    virtual bool isEventLoopGroupStoppedPermanently() const { return false; }
+
 protected:
     class AddConsoleMessageTask : public Task {
     public:
@@ -420,7 +429,7 @@ private:
 
     RejectedPromiseTracker* ensureRejectedPromiseTrackerSlow();
 
-    void checkConsistency() const;
+    void NODELETE checkConsistency() const;
     WEBCORE_EXPORT GuaranteedSerialFunctionDispatcher& nativePromiseDispatcher();
 
     WeakHashSet<MessagePort, WeakPtrImplWithEventTargetData> m_messagePorts;
@@ -467,8 +476,9 @@ private:
 
     const RefPtr<GuaranteedSerialFunctionDispatcher> m_nativePromiseDispatcher;
     WeakHashSet<NativePromiseRequest> m_nativePromiseRequests;
+    std::unique_ptr<JSC::WeakGCSet<JSC::JSGlobalObject, JSC::WeakGCSetHash<JSC::JSGlobalObject>, JSC::WeakGCSetHashTraits<JSC::JSGlobalObject>>> m_microtaskGlobalObjects;
 };
 
-WebCoreOpaqueRoot root(ScriptExecutionContext*);
+WebCoreOpaqueRoot NODELETE root(ScriptExecutionContext*);
 
 } // namespace WebCore

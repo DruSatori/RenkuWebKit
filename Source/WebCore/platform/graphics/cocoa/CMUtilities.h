@@ -28,12 +28,13 @@
 #include <wtf/Platform.h>
 #if PLATFORM(COCOA)
 
+#include "CAAudioStreamDescription.h"
+#include "TrackInfo.h"
 #include <CoreAudio/CoreAudioTypes.h>
-#include <WebCore/CAAudioStreamDescription.h>
-#include <WebCore/TrackInfo.h>
 #include <memory>
 #include <wtf/Forward.h>
 #include <wtf/RetainPtr.h>
+#include <wtf/SystemFree.h>
 #include <wtf/TZoneMalloc.h>
 
 typedef struct AudioFormatVorbisModeInfo AudioFormatVorbisModeInfo;
@@ -72,6 +73,10 @@ WEBCORE_EXPORT Vector<Ref<SharedBuffer>> getKeyIDs(CMFormatDescriptionRef);
 #endif
 
 WEBCORE_EXPORT FourCC computeBoxType(FourCC);
+
+WEBCORE_EXPORT std::pair<std::unique_ptr<AudioChannelLayout, WTF::SystemFree<AudioChannelLayout>>, size_t> channelLayoutFromChannelLayoutTag(UInt32);
+// Retrieve channel layout name string for debugging.
+WEBCORE_EXPORT String channelLayoutDescription(UInt32);
 
 class PacketDurationParser final {
     WTF_MAKE_TZONE_ALLOCATED(PacketDurationParser);

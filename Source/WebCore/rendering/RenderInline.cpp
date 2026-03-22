@@ -128,7 +128,7 @@ void RenderInline::updateFromStyle()
     setHasReflection(false);    
 }
 
-static RenderElement* inFlowPositionedInlineAncestor(RenderElement* p)
+static RenderElement* NODELETE inFlowPositionedInlineAncestor(RenderElement* p)
 {
     while (p && p->isRenderInline()) {
         if (p->isInFlowPositioned())
@@ -243,8 +243,8 @@ void RenderInline::generateLineBoxRects(GeneratorContext& context) const
             context.addRect({ });
             return;
         }
-        for (auto inlineBoxRect : inlineBoxRects)
-            context.addRect(inlineBoxRect);
+        for (auto inlineRect : inlineBoxRects)
+            context.addRect(inlineRect);
         return;
     }
     if (auto* curr = firstLegacyInlineBox()) {

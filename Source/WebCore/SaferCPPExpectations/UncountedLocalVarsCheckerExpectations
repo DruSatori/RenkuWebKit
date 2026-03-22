@@ -16,23 +16,19 @@ Modules/webaudio/ScriptProcessorNode.cpp
 Modules/webaudio/StereoPannerNode.cpp
 [ iOS ] Modules/webdatabase/DatabaseTracker.cpp
 [ iOS ] accessibility/AccessibilityNodeObject.cpp
+accessibility/AccessibilityObject.cpp
 [ iOS ] accessibility/ios/AccessibilityObjectIOS.mm
 [ iOS ] accessibility/ios/WebAccessibilityObjectWrapperIOS.mm
 [ iOS ] bindings/js/CommonVM.cpp
 bindings/js/JSAbortSignalCustom.cpp
-bindings/js/JSAudioWorkletProcessorCustom.cpp
 bindings/js/JSCSSRuleListCustom.cpp
 bindings/js/JSCSSStyleDeclarationCustom.cpp
 bindings/js/JSCustomElementInterface.cpp
 bindings/js/JSCustomElementRegistryCustom.cpp
-bindings/js/JSDOMAbstractOperations.h
 bindings/js/JSDOMBindingSecurity.cpp
 bindings/js/JSDOMGlobalObject.cpp
 bindings/js/JSDOMWindowBase.cpp
-bindings/js/JSDOMWindowCustom.cpp
-bindings/js/JSDOMWindowProperties.cpp
 bindings/js/JSErrorHandler.cpp
-bindings/js/JSHTMLAllCollectionCustom.cpp
 bindings/js/JSHTMLElementCustom.cpp
 bindings/js/JSHistoryCustom.cpp
 bindings/js/JSIDBCursorCustom.cpp
@@ -47,28 +43,35 @@ bindings/js/JSObservableArray.cpp
 bindings/js/JSPluginElementFunctions.cpp
 bindings/js/JSPopStateEventCustom.cpp
 bindings/js/JSResizeObserverCustom.cpp
-bindings/js/JSStylePropertyMapReadOnlyCustom.cpp
 bindings/js/JSSubscriberCustom.cpp
 bindings/js/JSTextTrackCueCustom.cpp
 bindings/js/ScriptCachedFrameData.cpp
 bindings/js/ScriptModuleLoader.cpp
 bindings/js/StructuredClone.cpp
+css/CSSStyleSheet.cpp
 css/SelectorChecker.cpp
 css/ShorthandSerializer.cpp
-[ iOS ] dom/Document.cpp
-dom/Node.cpp
+[ iOS ] dom/Node.cpp
 dom/Position.cpp
+dom/Range.cpp
 dom/SpaceSplitString.cpp
-dom/TreeScope.cpp
-[ iOS ] editing/FrameSelection.cpp
-[ iOS ] editing/cocoa/DataDetection.mm
+editing/DeleteSelectionCommand.cpp
+editing/TextCheckingHelper.cpp
 [ iOS ] editing/ios/DictationCommandIOS.cpp
 [ iOS ] editing/ios/EditorIOS.mm
 [ iOS ] html/HTMLAnchorElement.cpp
+html/HTMLFormElement.cpp
 [ iOS ] html/HTMLImageElement.cpp
 [ iOS ] html/HTMLImageLoader.cpp
+html/HTMLMediaElement.cpp
+html/HTMLOptionElement.cpp
 [ iOS ] html/HTMLPictureElement.cpp
+html/HTMLSelectElement.cpp
+html/MediaElementSession.cpp
+html/OffscreenCanvas.cpp
+html/canvas/CanvasRenderingContext2DBase.cpp
 inspector/InspectorAuditAccessibilityObject.cpp
+inspector/InspectorNodeFinder.cpp
 inspector/agents/InspectorAnimationAgent.cpp
 inspector/agents/InspectorCSSAgent.cpp
 inspector/agents/InspectorCanvasAgent.cpp
@@ -78,19 +81,23 @@ inspector/agents/InspectorPageAgent.cpp
 inspector/agents/page/PageCanvasAgent.cpp
 inspector/agents/page/PageNetworkAgent.cpp
 [ iOS ] loader/cache/CachedRawResource.cpp
-[ iOS ] page/Chrome.cpp
 page/EventHandler.cpp
 page/FocusController.cpp
+page/InteractionRegion.cpp
+page/IntersectionObserver.cpp
 [ iOS ] page/LocalDOMWindow.cpp
 [ iOS ] page/LocalFrameView.cpp
+[ macOS ] page/PointerCaptureController.cpp
 [ iOS ] page/Quirks.cpp
 [ iOS ] page/cocoa/ContentChangeObserver.cpp
 [ iOS ] page/ios/EventHandlerIOS.mm
 [ iOS ] page/ios/FrameIOS.mm
+[ Mac ] page/mac/ServicesOverlayController.mm
 [ iOS ] page/scrolling/AsyncScrollingCoordinator.cpp
 [ iOS ] platform/PreviewConverter.cpp
 [ iOS ] platform/audio/ios/AudioSessionIOS.mm
 [ iOS ] platform/audio/ios/MediaSessionManagerIOS.mm
+platform/graphics/avfoundation/objc/CDMInstanceFairPlayStreamingAVFObjC.mm
 platform/graphics/filters/software/FEMorphologySoftwareApplier.cpp
 [ iOS ] platform/ios/DragImageIOS.mm
 [ iOS ] platform/ios/WebVideoFullscreenControllerAVKit.mm
@@ -102,6 +109,25 @@ rendering/RenderLayer.cpp
 rendering/RenderTreeAsText.cpp
 [ iOS ] rendering/cocoa/RenderThemeCocoa.mm
 [ iOS ] rendering/ios/RenderThemeIOS.mm
+rendering/svg/legacy/LegacyRenderSVGTransformableContainer.cpp
 style/ElementRuleCollector.cpp
+style/MatchResultCache.cpp
+style/PageRuleCollector.cpp
+style/RuleSetBuilder.cpp
+style/StyleBuilder.cpp
+style/StyleBuilderCustom.h
+style/StyleDifference.cpp
+style/StyleExtractorCustom.h
+style/StyleInvalidationFunctions.h
+style/StyleRelations.cpp
+style/StyleScope.cpp
 [ iOS ] style/StyleScopeRuleSets.cpp
+style/UserAgentStyle.cpp
+style/computed/StyleComputedStyleBase+SettersInlines.h
+style/computed/StyleComputedStyleProperties+SettersCustomInlines.h
+svg/SVGClipPathElement.cpp
+svg/SVGUseElement.cpp
 testing/Internals.cpp
+testing/LegacyMockCDM.cpp
+workers/service/ServiceWorkerContainer.cpp
+xml/XSLImportRule.cpp

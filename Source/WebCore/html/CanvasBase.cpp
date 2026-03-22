@@ -95,7 +95,7 @@ RefPtr<ImageBuffer> CanvasBase::makeRenderingResultsAvailable(ShouldApplyPostPro
     return ImageBuffer::create(size(), RenderingMode::Unaccelerated, RenderingPurpose::Unspecified, 1, DestinationColorSpace::SRGB(), PixelFormat::BGRA8);
 }
 
-static inline size_t maxCanvasArea()
+static inline size_t NODELETE maxCanvasArea()
 {
     if (maxCanvasAreaForTesting)
         return *maxCanvasAreaForTesting;
@@ -119,7 +119,7 @@ void CanvasBase::addObserver(CanvasObserver& observer)
 {
     m_observers.add(observer);
 
-    if (is<StyleCanvasImage>(observer))
+    if (is<Style::CanvasImage>(observer))
         InspectorInstrumentation::didChangeCSSCanvasClientNodes(*this);
 }
 
@@ -127,7 +127,7 @@ void CanvasBase::removeObserver(CanvasObserver& observer)
 {
     m_observers.remove(observer);
 
-    if (is<StyleCanvasImage>(observer))
+    if (is<Style::CanvasImage>(observer))
         InspectorInstrumentation::didChangeCSSCanvasClientNodes(*this);
 }
 
@@ -197,7 +197,7 @@ HashSet<Element*> CanvasBase::cssCanvasClients() const
 {
     HashSet<Element*> cssCanvasClients;
     for (CheckedRef observer : m_observers) {
-        RefPtr image = dynamicDowncast<StyleCanvasImage>(observer.get());
+        RefPtr image = dynamicDowncast<Style::CanvasImage>(observer.get());
         if (!image)
             continue;
 
@@ -336,16 +336,6 @@ RefPtr<ImageBuffer> CanvasBase::createImageForNoiseInjection() const
 WebCoreOpaqueRoot root(CanvasBase* canvas)
 {
     return WebCoreOpaqueRoot { canvas };
-}
-
-RefPtr<ScriptExecutionContext> CanvasBase::protectedCanvasBaseScriptExecutionContext() const
-{
-    return canvasBaseScriptExecutionContext();
-}
-
-RefPtr<ScriptExecutionContext> CanvasBase::protectedScriptExecutionContext() const
-{
-    return scriptExecutionContext();
 }
 
 } // namespace WebCore

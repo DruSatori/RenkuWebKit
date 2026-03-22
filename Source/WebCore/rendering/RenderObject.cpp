@@ -173,11 +173,6 @@ RenderObject::~RenderObject()
     ASSERT(!hasRareData());
 }
 
-CheckedRef<RenderView> RenderObject::checkedView() const
-{
-    return view();
-}
-
 void RenderObject::setLayoutBox(Layout::Box& box)
 {
     m_layoutBox = &box;
@@ -275,7 +270,7 @@ RenderObject::FragmentedFlowState RenderObject::computedFragmentedFlowState(cons
     auto inheritedFlowState = RenderObject::FragmentedFlowState::NotInsideFlow;
     if (is<RenderText>(renderer))
         inheritedFlowState = renderer.parent()->fragmentedFlowState();
-    else if (is<RenderSVGBlock>(renderer) || is<RenderSVGInline>(renderer) || is<LegacyRenderSVGModelObject>(renderer)) {
+    else if (isAnyOf<RenderSVGBlock, RenderSVGInline, LegacyRenderSVGModelObject>(renderer)) {
         // containingBlock() skips svg boundary (SVG root is a RenderReplaced).
         if (CheckedPtr svgRoot = SVGRenderSupport::findTreeRootObject(downcast<RenderElement>(renderer)))
             inheritedFlowState = svgRoot->fragmentedFlowState();
@@ -484,11 +479,6 @@ RenderLayer* RenderObject::enclosingLayer() const
             return renderer.layer();
     }
     return nullptr;
-}
-
-CheckedPtr<RenderLayer> RenderObject::checkedEnclosingLayer() const
-{
-    return enclosingLayer();
 }
 
 RenderBox& RenderObject::enclosingBox() const
@@ -711,13 +701,13 @@ void RenderObject::invalidateContainerPreferredLogicalWidths()
 void RenderObject::setLayerNeedsFullRepaint()
 {
     ASSERT(hasLayer());
-    downcast<RenderLayerModelObject>(*this).checkedLayer()->setRepaintStatus(RepaintStatus::NeedsFullRepaint);
+    protect(downcast<RenderLayerModelObject>(*this).layer())->setRepaintStatus(RepaintStatus::NeedsFullRepaint);
 }
 
 void RenderObject::setLayerNeedsFullRepaintForOutOfFlowMovementLayout()
 {
     ASSERT(hasLayer());
-    downcast<RenderLayerModelObject>(*this).checkedLayer()->setRepaintStatus(RepaintStatus::NeedsFullRepaintForOutOfFlowMovementLayout);
+    protect(downcast<RenderLayerModelObject>(*this).layer())->setRepaintStatus(RepaintStatus::NeedsFullRepaintForOutOfFlowMovementLayout);
 }
 
 static inline RenderBlock* nearestNonAnonymousContainingBlockIncludingSelf(RenderElement* renderer)
@@ -775,7 +765,7 @@ RenderBlock* RenderObject::containingBlockForPositionType(PositionType positionT
 RenderBlock* RenderObject::containingBlock() const
 {
     // FIXME: See https://bugs.webkit.org/show_bug.cgi?id=270977 for RenderLineBreak special treatment.
-    if (is<RenderText>(*this) || is<RenderLineBreak>(*this))
+    if (isAnyOf<RenderText, RenderLineBreak>(*this))
         return containingBlockForPositionType(PositionType::Static, *this);
 
     auto containingBlockForRenderer = [](const auto& renderer) -> RenderBlock* {
@@ -792,11 +782,6 @@ RenderBlock* RenderObject::containingBlock() const
         }
     }
     return containingBlockForRenderer(downcast<RenderElement>(*this));
-}
-
-CheckedPtr<RenderBlock> RenderObject::checkedContainingBlock() const
-{
-    return containingBlock();
 }
 
 // This function is similar in spirit to RenderText::absoluteRectsForRange, but returns rectangles
@@ -824,7 +809,7 @@ void RenderObject::collectSelectionGeometries(Vector<SelectionGeometry>& geometr
     }
 
     for (auto& quad : quads)
-        geometries.append(SelectionGeometry(quad, HTMLElement::selectionRenderingBehavior(protect(node()).get()), isHorizontalWritingMode(), checkedView()->pageNumberForBlockProgressionOffset(quad.enclosingBoundingBox().x())));
+        geometries.append(SelectionGeometry(quad, HTMLElement::selectionRenderingBehavior(protect(node()).get()), isHorizontalWritingMode(), protect(view())->pageNumberForBlockProgressionOffset(quad.enclosingBoundingBox().x())));
 }
 
 IntRect RenderObject::absoluteBoundingBoxRect(bool useTransforms, bool* wasFixed) const
@@ -891,7 +876,7 @@ LayoutRect RenderObject::paintingRootRect(LayoutRect& topLevelRect)
     return result;
 }
 
-static inline bool canRelyOnAncestorLayerFullRepaint(const RenderObject& rendererToRepaint, const RenderLayer& ancestorLayer)
+static inline bool NODELETE canRelyOnAncestorLayerFullRepaint(const RenderObject& rendererToRepaint, const RenderLayer& ancestorLayer)
 {
     auto* renderElement = dynamicDowncast<RenderElement>(rendererToRepaint);
     if (!renderElement || !renderElement->hasSelfPaintingLayer())
@@ -993,7 +978,7 @@ void RenderObject::repaintUsingContainer(SingleThreadWeakPtr<const RenderLayerMo
     propagateRepaintToParentWithOutlineAutoIfNeeded(*repaintContainer, r);
 
     if (repaintContainer->hasFilter() && repaintContainer->layer() && repaintContainer->layer()->requiresFullLayerImageForFilters()) {
-        repaintContainer->checkedLayer()->setFilterBackendNeedsRepaintingInRect(r);
+        protect(repaintContainer->layer())->setFilterBackendNeedsRepaintingInRect(r);
         return;
     }
 
@@ -1051,6 +1036,9 @@ void RenderObject::issueRepaint(std::optional<LayoutRect> partialRepaintRect, Cl
 
 void RenderObject::repaint(ForceRepaint forceRepaint) const
 {
+    if (view().frameView().layoutContext().repaintsBlocked())
+        return;
+
     ASSERT(isDescendantOf(&view()) || is<RenderScrollbarPart>(this) || is<RenderReplica>(this));
 
     if (view().printing())
@@ -1264,7 +1252,7 @@ void RenderObject::outputRegionsInformation(TextStream& stream) const
         // Try to get the flow thread containing block information
         // from the containing block of this box.
         if (is<RenderBox>(*this))
-            fragmentedFlow = enclosingFragmentedFlowFromRenderer(checkedContainingBlock().get());
+            fragmentedFlow = enclosingFragmentedFlowFromRenderer(protect(containingBlock()).get());
     }
 
     if (!fragmentedFlow)
@@ -1664,7 +1652,7 @@ static inline RenderElement* containerForElement(const RenderObject& renderer, c
     // containingBlock() skips to the non-anonymous containing block.
     // This does mean that computeOutOfFlowPositionedLogicalWidth and computeOutOfFlowPositionedLogicalHeight have to use container().
     // FIXME: See https://bugs.webkit.org/show_bug.cgi?id=270977 for RenderLineBreak special treatment.
-    if (!is<RenderElement>(renderer) || is<RenderText>(renderer) || is<RenderLineBreak>(renderer))
+    if (!is<RenderElement>(renderer) || isAnyOf<RenderText, RenderLineBreak>(renderer))
         return renderer.parent();
 
     auto* renderElement = dynamicDowncast<RenderElement>(renderer);
@@ -1786,7 +1774,7 @@ void RenderObject::willBeDestroyed()
             node->setRenderer({ });
     }
 
-    checkedView()->willDestroyRenderer();
+    protect(view())->willDestroyRenderer();
 
     removeRareData();
 }
@@ -1795,14 +1783,14 @@ void RenderObject::insertedIntoTree()
 {
     // FIXME: We should ASSERT(isRooted()) here but generated content makes some out-of-order insertion.
     if (!isFloating() && parent()->isSVGRenderer() && parent()->childrenInline())
-        checkedParent()->dirtyLineFromChangedChild();
+        protect(parent())->dirtyLineFromChangedChild();
 }
 
 void RenderObject::willBeRemovedFromTree()
 {
     // FIXME: We should ASSERT(isRooted()) but we have some out-of-order removals which would need to be fixed first.
     // Update cached boundaries in SVG renderers, if a child is removed.
-    checkedParent()->invalidateCachedBoundaries();
+    protect(parent())->invalidateCachedBoundaries();
 }
 
 void RenderObject::destroy()
@@ -2273,7 +2261,7 @@ static Vector<FloatRect> borderAndTextRects(const SimpleRange& range, Coordinate
                     auto localBounds = renderer->borderBoundingBox();
                     auto rootClippedBounds = renderer->computeVisibleRectsInContainer(
                         { localBounds },
-                        renderer->checkedView().ptr(),
+                        protect(renderer->view()).ptr(),
                         {
                             .hasPositionFixedDescendant = false,
                             .dirtyRectIsFlipped = false,
@@ -2611,7 +2599,7 @@ static bool shouldRenderSelectionOnSeparateLine(const RenderObject* currentRende
     return false;
 }
 
-static bool hasAncestorWithSelectionOnSeparateLine(RenderObject* descendant, const RenderObject* stayWithin)
+static bool NODELETE hasAncestorWithSelectionOnSeparateLine(RenderObject* descendant, const RenderObject* stayWithin)
 {
     for (CheckedPtr current = descendant; current; current = current->parent()) {
         if (current->isOutOfFlowPositioned())
@@ -2624,7 +2612,7 @@ static bool hasAncestorWithSelectionOnSeparateLine(RenderObject* descendant, con
     return false;
 }
 
-static bool shouldRenderPreviousSelectionOnSeparateLine(RenderObject* previousRenderer, const RenderObject* stayWithin)
+static bool NODELETE shouldRenderPreviousSelectionOnSeparateLine(RenderObject* previousRenderer, const RenderObject* stayWithin)
 {
     if (!previousRenderer || !stayWithin)
         return false;

@@ -99,6 +99,8 @@ static std::optional<uint32_t> videoFormatToDRMFourcc(GstVideoFormat format)
         return DRM_FORMAT_YUV422;
     case GST_VIDEO_FORMAT_P010_10LE:
         return DRM_FORMAT_P010;
+    case GST_VIDEO_FORMAT_ENCODED:
+        return std::nullopt;
     default:
         break;
     }
@@ -128,9 +130,8 @@ VideoFrameGStreamer::Info VideoFrameGStreamer::infoFromCaps(const GRefPtr<GstCap
         dmabufFormat = { drmVideoInfo.drm_fourcc, drmVideoInfo.drm_modifier };
     }
 #else
-    auto fourccFromFormat = videoFormatToDRMFourcc(GST_VIDEO_INFO_FORMAT(&videoInfo));
-    ASSERT(fourccFromFormat);
-    dmabufFormat = { *fourccFromFormat, DRM_FORMAT_MOD_INVALID };
+    if (auto fourccFromFormat = videoFormatToDRMFourcc(GST_VIDEO_INFO_FORMAT(&videoInfo)))
+        dmabufFormat = { *fourccFromFormat, DRM_FORMAT_MOD_INVALID };
 #endif // GST_CHECK_VERSION(1, 24, 0)
 #endif // USE(GBM)
     return { videoInfo, dmabufFormat };
@@ -353,6 +354,9 @@ static inline void setBufferFields(GstBuffer* buffer, const MediaTime& presentat
 static MediaTime presentationTimeFromSample(const GRefPtr<GstSample>& sample)
 {
     auto buffer = gst_sample_get_buffer(sample.get());
+    if (!GST_IS_BUFFER(buffer))
+        return MediaTime::invalidTime();
+
     if (GST_BUFFER_PTS_IS_VALID(buffer))
         return fromGstClockTime(GST_BUFFER_PTS(buffer));
 
@@ -485,6 +489,9 @@ VideoFrameGStreamer::VideoFrameGStreamer(GRefPtr<GstSample>&& sample, const Crea
     m_info = options.info.value_or(infoFromCaps(GRefPtr(gst_sample_get_caps(m_sample.get()))));
 
     setMemoryTypeFromCaps();
+
+    if (!GST_IS_BUFFER(gst_sample_get_buffer(m_sample.get())))
+        return;
 
     setMetadataAndContentHint(options.timeMetadata, options.contentHint);
 }

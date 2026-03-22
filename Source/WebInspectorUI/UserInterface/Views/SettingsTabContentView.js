@@ -391,11 +391,8 @@ WI.SettingsTabContentView = class SettingsTabContentView extends WI.TabContentVi
                 logEditor.value = channel.level;
                 logEditor.addEventListener(WI.SettingEditor.Event.ValueDidChange, function(event) {
                     for (let target of WI.targets) {
-                        // FIXME: <https://webkit.org/b/298911> Add Console support for FrameTarget.
-                        if (target instanceof WI.FrameTarget)
-                            continue;
-
-                        target.ConsoleAgent.setLoggingChannelLevel(channel.source, this.value);
+                        if (target.hasDomain("Console"))
+                            target.ConsoleAgent.setLoggingChannelLevel(channel.source, this.value);
                     }
                 }, logEditor);
             }
@@ -414,7 +411,6 @@ WI.SettingsTabContentView = class SettingsTabContentView extends WI.TabContentVi
         
         let consoleGroup = experimentalSettingsView.addGroup(WI.UIString("Console:"));
         consoleGroup.addSetting(WI.settings.experimentalGroupSourceMapErrors, WI.UIString("Group source map network errors"));
-        consoleGroup.addSetting(WI.settings.experimentalShowCaseSensitiveAutocomplete, WI.UIString("Use case sensitive autocomplete"));
         
         experimentalSettingsView.addSeparator();
 
@@ -476,7 +472,6 @@ WI.SettingsTabContentView = class SettingsTabContentView extends WI.TabContentVi
         }
 
         listenForChange(WI.settings.experimentalGroupSourceMapErrors);
-        listenForChange(WI.settings.experimentalShowCaseSensitiveAutocomplete);
 
         if (hasCSSDomain) {
             listenForChange(WI.settings.experimentalEnableStylesJumpToEffective);

@@ -37,7 +37,7 @@ class UserActivation final : public RefCounted<UserActivation> {
     WTF_MAKE_TZONE_ALLOCATED(UserActivation);
 
 public:
-    static Ref<UserActivation> create(Navigator&);
+    static Ref<UserActivation> NODELETE create(Navigator&);
     ~UserActivation();
 
     Navigator* NODELETE navigator();
@@ -48,7 +48,7 @@ public:
 private:
     explicit UserActivation(Navigator&);
 
-    LocalDOMWindow* window() const;
+    LocalDOMWindow* NODELETE window() const;
 
     WeakPtr<Navigator> m_navigator;
 };

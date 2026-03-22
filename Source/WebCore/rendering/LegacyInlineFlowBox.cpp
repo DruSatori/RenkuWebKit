@@ -74,7 +74,7 @@ void LegacyInlineFlowBox::setHasBadChildList()
 
 #endif
 
-static void setHasTextDescendantsOnAncestors(LegacyInlineFlowBox* box)
+static void NODELETE setHasTextDescendantsOnAncestors(LegacyInlineFlowBox* box)
 {
     while (box && !box->hasTextDescendants()) {
         box->setHasTextDescendants();
@@ -109,9 +109,8 @@ void LegacyInlineFlowBox::addToLine(LegacyInlineBox* child)
             setHasTextDescendantsOnAncestors(this);
     }
 
-    const RenderStyle& childStyle = child->lineStyle();
+    CheckedRef childStyle = child->lineStyle();
     if (child->isInlineTextBox()) {
-        const RenderStyle* childStyle = &child->lineStyle();
         bool hasMarkers = false;
         if (auto* textBox = dynamicDowncast<LegacyInlineTextBox>(*child))
             hasMarkers = textBox->hasMarkers();
@@ -119,7 +118,7 @@ void LegacyInlineFlowBox::addToLine(LegacyInlineBox* child)
             child->clearKnownToHaveNoOverflow();
     } else if (child->boxModelObject()->hasSelfPaintingLayer())
         child->clearKnownToHaveNoOverflow();
-    else if (childStyle.hasOutlineInVisualOverflow())
+    else if (childStyle->hasOutlineInVisualOverflow())
         child->clearKnownToHaveNoOverflow();
 
     if (lineStyle().hasOutlineInVisualOverflow())

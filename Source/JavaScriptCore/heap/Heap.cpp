@@ -53,6 +53,7 @@
 #include "JSFinalizationRegistry.h"
 #include "JSFunctionWithFields.h"
 #include "JSIterator.h"
+#include "JSMicrotaskDispatcher.h"
 #include "JSPromiseCombinatorsContext.h"
 #include "JSPromiseCombinatorsGlobalContext.h"
 #include "JSPromiseReaction.h"
@@ -2599,19 +2600,9 @@ GCActivityCallback* Heap::fullActivityCallback()
     return m_fullActivityCallback.get();
 }
 
-RefPtr<GCActivityCallback> Heap::protectedFullActivityCallback()
-{
-    return m_fullActivityCallback;
-}
-
 GCActivityCallback* Heap::edenActivityCallback()
 {
     return m_edenActivityCallback.get();
-}
-
-RefPtr<GCActivityCallback> Heap::protectedEdenActivityCallback()
-{
-    return m_edenActivityCallback;
 }
 
 void Heap::setGarbageCollectionTimerEnabled(bool enable)

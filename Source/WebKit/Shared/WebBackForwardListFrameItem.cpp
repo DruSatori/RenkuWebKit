@@ -91,9 +91,11 @@ WebBackForwardListFrameItem* WebBackForwardListFrameItem::childItemForFrameID(Fr
     return nullptr;
 }
 
-RefPtr<WebBackForwardListFrameItem> WebBackForwardListFrameItem::protectedChildItemForFrameID(FrameIdentifier frameID)
+WebBackForwardListFrameItem* WebBackForwardListFrameItem::childItemAtIndex(uint64_t index)
 {
-    return childItemForFrameID(frameID);
+    if (index >= m_children.size())
+        return nullptr;
+    return m_children[index].ptr();
 }
 
 WebBackForwardListItem* WebBackForwardListFrameItem::backForwardListItem() const

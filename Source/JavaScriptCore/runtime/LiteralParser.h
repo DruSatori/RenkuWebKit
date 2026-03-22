@@ -87,7 +87,7 @@ public:
 
     JSONRanges() = default;
 
-    const Entry& root() const { return m_root; }
+    const Entry& root() const LIFETIME_BOUND { return m_root; }
 
     JSValue record(JSValue value)
     {
@@ -268,6 +268,7 @@ private:
         ALWAYS_INLINE TokenType lexString(LiteralParserToken<CharType>&, CharType terminator);
         TokenType lexStringSlow(LiteralParserToken<CharType>&, const CharType* runStart, CharType terminator);
         ALWAYS_INLINE TokenType lexNumber(LiteralParserToken<CharType>&);
+        TokenType lexNumberError(LiteralParserToken<CharType>&);
 
         String m_lexErrorMessage;
         LiteralParserToken<CharType> m_currentToken;

@@ -126,7 +126,7 @@ private:
     void setTextTrackRepresentationBounds(const WebCore::IntRect&) final;
 
 #if ENABLE(MEDIA_CONTROLS_CONTEXT_MENUS)
-    void requestShowCaptionDisplaySettingsPreview() final;
+    void requestShowCaptionDisplaySettingsPreview(const String&) final;
     void requestHideCaptionDisplaySettingsPreview() final;
 #endif
 
@@ -136,7 +136,7 @@ private:
     const Logger* loggerPtr() const final;
 
     ASCIILiteral logClassName() const { return "VideoPresentationModelContext"_s; };
-    WTFLogChannel& logChannel() const;
+    WTFLogChannel& NODELETE logChannel() const;
 #endif
 
     WeakPtr<VideoPresentationManagerProxy> m_manager;
@@ -178,7 +178,7 @@ public:
 
     void requestRouteSharingPolicyAndContextUID(PlaybackSessionContextIdentifier, CompletionHandler<void(WebCore::RouteSharingPolicy, String)>&&);
 
-    bool isPlayingVideoInEnhancedFullscreen() const;
+    bool isPlayingVideoInPictureInPicture() const;
 
     RefPtr<WebCore::PlatformVideoPresentationInterface> controlsManagerInterface();
     using VideoInPictureInPictureDidChangeObserver = WTF::Observer<void(bool)>;
@@ -261,7 +261,7 @@ private:
     void setTextTrackRepresentationBounds(PlaybackSessionContextIdentifier, const WebCore::IntRect&);
 
 #if ENABLE(MEDIA_CONTROLS_CONTEXT_MENUS)
-    void requestShowCaptionDisplaySettingsPreview(PlaybackSessionContextIdentifier);
+    void requestShowCaptionDisplaySettingsPreview(PlaybackSessionContextIdentifier, const String&);
     void requestHideCaptionDisplaySettingsPreview(PlaybackSessionContextIdentifier);
     void performCaptionDisplaySettingsAction(PlaybackSessionContextIdentifier, Function<void(WebPageProxy&, const FrameInfoData&, WebCore::HTMLMediaElementIdentifier)>&& action);
 #endif
@@ -294,7 +294,7 @@ private:
     void videosInElementFullscreenChanged();
 
 #if !RELEASE_LOG_DISABLED
-    const Logger& logger() const;
+    const Logger& NODELETE logger() const;
     uint64_t logIdentifier() const;
     ASCIILiteral logClassName() const;
     WTFLogChannel& logChannel() const;

@@ -60,6 +60,7 @@
 #include "LLIntExceptions.h"
 #include "LLIntPrototypeLoadAdaptiveStructureWatchpoint.h"
 #include "LLIntThunks.h"
+#include "MaxFrameExtentForSlowPathCall.h"
 #include "ObjectConstructor.h"
 #include "ObjectPropertyConditionSet.h"
 #include "ProtoCallFrameInlines.h"
@@ -328,7 +329,7 @@ LLINT_SLOW_PATH_DECL(trace)
 
     CodeBlock* codeBlock = callFrame->codeBlock();
     OpcodeID opcodeID = pc->opcodeID();
-    dataLogF("<%p> %p / %p: executing bc#%zu, %s, pc = %p\n",
+    SAFE_DATALOGF("<%p> %p / %p: executing bc#%zu, %s, pc = %p\n",
             &Thread::currentSingleton(),
             codeBlock,
             callFrame,
@@ -2211,26 +2212,6 @@ LLINT_SLOW_PATH_DECL(slow_path_size_frame_for_varargs)
     LLINT_RETURN_CALLEE_FRAME(calleeFrame);
 }
 
-LLINT_SLOW_PATH_DECL(slow_path_size_frame_for_forward_arguments)
-{
-    LLINT_BEGIN();
-    // This needs to:
-    // - Set up a call frame with the same arguments as the current frame.
-
-    auto bytecode = pc->as<OpTailCallForwardArguments>();
-    unsigned numUsedStackSlots = -bytecode.m_firstFree.offset();
-
-    unsigned arguments = sizeFrameForForwardArguments(globalObject, callFrame, vm, numUsedStackSlots);
-    LLINT_CALL_CHECK_EXCEPTION(globalObject);
-
-    CallFrame* calleeFrame = calleeFrameForVarargs(callFrame, numUsedStackSlots, arguments + 1);
-
-    vm.varargsLength = arguments;
-    vm.newCallFrameReturnValue = calleeFrame;
-
-    LLINT_RETURN_CALLEE_FRAME(calleeFrame);
-}
-
 enum class SetArgumentsWith {
     Object,
     CurrentArguments
@@ -2275,11 +2256,6 @@ LLINT_SLOW_PATH_DECL(slow_path_call_varargs)
 LLINT_SLOW_PATH_DECL(slow_path_tail_call_varargs)
 {
     return varargsSetup<OpTailCallVarargs, SetArgumentsWith::Object>(callFrame, pc, CodeSpecializationKind::CodeForCall);
-}
-
-LLINT_SLOW_PATH_DECL(slow_path_tail_call_forward_arguments)
-{
-    return varargsSetup<OpTailCallForwardArguments, SetArgumentsWith::CurrentArguments>(callFrame, pc, CodeSpecializationKind::CodeForCall);
 }
 
 LLINT_SLOW_PATH_DECL(slow_path_construct_varargs)
@@ -2555,13 +2531,11 @@ static ALWAYS_INLINE int numberOfStackPaddingSlotsWithExtraSlots(CodeBlock* code
 static ALWAYS_INLINE int arityCheckFor(VM& vm, CallFrame* callFrame, CodeBlock* newCodeBlock)
 {
     ASSERT(callFrame->argumentCountIncludingThis() < static_cast<unsigned>(newCodeBlock->numParameters()));
-    int padding = numberOfStackPaddingSlotsWithExtraSlots(newCodeBlock, callFrame->argumentCountIncludingThis());
-
-    Register* newStack = callFrame->registers() - WTF::roundUpToMultipleOf(stackAlignmentRegisters(), padding);
-
-    if (!vm.ensureJSStackCapacityFor(newStack)) [[unlikely]]
+    int slotsToAdd = numberOfStackPaddingSlotsWithExtraSlots(newCodeBlock, callFrame->argumentCountIncludingThis());
+    Register* newStackPointer = callFrame->registers() - WTF::roundUpToMultipleOf(stackAlignmentRegisters(), slotsToAdd) - newCodeBlock->numCalleeLocals() - maxFrameExtentForSlowPathCallInRegisters;
+    if (!vm.ensureJSStackCapacityFor(newStackPointer)) [[unlikely]]
         return -1;
-    return padding;
+    return slotsToAdd;
 }
 
 LLINT_SLOW_PATH_DECL(slow_path_arityCheck)

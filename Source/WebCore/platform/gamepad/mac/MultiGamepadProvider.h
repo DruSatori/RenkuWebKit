@@ -51,7 +51,7 @@ public:
     // GamepadProvider
     void startMonitoringGamepads(GamepadProviderClient&) final;
     void stopMonitoringGamepads(GamepadProviderClient&) final;
-    const Vector<WeakPtr<PlatformGamepad>>& platformGamepads() final { return m_gamepadVector; }
+    const Vector<WeakPtr<PlatformGamepad>>& platformGamepads() LIFETIME_BOUND final { return m_gamepadVector; }
     bool isMockGamepadProvider() const { return false; }
     void playEffect(unsigned gamepadIndex, const String& gamepadID, GamepadHapticEffectType, const GamepadEffectParameters&, CompletionHandler<void(bool)>&&) final;
     void stopEffects(unsigned gamepadIndex, const String& gamepadID, CompletionHandler<void()>&&) final;
@@ -87,14 +87,14 @@ private:
             m_connectTime = wrapped->connectTime();
         }
 
-        MonotonicTime lastUpdateTime() const final { return checkedPlatformGamepad()->lastUpdateTime(); }
-        const Vector<SharedGamepadValue>& axisValues() const final { return checkedPlatformGamepad()->axisValues(); }
-        const Vector<SharedGamepadValue>& buttonValues() const final { return checkedPlatformGamepad()->buttonValues(); }
+        MonotonicTime lastUpdateTime() const final { return protect(platformGamepad())->lastUpdateTime(); }
+        const Vector<SharedGamepadValue>& axisValues() const final { return protect(platformGamepad())->axisValues(); }
+        const Vector<SharedGamepadValue>& buttonValues() const final { return protect(platformGamepad())->buttonValues(); }
 
-        ASCIILiteral source() const final { return checkedPlatformGamepad()->source(); }
+        ASCIILiteral source() const final { return protect(platformGamepad())->source(); }
 
     private:
-        CheckedRef<PlatformGamepad> checkedPlatformGamepad() const { return *m_platformGamepad; }
+        PlatformGamepad& platformGamepad() const { return *m_platformGamepad; }
 
         WeakPtr<PlatformGamepad> m_platformGamepad;
     };

@@ -347,7 +347,7 @@ RegisterID* TemplateLiteralNode::emitBytecode(BytecodeGenerator& generator, Regi
     }
 
     if (temporaryRegisters.size() == 1)
-        return generator.emitToString(generator.finalDestination(dst, temporaryRegisters[0].get()), temporaryRegisters[0].get());
+        return generator.move(generator.finalDestination(dst, temporaryRegisters[0].get()), temporaryRegisters[0].get());
 
     return generator.emitStrcat(generator.finalDestination(dst, temporaryRegisters[0].get()), temporaryRegisters[0].get(), temporaryRegisters.size());
 }
@@ -2192,18 +2192,6 @@ RegisterID* BytecodeIntrinsicNode::emit_intrinsic_superSamplerEnd(BytecodeGenera
     return dst;
 }
 
-RegisterID* BytecodeIntrinsicNode::emit_intrinsic_tailCallForwardArguments(BytecodeGenerator& generator, RegisterID* dst)
-{
-    ArgumentListNode* node = m_args->m_listNode;
-    RefPtr<RegisterID> function = generator.emitNode(node);
-    node = node->m_next;
-    RefPtr<RegisterID> thisRegister = generator.emitNode(node);
-    ASSERT(!node->m_next);
-
-    RefPtr<RegisterID> finalDst = generator.finalDestination(dst);
-    return generator.emitCallForwardArgumentsInTailPosition(finalDst.get(), function.get(), thisRegister.get(), generator.newTemporary(), 0, divot(), divotStart(), divotEnd(), DebuggableCall::No);
-}
-
 RegisterID* BytecodeIntrinsicNode::emit_intrinsic_throwTypeError(BytecodeGenerator& generator, RegisterID* dst)
 {
     ArgumentListNode* node = m_args->m_listNode;
@@ -3136,7 +3124,7 @@ RegisterID* VoidNode::emitBytecode(BytecodeGenerator& generator, RegisterID* dst
         generator.emitNodeInIgnoreResultPosition(m_expr);
         return nullptr;
     }
-    RefPtr<RegisterID> r0 = generator.emitNode(m_expr);
+    generator.emitNodeInIgnoreResultPosition(m_expr);
     return generator.emitLoad(dst, jsUndefined());
 }
 
@@ -3889,6 +3877,27 @@ RegisterID* ConditionalNode::emitBytecode(BytecodeGenerator& generator, Register
     generator.emitProfileControlFlow(m_expr2->endOffset() + 1);
 
     return newDst.unsafeGet();
+}
+
+void ConditionalNode::emitBytecodeInConditionContext(BytecodeGenerator& generator, Label& trueTarget, Label& falseTarget, FallThroughMode fallThroughMode)
+{
+    if (needsDebugHook()) [[unlikely]]
+        generator.emitDebugHook(this);
+
+    Ref<Label> beforeThen = generator.newLabel();
+    Ref<Label> beforeElse = generator.newLabel();
+    Ref<Label> end = generator.newLabel();
+
+    generator.emitNodeInConditionContext(m_logical, beforeThen.get(), beforeElse.get(), FallThroughMeansTrue);
+    generator.emitLabel(beforeThen.get());
+
+    generator.emitNodeInConditionContext(m_expr1, trueTarget, falseTarget, fallThroughMode);
+    generator.emitJump(end.get());
+
+    generator.emitLabel(beforeElse.get());
+    generator.emitNodeInConditionContext(m_expr2, trueTarget, falseTarget, fallThroughMode);
+
+    generator.emitLabel(end.get());
 }
 
 // ------------------------------ ReadModifyResolveNode -----------------------------------
@@ -6575,6 +6584,11 @@ void RestParameterNode::bindValue(BytecodeGenerator&, RegisterID*) const
 
 void RestParameterNode::emit(BytecodeGenerator& generator)
 {
+    if (RegisterID* directBinding = m_pattern->writableDirectBindingIfPossible(generator)) {
+        generator.emitRestParameter(directBinding, m_numParametersToSkip);
+        m_pattern->finishDirectBindingAssignment(generator);
+        return;
+    }
     RefPtr<RegisterID> temp = generator.newTemporary();
     generator.emitRestParameter(temp.get(), m_numParametersToSkip);
     m_pattern->bindValue(generator, temp.get());

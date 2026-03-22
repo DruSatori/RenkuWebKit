@@ -33,7 +33,7 @@
 namespace WebCore {
 namespace Layout {
 
-static inline bool hasInlineBoxesOnly(size_t inlineBoxCount, size_t numberOfInlineItems)
+static inline bool NODELETE hasInlineBoxesOnly(size_t inlineBoxCount, size_t numberOfInlineItems)
 {
     return !(numberOfInlineItems % 2) && inlineBoxCount == numberOfInlineItems / 2;
 }
@@ -66,7 +66,7 @@ LineLayoutResult RangeBasedLineBuilder::layoutInlineContent(const LineInput& lin
             , WTF::move(inlineBoxRuns)
             , { }
             , { contentLeft, { }, contentLeft, std::max(0.f, contentLeft - lineRect.right()) }
-            , { lineRect.topLeft(), lineRect.width(), lineRect.left() }
+            , { lineRect.topLeft(), lineRect.width(), lineRect.topLeft() }
             , { }
             , { }
             , { isFirstFormattedLineCandidate ? IsFirstFormattedLine::Yes : IsFirstFormattedLine::No, { } }

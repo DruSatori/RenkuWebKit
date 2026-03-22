@@ -80,7 +80,7 @@ public:
     Workers() = default;
     ~Workers() = default;
 
-    static Workers& singleton()
+    static Workers& NODELETE singleton()
     {
         static Workers* workers = new Workers();
         return *workers;
@@ -110,7 +110,7 @@ public:
         remove();
     }
 
-    bool isMain() const { return m_isMain; }
+    bool NODELETE isMain() const { return m_isMain; }
 
     static Worker& current()
     {

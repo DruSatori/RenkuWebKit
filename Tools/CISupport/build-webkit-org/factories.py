@@ -47,7 +47,7 @@ class Factory(factory.BuildFactory):
         if self.shouldInstallDependencies:
             if platform.startswith("gtk"):
                 self.addStep(InstallGtkDependencies())
-            if platform == "wpe":
+            if platform.startswith("wpe"):
                 self.addStep(InstallWpeDependencies())
 
 
@@ -306,9 +306,9 @@ class DownloadAndPerfTestFactory(Factory):
             self.addStep(CheckIfNeededUpdateRunningCrossTargetImage())
         self.addStep(DownloadBuiltProduct())
         self.addStep(ExtractBuiltProduct())
-        if platform != "wpe":
+        if not platform.startswith("wpe"):
             self.addStep(RunAndUploadPerfTests())
-        if platform in ["gtk", "wpe"]:
+        if any(platform.startswith(p) for p in ["gtk", "wpe"]):
             self.addStep(RunBenchmarkTests(timeout=2000))
 
 
@@ -317,6 +317,9 @@ class SaferCPPStaticAnalyzerFactory(Factory):
         Factory.__init__(self, platform, configuration, architectures, False, additionalArguments, device_model, **kwargs)
         self.addStep(InstallCMake())
         self.addStep(InstallNinja())
+        self.addStep(GetLLVMVersion())
+        self.addStep(PrintClangVersion())
+        self.addStep(CheckOutLLVMProject())
         if platform.startswith('ios'):
             self.addStep(GetSwiftTagName())
             self.addStep(PrintSwiftVersion())
@@ -325,9 +328,6 @@ class SaferCPPStaticAnalyzerFactory(Factory):
             self.addStep(BuildSwift())
             self.addStep(InstallMetalToolchain())
         else:
-            self.addStep(GetLLVMVersion())
-            self.addStep(PrintClangVersion())
-            self.addStep(CheckOutLLVMProject())
             self.addStep(UpdateClang())
         self.addStep(ScanBuild())
 

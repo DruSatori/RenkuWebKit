@@ -65,14 +65,14 @@ public:
     WEBCORE_EXPORT ~Geolocation();
 
     WEBCORE_EXPORT void resetAllGeolocationPermission();
-    Document* document() const;
+    Document* NODELETE document() const;
 
     void getCurrentPosition(Ref<PositionCallback>&&, RefPtr<PositionErrorCallback>&&, PositionOptions&&);
     int watchPosition(Ref<PositionCallback>&&, RefPtr<PositionErrorCallback>&&, PositionOptions&&);
     void clearWatch(int watchID);
 
     WEBCORE_EXPORT void setIsAllowed(bool, const String& authorizationToken);
-    const String& authorizationToken() const { return m_authorizationToken; }
+    const String& authorizationToken() const LIFETIME_BOUND { return m_authorizationToken; }
     WEBCORE_EXPORT void resetIsAllowed();
     bool isAllowed() const { return m_allowGeolocation == AllowGeolocation::Yes; }
 
@@ -109,9 +109,9 @@ private:
         GeoNotifier* find(int id);
         void remove(int id);
         void remove(GeoNotifier*);
-        bool contains(GeoNotifier*) const;
+        bool NODELETE contains(GeoNotifier*) const;
         void clear();
-        bool isEmpty() const;
+        bool NODELETE isEmpty() const;
         void getNotifiersVector(GeoNotifierVector&) const;
     private:
         typedef HashMap<int, Ref<GeoNotifier>> IdToNotifierMap;

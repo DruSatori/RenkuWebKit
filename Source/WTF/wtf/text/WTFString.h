@@ -135,8 +135,8 @@ public:
     char16_t characterAt(unsigned index) const;
     char16_t operator[](unsigned index) const { return characterAt(index); }
 
-    WTF_EXPORT_PRIVATE static String number(int);
-    WTF_EXPORT_PRIVATE static String number(unsigned);
+    WTF_EXPORT_PRIVATE static String NODELETE number(int);
+    WTF_EXPORT_PRIVATE static String NODELETE number(unsigned);
     WTF_EXPORT_PRIVATE static String number(long);
     WTF_EXPORT_PRIVATE static String number(unsigned long);
     WTF_EXPORT_PRIVATE static String number(long long);
@@ -173,7 +173,7 @@ public:
     WTF_EXPORT_PRIVATE Expected<Vector<char16_t>, UTF8ConversionError> charactersWithNullTermination() const;
     WTF_EXPORT_PRIVATE Expected<Vector<char16_t>, UTF8ConversionError> charactersWithoutNullTermination() const;
 
-    WTF_EXPORT_PRIVATE char32_t characterStartingAt(unsigned) const;
+    WTF_EXPORT_PRIVATE char32_t NODELETE characterStartingAt(unsigned) const;
 
     bool contains(char16_t character) const { return find(character) != notFound; }
     bool contains(ASCIILiteral literal) const { return find(literal) != notFound; }
@@ -238,7 +238,7 @@ public:
     [[nodiscard]] WTF_EXPORT_PRIVATE String isolatedCopy() const &;
     [[nodiscard]] WTF_EXPORT_PRIVATE String isolatedCopy() &&;
 
-    WTF_EXPORT_PRIVATE bool isSafeToSendToAnotherThread() const;
+    WTF_EXPORT_PRIVATE bool NODELETE isSafeToSendToAnotherThread() const;
 
     // Prevent Strings from being implicitly convertable to bool as it will be ambiguous on any platform that
     // allows implicit conversion to another pointer type (e.g., Mac allows implicit conversion to NSString *).

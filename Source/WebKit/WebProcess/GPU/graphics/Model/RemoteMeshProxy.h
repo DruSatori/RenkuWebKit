@@ -82,6 +82,11 @@ private:
     {
         return protect(root().streamClientConnection())->send(WTF::move(message), backing());
     }
+    template<typename T, typename C>
+    [[nodiscard]] std::optional<IPC::StreamClientConnection::AsyncReplyID> sendWithAsyncReply(T&& message, C&& completionHandler)
+    {
+        return protect(root().streamClientConnection())->sendWithAsyncReply(WTF::move(message), WTF::move(completionHandler), backing());
+    }
 
     void update(const WebModel::UpdateMeshDescriptor&) final;
     void updateTexture(const WebModel::UpdateTextureDescriptor&) final;
@@ -94,6 +99,7 @@ private:
     void render() final;
     void setLabelInternal(const String&) final;
     void setEntityTransform(const WebModel::Float4x4&) final;
+    void NODELETE setEntityTransformInternal(const WebModel::Float4x4&);
 #if PLATFORM(COCOA)
     std::optional<WebModel::Float4x4> entityTransform() const final;
 #endif

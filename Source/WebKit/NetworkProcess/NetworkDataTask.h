@@ -118,7 +118,7 @@ public:
     void clearClient() { m_client = nullptr; }
 
     std::optional<DownloadID> pendingDownloadID() const { return m_pendingDownloadID.asOptional(); }
-    PendingDownload* pendingDownload() const;
+    PendingDownload* NODELETE pendingDownload() const;
     void setPendingDownloadID(DownloadID downloadID)
     {
         ASSERT(!m_pendingDownloadID);
@@ -127,13 +127,13 @@ public:
     void setPendingDownload(PendingDownload&);
 
     virtual void setPendingDownloadLocation(const String& filename, SandboxExtension::Handle&&, bool /*allowOverwrite*/) { m_pendingDownloadLocation = filename; }
-    const String& pendingDownloadLocation() const { return m_pendingDownloadLocation; }
+    const String& pendingDownloadLocation() const LIFETIME_BOUND { return m_pendingDownloadLocation; }
     bool isDownload() const { return !!m_pendingDownloadID; }
 
-    const WebCore::ResourceRequest& firstRequest() const { return m_firstRequest; }
+    const WebCore::ResourceRequest& firstRequest() const LIFETIME_BOUND { return m_firstRequest; }
     virtual String suggestedFilename() const { return String(); }
     void setSuggestedFilename(const String& suggestedName) { m_suggestedFilename = suggestedName; }
-    const String& partition() { return m_partition; }
+    const String& partition() LIFETIME_BOUND { return m_partition; }
 
     bool isTopLevelNavigation() const { return m_dataTaskIsForMainFrameNavigation; }
 

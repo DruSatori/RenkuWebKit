@@ -62,7 +62,7 @@ static bool linkedBefore(dyld_build_version_t version, uint32_t fallbackIOSVersi
 #if USE(APPLE_INTERNAL_SDK) && __has_include(<WebKitAdditions/RuntimeApplicationChecksCocoaAdditions.cpp>)
 #import <WebKitAdditions/RuntimeApplicationChecksCocoaAdditions.cpp>
 #else
-static void disableAdditionalSDKAlignedBehaviors(SDKAlignedBehaviors&)
+static void NODELETE disableAdditionalSDKAlignedBehaviors(SDKAlignedBehaviors&)
 {
 }
 #endif
@@ -247,7 +247,7 @@ static SDKAlignedBehaviors computeSDKAlignedBehaviors()
     return behaviors;
 }
 
-static std::optional<SDKAlignedBehaviors>& sdkAlignedBehaviorsValue()
+static std::optional<SDKAlignedBehaviors>& NODELETE sdkAlignedBehaviorsValue()
 {
     static NeverDestroyed<std::optional<SDKAlignedBehaviors>> behaviors;
     return behaviors.get();
@@ -289,7 +289,7 @@ bool linkedOnOrAfterSDKWithBehavior(SDKAlignedBehavior behavior)
     return sdkAlignedBehaviors().get(static_cast<size_t>(behavior));
 }
 
-static bool& processIsExtensionValue()
+static bool& NODELETE processIsExtensionValue()
 {
     static bool processIsExtension;
     return processIsExtension;
@@ -311,7 +311,7 @@ static bool applicationBundleIdentifierOverrideWasQueried;
 
 // The application bundle identifier gets set to the UIProcess bundle identifier by the WebProcess and
 // the Networking upon initialization. It is unset otherwise.
-static String& bundleIdentifierOverride()
+static String& NODELETE bundleIdentifierOverride()
 {
     static NeverDestroyed<String> identifierOverride;
 #if !ASSERT_MSG_DISABLED
@@ -320,7 +320,7 @@ static String& bundleIdentifierOverride()
     return identifierOverride;
 }
 
-static String& bundleIdentifier()
+static String& NODELETE bundleIdentifier()
 {
     static NeverDestroyed<String> identifier;
     return identifier;
@@ -506,6 +506,12 @@ bool MacApplication::isMimeoPhotoProject()
     return isMimeoPhotoProject;
 }
 
+bool MacApplication::isGridLegends()
+{
+    static bool isGridLegends = applicationBundleIsEqualTo("com.feralinteractive.gridlegends"_s);
+    return isGridLegends;
+}
+
 #endif // PLATFORM(MAC)
 
 #if PLATFORM(IOS_FAMILY)
@@ -520,6 +526,12 @@ bool IOSApplication::isMobileMail()
 {
     static bool isMobileMail = applicationBundleIsEqualTo("com.apple.mobilemail"_s);
     return isMobileMail;
+}
+
+bool IOSApplication::isMaild()
+{
+    static bool isMaild = applicationBundleIsEqualTo("com.apple.email.maild"_s);
+    return isMaild;
 }
 
 bool IOSApplication::isMailCompositionService()

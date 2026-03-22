@@ -18,17 +18,14 @@ const instance = await instantiate(wat, {}, {reference_types: true});
 const {write, read} = instance.exports;
 
 const writeAddr = BigInt(Number.MAX_SAFE_INTEGER + 1);
+const outOfBoundsError = [
+    WebAssembly.RuntimeError,
+    "Out of bounds memory access (evaluating 'func(...args)')",
+];
+
 function test() {
-    const writeAndRead = (val) => {
-        write(val, writeAddr);
-
-        const readResult = read(writeAddr);
-        assert.eq(readResult, val);
-    }
-
-    writeAndRead(42);
-    // reset
-    writeAndRead(0);
+    assert.throws(() => write(42, writeAddr), ...outOfBoundsError);
+    assert.throws(() => read(writeAddr), ...outOfBoundsError);
 }
 
 for (let i = 0; i < wasmTestLoopCount; i++)

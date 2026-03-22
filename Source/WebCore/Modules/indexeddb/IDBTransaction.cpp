@@ -123,11 +123,6 @@ IDBClient::IDBConnectionProxy& IDBTransaction::connectionProxy()
     return m_database->connectionProxy();
 }
 
-Ref<IDBClient::IDBConnectionProxy> IDBTransaction::protectedConnectionProxy()
-{
-    return connectionProxy();
-}
-
 Ref<DOMStringList> IDBTransaction::objectStoreNames() const
 {
     ASSERT(canCurrentThreadAccessThreadLocalData(m_database->originThread()));
@@ -293,7 +288,7 @@ void IDBTransaction::abortInProgressOperations(const IDBError& error)
     m_transactionOperationResultMap.clear();
 
     m_currentlyCompletingRequest = nullptr;
-    protectedConnectionProxy()->forgetActiveOperations(inProgressAbortVector);
+    protect(connectionProxy())->forgetActiveOperations(inProgressAbortVector);
 }
 
 void IDBTransaction::abortOnServerAndCancelRequests(IDBClient::TransactionOperation& operation)
@@ -359,7 +354,7 @@ void IDBTransaction::stop()
 void IDBTransaction::addRequest(IDBRequest& request)
 {
     ASSERT(canCurrentThreadAccessThreadLocalData(m_database->originThread()));
-    m_openRequests.add(&request);
+    m_openRequests.add(request);
 }
 
 void IDBTransaction::addCursorRequest(IDBRequest& request)
@@ -374,7 +369,7 @@ void IDBTransaction::removeRequest(IDBRequest& request)
     if (m_currentlyCompletingRequest == &request)
         return;
 
-    m_openRequests.remove(&request);
+    m_openRequests.remove(request);
 
     autoCommit();
 }
@@ -795,7 +790,7 @@ void IDBTransaction::renameIndex(IDBIndex& index, const String& newName)
     ASSERT(m_referencedObjectStores.contains(index.objectStore().info().name()));
     ASSERT(m_referencedObjectStores.get(index.objectStore().info().name()) == &index.objectStore());
 
-    index.protectedObjectStore()->renameReferencedIndex(index, newName);
+    protect(index.objectStore())->renameReferencedIndex(index, newName);
 
     auto objectStoreIdentifier = index.objectStore().info().identifier();
     auto indexIdentifier = index.info().identifier();
@@ -1425,7 +1420,9 @@ void IDBTransaction::operationCompletedOnClient(IDBClient::TransactionOperation&
     m_transactionOperationsInProgressQueue.removeFirst();
 
     if (m_commitResult && operation.identifier() == *m_lastTransactionOperationBeforeCommit) {
-        didCommit(*m_commitResult);
+        // We might end up here during transaction abortion, in which case we shouldn't call didCommit().
+        if (m_state == IndexedDB::TransactionState::Committing)
+            didCommit(*m_commitResult);
         return;
     }
 
@@ -1572,15 +1569,15 @@ void IDBTransaction::generateIndexKeyForRecord(const IDBResourceIdentifier& requ
     RefPtr context = scriptExecutionContext();
     auto* globalObject = context ? context->globalObject() : nullptr;
     if (!globalObject)
-        return protectedConnectionProxy()->didGenerateIndexKeyForRecord(info().identifier(), requestIdentifier, indexInfo, key, IndexKey { }, recordID);
+        return protect(connectionProxy())->didGenerateIndexKeyForRecord(info().identifier(), requestIdentifier, indexInfo, key, IndexKey { }, recordID);
 
     auto jsValue = deserializeIDBValueToJSValue(*globalObject, value);
     if (jsValue.isUndefinedOrNull())
-        return protectedConnectionProxy()->didGenerateIndexKeyForRecord(info().identifier(), requestIdentifier, indexInfo, key, IndexKey { }, recordID);
+        return protect(connectionProxy())->didGenerateIndexKeyForRecord(info().identifier(), requestIdentifier, indexInfo, key, IndexKey { }, recordID);
 
     IndexKey indexKey;
     generateIndexKeyForValue(*globalObject, indexInfo, jsValue, indexKey, keyPath, key);
-    return protectedConnectionProxy()->didGenerateIndexKeyForRecord(info().identifier(), requestIdentifier, indexInfo, key, indexKey, recordID);
+    return protect(connectionProxy())->didGenerateIndexKeyForRecord(info().identifier(), requestIdentifier, indexInfo, key, indexKey, recordID);
 }
 
 #if ASSERT_ENABLED

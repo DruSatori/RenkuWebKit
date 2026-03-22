@@ -111,7 +111,7 @@ public:
     virtual ~Blob();
 
     URL url() const { return m_internalURL; }
-    const String& type() const { return m_type; }
+    const String& type() const LIFETIME_BOUND { return m_type; }
 
     WEBCORE_EXPORT unsigned long long size() const;
     virtual bool isFile() const { return false; }
@@ -172,7 +172,7 @@ private:
     // into an HTML or for FileRead'ing, public blob URLs must be used for those purposes.
     URL m_internalURL;
 
-    HashSet<RefPtr<BlobLoader>> m_blobLoaders;
+    HashSet<Ref<BlobLoader>> m_blobLoaders;
 };
 
 WebCoreOpaqueRoot root(Blob*);

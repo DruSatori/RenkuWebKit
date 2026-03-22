@@ -90,7 +90,7 @@ public:
     void handleIncomingPush(const WebCore::PushSubscriptionSetIdentifier&, WebKit::WebPushMessage&&);
 
 #if PLATFORM(IOS)
-    WebClipCache& ensureWebClipCache();
+    WebClipCache& ensureWebClipCache() LIFETIME_BOUND;
 #endif
 
     // Message handlers
@@ -138,7 +138,7 @@ private:
     void releaseIncomingPushTransaction();
     void incomingPushTransactionTimerFired();
 
-    Seconds silentPushTimeout() const;
+    Seconds NODELETE silentPushTimeout() const;
     void rescheduleSilentPushTimer();
     void silentPushTimerFired();
     void didShowNotification(const WebCore::PushSubscriptionSetIdentifier&, const String& scope);

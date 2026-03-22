@@ -38,7 +38,7 @@ public:
     explicit RenderStyle(CreateDefaultStyleTag);
     RenderStyle(const RenderStyle&, CloneTag);
 
-    [[nodiscard]] RenderStyle replace(RenderStyle&&);
+    [[nodiscard]] RenderStyle NODELETE replace(RenderStyle&&);
 
     static RenderStyle& defaultStyleSingleton();
 
@@ -48,7 +48,7 @@ public:
     static std::unique_ptr<RenderStyle> createPtr();
     static std::unique_ptr<RenderStyle> createPtrWithRegisteredInitialValues(const Style::CustomPropertyRegistry&);
 
-    static RenderStyle clone(const RenderStyle&);
+    static RenderStyle NODELETE clone(const RenderStyle&);
     static RenderStyle cloneIncludingPseudoElements(const RenderStyle&);
     static std::unique_ptr<RenderStyle> clonePtr(const RenderStyle&);
 
@@ -68,7 +68,7 @@ public:
     // MARK: - Specific style change queries
 
     bool scrollAnchoringSuppressionStyleDidChange(const RenderStyle*) const;
-    bool outOfFlowPositionStyleDidChange(const RenderStyle*) const;
+    bool NODELETE outOfFlowPositionStyleDidChange(const RenderStyle*) const;
 
     // MARK: - Comparisons
 
@@ -200,7 +200,7 @@ public:
     // MARK: - Pseudo element/style
 
     std::optional<PseudoElementType> pseudoElementType() const;
-    const AtomString& pseudoElementNameArgument() const;
+    const AtomString& pseudoElementNameArgument() const LIFETIME_BOUND;
 
     std::optional<Style::PseudoElementIdentifier> pseudoElementIdentifier() const;
     inline void setPseudoElementIdentifier(std::optional<Style::PseudoElementIdentifier>&&);
@@ -209,17 +209,17 @@ public:
     inline bool hasPseudoStyle(PseudoElementType) const;
     inline void setHasPseudoStyles(EnumSet<PseudoElementType>);
 
-    RenderStyle* getCachedPseudoStyle(const Style::PseudoElementIdentifier&) const;
-    RenderStyle* addCachedPseudoStyle(std::unique_ptr<RenderStyle>);
+    RenderStyle* getCachedPseudoStyle(const Style::PseudoElementIdentifier&) const LIFETIME_BOUND;
+    RenderStyle* addCachedPseudoStyle(std::unique_ptr<RenderStyle>) LIFETIME_BOUND;
 
     bool hasCachedPseudoStyles() const { return m_computedStyle.hasCachedPseudoStyles(); }
-    const Style::PseudoStyleCache& cachedPseudoStyles() const { return m_computedStyle.cachedPseudoStyles(); }
+    const Style::PseudoStyleCache& cachedPseudoStyles() const LIFETIME_BOUND { return m_computedStyle.cachedPseudoStyles(); }
 
     // MARK: - Custom properties
 
-    inline const Style::CustomPropertyData& inheritedCustomProperties() const;
-    inline const Style::CustomPropertyData& nonInheritedCustomProperties() const;
-    const Style::CustomProperty* customPropertyValue(const AtomString&) const;
+    inline const Style::CustomPropertyData& inheritedCustomProperties() const LIFETIME_BOUND;
+    inline const Style::CustomPropertyData& nonInheritedCustomProperties() const LIFETIME_BOUND;
+    const Style::CustomProperty* customPropertyValue(const AtomString&) const LIFETIME_BOUND;
     void setCustomPropertyValue(Ref<const Style::CustomProperty>&&, bool isInherited);
     bool customPropertyValueEqual(const RenderStyle&, const AtomString&) const;
     bool customPropertiesEqual(const RenderStyle&) const;
@@ -234,9 +234,6 @@ public:
     inline bool evaluationTimeZoomEnabled() const;
     inline void setEvaluationTimeZoomEnabled(bool);
 
-    inline float deviceScaleFactor() const;
-    inline void setDeviceScaleFactor(float);
-
     inline bool useSVGZoomRulesForLength() const;
     inline void setUseSVGZoomRulesForLength(bool);
 
@@ -248,20 +245,19 @@ public:
     // MARK: - Fonts
 
     inline const FontCascade& fontCascade() const;
-    inline CheckedRef<const FontCascade> checkedFontCascade() const;
     inline FontCascade& mutableFontCascadeWithoutUpdate();
     inline void setFontCascade(FontCascade&&);
 
-    inline const FontCascadeDescription& fontDescription() const;
-    inline FontCascadeDescription& mutableFontDescriptionWithoutUpdate();
+    inline const FontCascadeDescription& fontDescription() const LIFETIME_BOUND;
+    inline FontCascadeDescription& mutableFontDescriptionWithoutUpdate() LIFETIME_BOUND;
     inline void setFontDescription(FontCascadeDescription&&);
     inline bool setFontDescriptionWithoutUpdate(FontCascadeDescription&&);
 
-    inline const FontMetrics& metricsOfPrimaryFont() const;
+    inline const FontMetrics& metricsOfPrimaryFont() const LIFETIME_BOUND;
     inline std::pair<FontOrientation, NonCJKGlyphOrientation> fontAndGlyphOrientation();
     inline float computedFontSize() const;
     inline Style::WebkitLocale computedLocale() const;
-    inline const Style::LineHeight& specifiedLineHeight() const;
+    inline const Style::LineHeight& specifiedLineHeight() const LIFETIME_BOUND;
 #if ENABLE(TEXT_AUTOSIZING)
     inline void setSpecifiedLineHeight(Style::LineHeight&&);
 #endif
@@ -279,7 +275,7 @@ public:
 
     // MARK: - Used Counter Directives
 
-    inline const CounterDirectiveMap& usedCounterDirectives() const;
+    inline const CounterDirectiveMap& usedCounterDirectives() const LIFETIME_BOUND;
 
     // MARK: - Writing Modes
 
@@ -287,37 +283,36 @@ public:
     // Aggregates `writing-mode`, `direction` and `text-orientation`.
     WritingMode writingMode() const { return m_computedStyle.writingMode(); }
 
-    // FIXME: *Deprecated* Deprecated due to confusion between physical inline directions and bidi / line-relative directions.
-    bool isLeftToRightDirection() const { return writingMode().isBidiLTR(); }
-
     // MARK: - Aggregates
 
-    inline Style::Animations& ensureAnimations();
-    inline Style::BackgroundLayers& ensureBackgroundLayers();
-    inline Style::MaskLayers& ensureMaskLayers();
-    inline Style::Transitions& ensureTransitions();
+    inline Style::Animations& ensureAnimations() LIFETIME_BOUND;
+    inline Style::BackgroundLayers& ensureBackgroundLayers() LIFETIME_BOUND;
+    inline Style::MaskLayers& ensureMaskLayers() LIFETIME_BOUND;
+    inline Style::Transitions& ensureTransitions() LIFETIME_BOUND;
+    inline Style::ScrollTimelines& ensureScrollTimelines() LIFETIME_BOUND;
+    inline Style::ViewTimelines& ensureViewTimelines() LIFETIME_BOUND;
 
-    inline const BorderData& border() const;
-    inline const BorderValue& borderBottom() const;
-    inline const BorderValue& borderLeft() const;
-    inline const BorderValue& borderRight() const;
-    inline const BorderValue& borderTop() const;
-    inline const Style::Animations& animations() const;
-    inline const Style::BackgroundLayers& backgroundLayers() const;
-    inline const Style::BorderImage& borderImage() const;
-    inline const Style::BorderRadius& borderRadii() const;
-    inline const Style::InsetBox& insetBox() const;
-    inline const Style::MarginBox& marginBox() const;
-    inline const Style::MaskBorder& maskBorder() const;
-    inline const Style::MaskLayers& maskLayers() const;
-    inline const Style::PaddingBox& paddingBox() const;
-    inline const Style::PerspectiveOrigin& perspectiveOrigin() const;
-    inline const Style::ScrollMarginBox& scrollMarginBox() const;
-    inline const Style::ScrollPaddingBox& scrollPaddingBox() const;
-    inline const Style::ScrollTimelines& scrollTimelines() const;
-    inline const Style::TransformOrigin& transformOrigin() const;
-    inline const Style::Transitions& transitions() const;
-    inline const Style::ViewTimelines& viewTimelines() const;
+    inline const BorderData& border() const LIFETIME_BOUND;
+    inline const BorderValue& borderBottom() const LIFETIME_BOUND;
+    inline const BorderValue& borderLeft() const LIFETIME_BOUND;
+    inline const BorderValue& borderRight() const LIFETIME_BOUND;
+    inline const BorderValue& borderTop() const LIFETIME_BOUND;
+    inline const Style::Animations& animations() const LIFETIME_BOUND;
+    inline const Style::BackgroundLayers& backgroundLayers() const LIFETIME_BOUND;
+    inline const Style::BorderImage& borderImage() const LIFETIME_BOUND;
+    inline const Style::BorderRadius& borderRadii() const LIFETIME_BOUND;
+    inline const Style::InsetBox& insetBox() const LIFETIME_BOUND;
+    inline const Style::MarginBox& marginBox() const LIFETIME_BOUND;
+    inline const Style::MaskBorder& maskBorder() const LIFETIME_BOUND;
+    inline const Style::MaskLayers& maskLayers() const LIFETIME_BOUND;
+    inline const Style::PaddingBox& paddingBox() const LIFETIME_BOUND;
+    inline const Style::PerspectiveOrigin& perspectiveOrigin() const LIFETIME_BOUND;
+    inline const Style::ScrollMarginBox& scrollMarginBox() const LIFETIME_BOUND;
+    inline const Style::ScrollPaddingBox& scrollPaddingBox() const LIFETIME_BOUND;
+    inline const Style::ScrollTimelines& scrollTimelines() const LIFETIME_BOUND;
+    inline const Style::TransformOrigin& transformOrigin() const LIFETIME_BOUND;
+    inline const Style::Transitions& transitions() const LIFETIME_BOUND;
+    inline const Style::ViewTimelines& viewTimelines() const LIFETIME_BOUND;
 
     inline void setBackgroundLayers(Style::BackgroundLayers&&);
     inline void setBorderImage(Style::BorderImage&&);
@@ -340,7 +335,7 @@ public:
     inline CursorType cursorType() const;
 
     // `@page size`
-    inline const Style::PageSize& pageSize() const;
+    inline const Style::PageSize& pageSize() const LIFETIME_BOUND;
     inline void setPageSize(Style::PageSize&&);
 
     // MARK: - Style reset utilities
@@ -355,33 +350,23 @@ public:
     inline void resetMargin();
     inline void resetPadding();
 
-#if ENABLE(TEXT_AUTOSIZING)
-    // MARK: - Text autosizing
-
-    uint32_t hashForTextAutosizing() const;
-    bool equalForTextAutosizing(const RenderStyle&) const;
-
-    bool isIdempotentTextAutosizingCandidate() const;
-    bool isIdempotentTextAutosizingCandidate(AutosizeStatus overrideStatus) const;
-#endif
-
     // MARK: - Logical Values
 
     // Logical Inset aliases
-    inline const Style::InsetEdge& logicalLeft() const;
-    inline const Style::InsetEdge& logicalRight() const;
-    inline const Style::InsetEdge& logicalTop() const;
-    inline const Style::InsetEdge& logicalBottom() const;
+    inline const Style::InsetEdge& logicalLeft() const LIFETIME_BOUND;
+    inline const Style::InsetEdge& logicalRight() const LIFETIME_BOUND;
+    inline const Style::InsetEdge& logicalTop() const LIFETIME_BOUND;
+    inline const Style::InsetEdge& logicalBottom() const LIFETIME_BOUND;
 
     // Logical Border (aggregate)
-    const BorderValue& borderBefore(const WritingMode) const;
-    const BorderValue& borderAfter(const WritingMode) const;
-    const BorderValue& borderStart(const WritingMode) const;
-    const BorderValue& borderEnd(const WritingMode) const;
-    inline const BorderValue& borderBefore() const;
-    inline const BorderValue& borderAfter() const;
-    inline const BorderValue& borderStart() const;
-    inline const BorderValue& borderEnd() const;
+    const BorderValue& NODELETE borderBefore(const WritingMode) const LIFETIME_BOUND;
+    const BorderValue& NODELETE borderAfter(const WritingMode) const LIFETIME_BOUND;
+    const BorderValue& NODELETE borderStart(const WritingMode) const LIFETIME_BOUND;
+    const BorderValue& NODELETE borderEnd(const WritingMode) const LIFETIME_BOUND;
+    inline const BorderValue& borderBefore() const LIFETIME_BOUND;
+    inline const BorderValue& borderAfter() const LIFETIME_BOUND;
+    inline const BorderValue& borderStart() const LIFETIME_BOUND;
+    inline const BorderValue& borderEnd() const LIFETIME_BOUND;
 
     // Logical Aspect Ratio
     inline Style::Number<CSS::Nonnegative> aspectRatioLogicalWidth() const;
@@ -390,11 +375,11 @@ public:
     inline BoxSizing boxSizingForAspectRatio() const;
 
     // Logical Grid
-    inline const Style::GridTrackSizes& gridAutoList(Style::GridTrackSizingDirection) const;
-    inline const Style::GridTemplateList& gridTemplateList(Style::GridTrackSizingDirection) const;
-    inline const Style::GridPosition& gridItemStart(Style::GridTrackSizingDirection) const;
-    inline const Style::GridPosition& gridItemEnd(Style::GridTrackSizingDirection) const;
-    inline const Style::GapGutter& gap(Style::GridTrackSizingDirection) const;
+    inline const Style::GridTrackSizes& gridAutoList(Style::GridTrackSizingDirection) const LIFETIME_BOUND;
+    inline const Style::GridTemplateList& gridTemplateList(Style::GridTrackSizingDirection) const LIFETIME_BOUND;
+    inline const Style::GridPosition& gridItemStart(Style::GridTrackSizingDirection) const LIFETIME_BOUND;
+    inline const Style::GridPosition& gridItemEnd(Style::GridTrackSizingDirection) const LIFETIME_BOUND;
+    inline const Style::GapGutter& gap(Style::GridTrackSizingDirection) const LIFETIME_BOUND;
 
     // MARK: - Derived Values
 
@@ -408,15 +393,14 @@ public:
 
     // MARK: - Used Values
 
-    String altFromContent() const;
-    const AtomString& hyphenString() const;
+    const AtomString& hyphenString() const LIFETIME_BOUND;
     float usedStrokeWidth(const IntSize& viewportSize) const;
     Color usedStrokeColor() const;
     Color usedStrokeColorApplyingColorFilter() const;
     inline PointerEvents usedPointerEvents() const;
     inline Visibility usedVisibility() const;
     inline UserModify usedUserModify() const;
-    WEBCORE_EXPORT UserSelect usedUserSelect() const;
+    WEBCORE_EXPORT UserSelect NODELETE usedUserSelect() const;
     Style::Contain usedContain() const;
     inline TransformStyle3D usedTransformStyle3D() const;
     inline float usedPerspective() const;
@@ -459,10 +443,8 @@ public:
     inline bool hasOutline() const;
     inline bool hasOutlineInVisualOverflow() const;
     inline bool hasPositionedMask() const;
-    inline bool hasScrollTimelines() const;
     inline bool hasUsedAppearance() const;
     inline bool hasUsedContentNone() const;
-    inline bool hasViewTimelines() const;
     inline bool hasExplicitlySetBorderRadius() const;
     inline bool hasPositiveStrokeWidth() const;
 
@@ -505,8 +487,8 @@ public:
 
     // MARK: - Underlying ComputedStyle
 
-    Style::ComputedStyle& computedStyle() { return m_computedStyle; }
-    const Style::ComputedStyle& computedStyle() const { return m_computedStyle; }
+    Style::ComputedStyle& computedStyle() LIFETIME_BOUND { return m_computedStyle; }
+    const Style::ComputedStyle& computedStyle() const LIFETIME_BOUND { return m_computedStyle; }
 
 private:
     friend class Style::DifferenceFunctions;
@@ -514,51 +496,12 @@ private:
     // This constructor is used to implement the replace operation.
     RenderStyle(RenderStyle&, RenderStyle&&);
 
-    const Style::NonInheritedData& nonInheritedData() const { return computedStyle().nonInheritedData(); }
-    const Style::ComputedStyle::NonInheritedFlags& nonInheritedFlags() const { return computedStyle().nonInheritedFlags(); }
-    const Style::InheritedRareData& inheritedRareData() const { return computedStyle().inheritedRareData(); }
-    const Style::InheritedData& inheritedData() const { return computedStyle().inheritedData(); }
-    const Style::ComputedStyle::InheritedFlags& inheritedFlags() const { return computedStyle().inheritedFlags(); }
-    const Style::SVGData& svgData() const { return computedStyle().svgData(); }
+    const Style::NonInheritedData& nonInheritedData() const LIFETIME_BOUND { return computedStyle().nonInheritedData(); }
+    const Style::ComputedStyle::NonInheritedFlags& nonInheritedFlags() const LIFETIME_BOUND { return computedStyle().nonInheritedFlags(); }
+    const Style::InheritedRareData& inheritedRareData() const LIFETIME_BOUND { return computedStyle().inheritedRareData(); }
+    const Style::InheritedData& inheritedData() const LIFETIME_BOUND { return computedStyle().inheritedData(); }
+    const Style::ComputedStyle::InheritedFlags& inheritedFlags() const LIFETIME_BOUND { return computedStyle().inheritedFlags(); }
+    const Style::SVGData& svgData() const LIFETIME_BOUND { return computedStyle().svgData(); }
 };
-
-// Map from computed style values (which take zoom into account) to web-exposed values, which are zoom-independent.
-inline int adjustForAbsoluteZoom(int, const RenderStyle&);
-inline float adjustFloatForAbsoluteZoom(float, const RenderStyle&);
-inline LayoutUnit adjustLayoutUnitForAbsoluteZoom(LayoutUnit, const RenderStyle&);
-inline LayoutSize adjustLayoutSizeForAbsoluteZoom(LayoutSize, const RenderStyle&);
-
-// Map from zoom-independent style values to computed style values (which take zoom into account).
-inline float applyZoom(float, const RenderStyle&);
-
-constexpr BorderStyle collapsedBorderStyle(BorderStyle);
-
-inline bool pseudoElementRendererIsNeeded(const RenderStyle*);
-inline bool isNonVisibleOverflow(Overflow);
-
-inline bool isVisibleToHitTesting(const RenderStyle&, const HitTestRequest&);
-
-inline bool shouldApplyLayoutContainment(const RenderStyle&, const Element&);
-inline bool shouldApplySizeContainment(const RenderStyle&, const Element&);
-inline bool shouldApplyInlineSizeContainment(const RenderStyle&, const Element&);
-inline bool shouldApplyStyleContainment(const RenderStyle&, const Element&);
-inline bool shouldApplyPaintContainment(const RenderStyle&, const Element&);
-inline bool isSkippedContentRoot(const RenderStyle&, const Element&);
-
-#if ENABLE(TEXT_AUTOSIZING)
-
-// MARK: - Text autosizing
-
-inline unsigned RenderStyle::hashForTextAutosizing() const
-{
-    return m_computedStyle.hashForTextAutosizing();
-}
-
-inline bool RenderStyle::equalForTextAutosizing(const RenderStyle& other) const
-{
-    return m_computedStyle.equalForTextAutosizing(other.m_computedStyle);
-}
-
-#endif // ENABLE(TEXT_AUTOSIZING)
 
 } // namespace WebCore

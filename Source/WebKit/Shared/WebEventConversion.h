@@ -75,9 +75,10 @@ WebCore::PlatformGestureEvent platform(const WebGestureEvent&);
 #endif
 
 WebCore::MouseEventInputSource platform(WebMouseEventInputSource);
+WebMouseEventInputSource kit(WebCore::MouseEventInputSource);
 
 WebCore::MouseButton platform(WebMouseEventButton);
-WebMouseEventButton kit(WebCore::MouseButton);
+WebMouseEventButton NODELETE kit(WebCore::MouseButton);
 
 WebCore::PlatformEvent::Type platform(WebEventType);
 WebEventType kit(WebCore::PlatformEvent::Type);

@@ -156,7 +156,7 @@ ALLOW_DEPRECATED_DECLARATIONS_END
 
 - (NSString *)description
 {
-    return [NSString stringWithFormat:@"<%@: %p; configuration = %@>", RetainPtr { NSStringFromClass(self.class) }.get(), self, protectedWrapper(_processPool->configuration()).get()];
+    return [NSString stringWithFormat:@"<%@: %p; configuration = %@>", RetainPtr { NSStringFromClass(self.class) }.get(), self, protect(wrapper(_processPool->configuration())).get()];
 }
 
 ALLOW_DEPRECATED_DECLARATIONS_BEGIN
@@ -266,9 +266,9 @@ ALLOW_DEPRECATED_IMPLEMENTATIONS_END
 
     Ref processPool = *_processPool;
     if (copy)
-        [processPool->ensureProtectedBundleParameters() setObject:copy.get() forKey:parameter];
+        [protect(processPool->ensureBundleParameters()) setObject:copy.get() forKey:parameter];
     else
-        [processPool->ensureProtectedBundleParameters() removeObjectForKey:parameter];
+        [protect(processPool->ensureBundleParameters()) removeObjectForKey:parameter];
 
     RetainPtr<NSData> data = keyedArchiver.get().encodedData;
     processPool->sendToAllProcesses(Messages::WebProcess::SetInjectedBundleParameter(parameter, span(data.get())));
@@ -287,7 +287,7 @@ ALLOW_DEPRECATED_IMPLEMENTATIONS_END
     }
 
     Ref processPool = *_processPool;
-    [processPool->ensureProtectedBundleParameters() setValuesForKeysWithDictionary:copy.get()];
+    [protect(processPool->ensureBundleParameters()) setValuesForKeysWithDictionary:copy.get()];
 
     RetainPtr<NSData> data = keyedArchiver.get().encodedData;
     processPool->sendToAllProcesses(Messages::WebProcess::SetInjectedBundleParameters(span(data.get())));
@@ -353,7 +353,7 @@ ALLOW_DEPRECATED_IMPLEMENTATIONS_END
 {
     if (directory && ![directory isFileURL])
         [NSException raise:NSInvalidArgumentException format:@"%@ is not a file URL", directory];
-    _processPool->setJavaScriptConfigurationDirectory(directory.path);
+    protect(*_processPool)->setJavaScriptConfigurationDirectory(directory.path);
 }
 
 - (void)_addSupportedPlugin:(NSString *) domain named:(NSString *) name withMimeTypes: (NSSet<NSString *> *) nsMimeTypes withExtensions: (NSSet<NSString *> *) nsExtensions
@@ -481,6 +481,11 @@ ALLOW_DEPRECATED_IMPLEMENTATIONS_END
     return count;
 }
 
+- (NSUInteger)_prewarmedProcessCountLimit
+{
+    return protect(*_processPool)->prewarmedProcessCountLimit();
+}
+
 - (size_t)_webPageContentProcessCount
 {
     auto result = _processPool->processes().size();
@@ -545,6 +550,11 @@ ALLOW_DEPRECATED_IMPLEMENTATIONS_END
 + (void)_crashOnMessageCheckFailureForTesting
 {
     IPC::Connection::setShouldCrashOnMessageCheckFailure(true);
+}
+
++ (void)_forceUseSharedMemoryForSendingForTesting:(BOOL)force
+{
+    IPC::Connection::setForceUseSharedMemoryForSendingForTesting(force);
 }
 
 + (void)_setLinkedOnOrAfterEverything
@@ -742,7 +752,7 @@ ALLOW_DEPRECATED_IMPLEMENTATIONS_END
 @synthesize totalSystemCPUTime = _totalSystemCPUTime;
 @synthesize physicalFootprint = _physicalFootprint;
 
-static _WKProcessState processStateFromThrottleState(WebKit::ProcessThrottleState state)
+static _WKProcessState NODELETE processStateFromThrottleState(WebKit::ProcessThrottleState state)
 {
     switch (state) {
     case WebKit::ProcessThrottleState::Foreground:

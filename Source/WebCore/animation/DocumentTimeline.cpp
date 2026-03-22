@@ -70,7 +70,7 @@ DocumentTimeline::DocumentTimeline(Document& document, Seconds originTime)
     , m_document(document)
     , m_originTime(originTime)
 {
-    document.ensureCheckedTimelinesController()->addTimeline(*this);
+    protect(document.ensureTimelinesController())->addTimeline(*this);
 }
 
 DocumentTimeline::~DocumentTimeline() = default;
@@ -419,7 +419,7 @@ void DocumentTimeline::scheduleAcceleratedEffectStackUpdate()
 
 void DocumentTimeline::animationAcceleratedRunningStateDidChange(WebAnimation& animation)
 {
-    m_acceleratedAnimationsPendingRunningStateChange.add(&animation);
+    m_acceleratedAnimationsPendingRunningStateChange.add(animation);
 
     if (shouldRunUpdateAnimationsAndSendEventsIgnoringSuspensionState())
         scheduleAnimationResolution();

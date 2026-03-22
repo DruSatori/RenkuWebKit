@@ -70,7 +70,7 @@ public:
 
     unsigned computeSpecificity() const;
     std::array<uint8_t, 3> computeSpecificityTuple() const;
-    unsigned specificityForPage() const;
+    unsigned NODELETE specificityForPage() const;
 
     enum class VisitFunctionalPseudoClasses { No, Yes };
     enum class VisitOnlySubject { No, Yes };
@@ -126,7 +126,7 @@ public:
     enum AttributeMatchType { CaseSensitive, CaseInsensitive };
 
     // Maps from the selector pseudo-element type to the style type. Only pseudo-elements that are not element-backed have a type in style.
-    static std::optional<PseudoElementType> stylePseudoElementTypeFor(PseudoElement);
+    static std::optional<PseudoElementType> NODELETE stylePseudoElementTypeFor(PseudoElement);
     static bool isPseudoClassEnabled(PseudoClass, const CSSSelectorParserContext&);
     static bool isPseudoElementEnabled(PseudoElement, StringView, const CSSSelectorParserContext&);
     static std::optional<PseudoElement> parsePseudoElementName(StringView, const CSSSelectorParserContext&);
@@ -144,27 +144,27 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
     const CSSSelector* precedingInComplexSelector() const { return m_isFirstInComplexSelector ? nullptr : this + 1; }
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 
-    const CSSSelector* firstInCompound() const;
-    const CSSSelector* lastInCompound() const;
-    const CSSSelector* precedingInCompound() const;
+    const CSSSelector* NODELETE firstInCompound() const;
+    const CSSSelector* NODELETE lastInCompound() const;
+    const CSSSelector* NODELETE precedingInCompound() const;
 
-    const QualifiedName& tagQName() const;
-    const AtomString& tagLowercaseLocalName() const;
+    const QualifiedName& tagQName() const LIFETIME_BOUND;
+    const AtomString& tagLowercaseLocalName() const LIFETIME_BOUND;
 
-    const AtomString& value() const;
-    const AtomString& serializingValue() const;
-    const QualifiedName& attribute() const;
-    const AtomString& argument() const { return m_hasRareData ? m_data.rareData->argument : nullAtom(); }
+    const AtomString& value() const LIFETIME_BOUND;
+    const AtomString& serializingValue() const LIFETIME_BOUND;
+    const QualifiedName& attribute() const LIFETIME_BOUND;
+    const AtomString& argument() const LIFETIME_BOUND { return m_hasRareData ? m_data.rareData->argument : nullAtom(); }
     bool attributeValueMatchingIsCaseInsensitive() const;
-    const FixedVector<int>* integerList() const { return m_hasRareData ? std::get_if<FixedVector<int>>(&m_data.rareData->argumentList) : nullptr; }
-    const FixedVector<AtomString>* stringList() const { return m_hasRareData ? std::get_if<FixedVector<AtomString>>(&m_data.rareData->argumentList) : nullptr; }
-    const FixedVector<PossiblyQuotedIdentifier>* langList() const { return m_hasRareData ? std::get_if<FixedVector<PossiblyQuotedIdentifier>>(&m_data.rareData->argumentList) : nullptr; }
-    const CSSSelectorList* selectorList() const { return m_hasRareData ? m_data.rareData->selectorList.get() : nullptr; }
-    CSSSelectorList* selectorList() { return m_hasRareData ? m_data.rareData->selectorList.get() : nullptr; }
+    const FixedVector<int>* integerList() const LIFETIME_BOUND { return m_hasRareData ? std::get_if<FixedVector<int>>(&m_data.rareData->argumentList) : nullptr; }
+    const FixedVector<AtomString>* stringList() const LIFETIME_BOUND { return m_hasRareData ? std::get_if<FixedVector<AtomString>>(&m_data.rareData->argumentList) : nullptr; }
+    const FixedVector<PossiblyQuotedIdentifier>* langList() const LIFETIME_BOUND { return m_hasRareData ? std::get_if<FixedVector<PossiblyQuotedIdentifier>>(&m_data.rareData->argumentList) : nullptr; }
+    const CSSSelectorList* selectorList() const LIFETIME_BOUND { return m_hasRareData ? m_data.rareData->selectorList.get() : nullptr; }
+    CSSSelectorList* selectorList() LIFETIME_BOUND { return m_hasRareData ? m_data.rareData->selectorList.get() : nullptr; }
 
-    bool matchNth(int count) const;
-    int nthA() const;
-    int nthB() const;
+    bool NODELETE matchNth(int count) const;
+    int NODELETE nthA() const;
+    int NODELETE nthB() const;
 
     bool hasDescendantRelation() const { return relation() == Relation::DescendantSpace; }
     bool hasDescendantOrChildRelation() const { return relation() == Relation::Child || hasDescendantRelation(); }
@@ -176,8 +176,8 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
     bool matchesPseudoElement() const;
     bool isSiblingSelector() const;
     bool isAttributeSelector() const;
-    bool isHostPseudoClass() const;
-    bool isScopePseudoClass() const;
+    bool NODELETE isHostPseudoClass() const;
+    bool NODELETE isScopePseudoClass() const;
 
     Relation relation() const { return static_cast<Relation>(m_relation); }
     Match match() const { return static_cast<Match>(m_match); }
@@ -220,8 +220,8 @@ private:
     void setForPage() { m_isForPage = true; }
     void setImplicit() { m_isImplicit = true; }
 
-    unsigned m_relation : 4 { enumToUnderlyingType(Relation::DescendantSpace) };
-    mutable unsigned m_match : 5 { enumToUnderlyingType(Match::Unknown) };
+    unsigned m_relation : 4 { std::to_underlying(Relation::DescendantSpace) };
+    mutable unsigned m_match : 5 { std::to_underlying(Match::Unknown) };
     mutable unsigned m_pseudoType : 8 { 0 }; // PseudoType.
     // 18 bits
 
@@ -248,7 +248,7 @@ private:
 
         bool equals(const RareData&) const;
 
-        bool matchNth(int count);
+        bool NODELETE matchNth(int count);
 
         // For quirks mode, class and id are case-insensitive. In the case where uppercase
         // letters are used in quirks mode, |m_matchingValue| holds the lowercase class/id
@@ -335,7 +335,7 @@ inline bool isLogicalCombinationPseudoClass(CSSSelector::PseudoClass pseudoClass
     }
 }
 
-bool isElementBackedPseudoElement(CSSSelector::PseudoElement);
+bool NODELETE isElementBackedPseudoElement(CSSSelector::PseudoElement);
 
 inline bool CSSSelector::isSiblingSelector() const
 {
@@ -390,7 +390,7 @@ inline CSSSelector::CSSSelector(CSSSelector&& other)
 {
     other.m_data.value = nullptr;
     other.m_hasRareData = false;
-    other.m_match = enumToUnderlyingType(Match::Unknown);
+    other.m_match = std::to_underlying(Match::Unknown);
 }
 
 inline CSSSelector& CSSSelector::operator=(CSSSelector&& other)
@@ -459,7 +459,7 @@ inline auto CSSSelector::pseudoClass() const -> PseudoClass
 
 inline void CSSSelector::setPseudoClass(PseudoClass pseudoClass)
 {
-    m_pseudoType = enumToUnderlyingType(pseudoClass);
+    m_pseudoType = std::to_underlying(pseudoClass);
     ASSERT(static_cast<PseudoClass>(m_pseudoType) == pseudoClass);
 }
 
@@ -471,7 +471,7 @@ inline auto CSSSelector::pseudoElement() const -> PseudoElement
 
 inline void CSSSelector::setPseudoElement(PseudoElement pseudoElement)
 {
-    m_pseudoType = enumToUnderlyingType(pseudoElement);
+    m_pseudoType = std::to_underlying(pseudoElement);
     ASSERT(static_cast<PseudoElement>(m_pseudoType) == pseudoElement);
 }
 
@@ -483,18 +483,18 @@ inline auto CSSSelector::pagePseudoClass() const -> PagePseudoClass
 
 inline void CSSSelector::setPagePseudoClass(PagePseudoClass pagePseudoClass)
 {
-    m_pseudoType = enumToUnderlyingType(pagePseudoClass);
+    m_pseudoType = std::to_underlying(pagePseudoClass);
     ASSERT(static_cast<PagePseudoClass>(m_pseudoType) == pagePseudoClass);
 }
 
 inline void CSSSelector::setRelation(Relation relation)
 {
-    m_relation = enumToUnderlyingType(relation);
+    m_relation = std::to_underlying(relation);
 }
 
 inline void CSSSelector::setMatch(Match match)
 {
-    m_match = enumToUnderlyingType(match);
+    m_match = std::to_underlying(match);
 }
 
 } // namespace WebCore

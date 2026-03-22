@@ -43,6 +43,12 @@ public:
     // This is used so that rubber banding does not obscure banner view overlays.
     bool startRubberBandAnimation(const FloatSize& initialVelocity, const FloatSize& initialOverscroll, const FloatSize& targetOverscroll = { });
 
+    bool startRubberBandAnimationWithElapsedTime(const FloatSize& initialVelocity, const FloatSize& initialOverscroll, Seconds alreadyElapsed, const FloatSize& targetOverscroll = { });
+
+    const FloatSize& initialVelocity() const LIFETIME_BOUND { return m_initialVelocity; }
+    const FloatSize& initialOverscroll() const LIFETIME_BOUND { return m_initialOverscroll; }
+    const FloatSize& targetOverscroll() const LIFETIME_BOUND { return m_targetOverscroll; }
+
 private:
     void updateScrollExtents() final;
     void serviceAnimation(MonotonicTime) final;

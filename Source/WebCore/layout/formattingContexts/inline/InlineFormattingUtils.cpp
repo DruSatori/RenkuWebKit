@@ -49,13 +49,18 @@ InlineFormattingUtils::InlineFormattingUtils(const InlineFormattingContext& inli
 {
 }
 
-InlineLayoutUnit InlineFormattingUtils::logicalTopForNextLine(const LineLayoutResult& lineLayoutResult, const InlineRect& lineLogicalRect, const FloatingContext& floatingContext, const BlockLayoutState::MarginState& marginState) const
+InlineLayoutUnit InlineFormattingUtils::logicalTopForNextLine(const LineLayoutResult& lineLayoutResult, const InlineRect& lineLogicalRect, const FloatingContext& floatingContext) const
 {
     auto didManageToPlaceInlineContentOrFloat = !lineLayoutResult.inlineItemRange.isEmpty();
     if (didManageToPlaceInlineContentOrFloat) {
         auto logicalTopCandidateByContent = [&] {
             // Normally the next line's logical top is the previous line's logical bottom, but when the line ends
             // with the clear property set, the next line needs to clear the existing floats.
+            if (!lineLayoutResult.hasContentfulInFlowContent() && lineLayoutResult.floatContent.placedFloats.isEmpty()) {
+                // We didn't manage to put any contentful inflow box on the last line, so next line should just be where the last one was.
+                // Normally line's bottom matches initial top (no content!) but block-in-inline's margin may push the line down.
+                return lineLayoutResult.lineGeometry.initialLogicalTopLeft.y();
+            }
             if (!lineLayoutResult.hasContentfulInlineContent())
                 return lineLogicalRect.bottom();
             CheckedRef lastRunLayoutBox = lineLayoutResult.runs.last().layoutBox();
@@ -66,7 +71,7 @@ InlineLayoutUnit InlineFormattingUtils::logicalTopForNextLine(const LineLayoutRe
                 return lineLogicalRect.bottom();
             return std::max(lineLogicalRect.bottom(), InlineLayoutUnit(blockAxisPositionWithClearance->position));
         };
-        return logicalTopCandidateByContent() + marginState.contentOffsetAfterSelfCollapsingBlock;
+        return logicalTopCandidateByContent();
     }
 
     auto intrusiveFloatBottom = [&]() -> std::optional<InlineLayoutUnit> {
@@ -98,22 +103,6 @@ InlineLayoutUnit InlineFormattingUtils::logicalTopForNextLine(const LineLayoutRe
         return *firstAvailableVerticalPosition;
     // Do not get stuck on the same vertical position even when we find ourselves in this unexpected state.
     return ceil(nextafter(lineLogicalRect.bottom(), std::numeric_limits<float>::max()));
-}
-
-ContentWidthAndMargin InlineFormattingUtils::inlineBlockContentWidthAndMargin(const Box&, const HorizontalConstraints&, const OverriddenHorizontalValues&) const
-{
-    ASSERT_NOT_IMPLEMENTED_YET();
-    // 10.3.9 'Inline-block', non-replaced elements in normal flow
-    // 10.3.10 'Inline-block', replaced elements in normal flow
-    return { };
-}
-
-ContentHeightAndMargin InlineFormattingUtils::inlineBlockContentHeightAndMargin(const Box&, const HorizontalConstraints&, const OverriddenVerticalValues&) const
-{
-    ASSERT_NOT_IMPLEMENTED_YET();
-    // 10.6.2 Inline replaced elements, block-level replaced elements in normal flow, 'inline-block' replaced elements in normal flow and floating replaced elements
-    // 10.6.6 Complicated cases
-    return { };
 }
 
 bool InlineFormattingUtils::inlineLevelBoxAffectsLineBox(const InlineLevelBox& inlineLevelBox) const
@@ -332,7 +321,7 @@ InlineLayoutUnit InlineFormattingUtils::inlineItemWidth(const InlineItem& inline
     if (inlineItem.isInlineBoxEnd())
         return boxGeometry.marginEnd() + boxGeometry.borderEnd() + boxGeometry.paddingEnd();
 
-    if (inlineItem.isOpaque())
+    if (inlineItem.isOutOfFlow())
         return { };
 
     if (inlineItem.isBlock())
@@ -487,7 +476,7 @@ size_t InlineFormattingUtils::nextWrapOpportunity(size_t startIndex, const Inlin
             // Need to see what comes next to decide.
             continue;
         }
-        if (currentItem.isOpaque()) {
+        if (currentItem.isOutOfFlow()) {
             // This item is invisible to line breaking. Need to pretend it's not here.
             continue;
         }
@@ -539,7 +528,7 @@ size_t InlineFormattingUtils::nextWrapOpportunity(size_t startIndex, const Inlin
             // Soft wrap opportunity is at the first inline box that encloses the trailing content.
             for (auto candidateIndex = start + 1; candidateIndex < end; ++candidateIndex) {
                 auto& inlineItem = inlineItemList[candidateIndex];
-                ASSERT(inlineItem.isInlineBoxStartOrEnd() || inlineItem.isOpaque());
+                ASSERT(inlineItem.isInlineBoxStartOrEnd() || inlineItem.isOutOfFlow());
                 if (inlineItem.isInlineBoxStart())
                     inlineBoxStack.append({ &inlineItem.layoutBox(), candidateIndex });
                 else if (inlineItem.isInlineBoxEnd() && !inlineBoxStack.isEmpty())
@@ -625,7 +614,7 @@ std::optional<LineLayoutResult::InlineContentEnding> InlineFormattingUtils::inli
 
     for (auto& run : lineContent.runs | std::views::reverse) {
         ASSERT(!run.isBlock());
-        if (run.isOpaque())
+        if (run.isOutOfFlow())
             continue;
         if (run.isLineBreak())
             return { LineLayoutResult::InlineContentEnding::LineBreak };

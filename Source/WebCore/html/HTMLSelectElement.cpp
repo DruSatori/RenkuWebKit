@@ -95,7 +95,7 @@ static const AtomString& buttonSlotName()
     return buttonSlot;
 }
 
-static bool isFirstElementChildButton(const Node& child)
+static bool NODELETE isFirstElementChildButton(const Node& child)
 {
     return is<HTMLButtonElement>(child) && !child.previousElementSibling();
 }
@@ -103,7 +103,7 @@ static bool isFirstElementChildButton(const Node& child)
 class SelectSlotAssignment final : public NamedSlotAssignment {
 private:
     void hostChildElementDidChange(const Element&, ShadowRoot&) final;
-    const AtomString& slotNameForHostChild(const Node&) const final;
+    const AtomString& NODELETE slotNameForHostChild(const Node&) const final;
 };
 
 void SelectSlotAssignment::hostChildElementDidChange(const Element& childElement, ShadowRoot& shadowRoot)
@@ -116,7 +116,7 @@ void SelectSlotAssignment::hostChildElementDidChange(const Element& childElement
         didChangeSlot(NamedSlotAssignment::defaultSlotName(), shadowRoot);
 }
 
-const AtomString& SelectSlotAssignment::slotNameForHostChild(const Node& child) const
+SUPPRESS_NODELETE const AtomString& SelectSlotAssignment::slotNameForHostChild(const Node& child) const
 {
     return isFirstElementChildButton(child) ? buttonSlotName() : NamedSlotAssignment::defaultSlotName();
 }
@@ -207,7 +207,7 @@ HTMLSelectElement* HTMLSelectElement::findOwnerSelect(ContainerNode* startNode, 
             return nullptr;
         return findOwnerSelect(startNode->parentNode(), ExcludeOptGroup::Yes);
     }
-    if (is<HTMLDataListElement>(*startNode) || is<HTMLHRElement>(*startNode) || is<HTMLOptionElement>(*startNode))
+    if (isAnyOf<HTMLDataListElement, HTMLHRElement, HTMLOptionElement>(*startNode))
         return nullptr;
     return findOwnerSelect(startNode->parentNode(), excludeOptGroup);
 }
@@ -339,8 +339,11 @@ bool HTMLSelectElement::usesBaseAppearancePicker() const
 
     ASSERT(document().settings().htmlEnhancedSelectEnabled());
 
-    CheckedPtr computedStyle = popover->computedStyle();
-    return computedStyle && computedStyle->usedAppearance() == StyleAppearance::Base;
+    if (CheckedPtr style = existingComputedStyle(); !style || style->usedAppearance() != StyleAppearance::Base)
+        return false;
+
+    CheckedPtr pickerStyle = popover->computedStyle();
+    return pickerStyle && pickerStyle->usedAppearance() == StyleAppearance::Base;
 }
 
 SelectPopoverElement* HTMLSelectElement::pickerPopoverElement() const
@@ -356,6 +359,62 @@ void HTMLSelectElement::hidePickerPopoverElement()
 
     setPopupIsVisible(false);
     popover->hidePopover();
+}
+
+static inline auto navigationKeyIdentifiersForWritingMode(const RenderElement* renderer) -> HTMLSelectElement::NavigationKeyIdentifiers
+{
+    bool isHorizontalWritingMode = renderer ? renderer->writingMode().isHorizontal() : true;
+    bool isBlockFlipped = renderer ? renderer->writingMode().isBlockFlipped() : false;
+
+    auto next = isHorizontalWritingMode ? "Down"_s : "Right"_s;
+    auto previous = isHorizontalWritingMode ? "Up"_s : "Left"_s;
+    if (isBlockFlipped)
+        std::swap(next, previous);
+
+    return { next, previous };
+}
+
+auto HTMLSelectElement::pickerNavigationKeyIdentifiers() const -> NavigationKeyIdentifiers
+{
+    RefPtr popover = m_popover;
+    CheckedPtr renderer = popover ? popover->renderer() : nullptr;
+    return navigationKeyIdentifiersForWritingMode(renderer);
+}
+
+int HTMLSelectElement::computeNavigationIndex(const String& keyIdentifier, int currentListIndex, NavigationKeyIdentifiers navKeys) const
+{
+    // Primary axis (writing-mode aware block direction).
+    if (keyIdentifier == navKeys.next)
+        return nextSelectableListIndex(currentListIndex);
+    if (keyIdentifier == navKeys.previous)
+        return previousSelectableListIndex(currentListIndex);
+
+    // Secondary axis (the other pair of arrow keys, for convenience).
+    bool primaryIsVertical = (navKeys.next == "Down"_s || navKeys.next == "Up"_s);
+    if (primaryIsVertical) {
+        // Primary is Down/Up, secondary is Right/Left.
+        if (keyIdentifier == "Right"_s)
+            return nextSelectableListIndex(currentListIndex);
+        if (keyIdentifier == "Left"_s)
+            return previousSelectableListIndex(currentListIndex);
+    } else {
+        // Primary is Right/Left, secondary is Down/Up.
+        if (keyIdentifier == "Down"_s)
+            return nextSelectableListIndex(currentListIndex);
+        if (keyIdentifier == "Up"_s)
+            return previousSelectableListIndex(currentListIndex);
+    }
+
+    if (keyIdentifier == "Home"_s)
+        return firstSelectableListIndex();
+    if (keyIdentifier == "End"_s)
+        return lastSelectableListIndex();
+    if (keyIdentifier == "PageDown"_s)
+        return nextValidIndex(currentListIndex, SkipDirection::Forwards, 3);
+    if (keyIdentifier == "PageUp"_s)
+        return nextValidIndex(currentListIndex, SkipDirection::Backwards, 3);
+
+    return -1;
 }
 
 int HTMLSelectElement::activeSelectionStartListIndex() const
@@ -504,10 +563,12 @@ bool HTMLSelectElement::childShouldCreateRenderer(const Node& child) const
     if (!HTMLFormControlElement::childShouldCreateRenderer(child))
         return false;
     if (!usesMenuList())
-        return is<HTMLOptionElement>(child) || is<HTMLOptGroupElement>(child) || validationMessageShadowTreeContains(child);
+        return isAnyOf<HTMLOptionElement, HTMLOptGroupElement>(child) || validationMessageShadowTreeContains(child);
     if (child.isInShadowTree() && child.containingShadowRoot() == userAgentShadowRoot())
         return true;
     if (isFirstElementChildButton(child))
+        return true;
+    if (child.isBeforePseudoElement() || child.isAfterPseudoElement())
         return true;
     if (usesBaseAppearancePicker())
         return true;
@@ -720,10 +781,15 @@ int HTMLSelectElement::nextValidIndex(int listIndex, SkipDirection direction, in
     int lastGoodIndex = listIndex;
     int size = listItems.size();
     int step = direction == SkipDirection::Forwards ? 1 : -1;
+    bool isBaseSelectPicker = usesBaseAppearancePicker();
     for (listIndex += step; listIndex >= 0 && listIndex < size; listIndex += step) {
         --skip;
         RefPtr listItem = listItems[listIndex].get();
         if (!listItem->isDisabledFormControl() && is<HTMLOptionElement>(*listItem)) {
+            if (isBaseSelectPicker && !listItem->isFocusable()) {
+                // Skip hidden options.
+                continue;
+            }
             lastGoodIndex = listIndex;
             if (skip <= 0)
                 break;
@@ -1019,10 +1085,7 @@ void HTMLSelectElement::recalcListItems(bool updateSelectedStates, AllowStyleInv
                         optGroupIt.traverseNextSkippingChildren();
                         continue;
                     }
-                    if (is<HTMLOptGroupElement>(optGroupDescendant)
-                        || is<HTMLDataListElement>(optGroupDescendant)
-                        || is<HTMLSelectElement>(optGroupDescendant)
-                        || is<HTMLHRElement>(optGroupDescendant)) {
+                    if (isAnyOf<HTMLOptGroupElement, HTMLDataListElement, HTMLSelectElement, HTMLHRElement>(optGroupDescendant)) {
                         optGroupIt.traverseNextSkippingChildren();
                         continue;
                     }
@@ -1036,7 +1099,7 @@ void HTMLSelectElement::recalcListItems(bool updateSelectedStates, AllowStyleInv
                 it.traverseNextSkippingChildren();
                 continue;
             }
-            if (is<HTMLDataListElement>(descendant) || is<HTMLSelectElement>(descendant)) {
+            if (isAnyOf<HTMLDataListElement, HTMLSelectElement>(descendant)) {
                 it.traverseNextSkippingChildren();
                 continue;
             }
@@ -1354,12 +1417,8 @@ bool HTMLSelectElement::platformHandleKeydownEvent(KeyboardEvent* event)
             if (!renderer() || !usesMenuList())
                 return true;
 
-            // Save the selection so it can be compared to the new selection
-            // when dispatching change events during selectOption, which
-            // gets called from RenderMenuList::valueChanged, which gets called
-            // after the user makes a selection from the menu.
-            saveLastSelection();
-            showPickerInternal(); // showPickerInternal() may run JS and cause the renderer to get destroyed.
+            openPickerForUserInteraction();
+
             event->setDefaultHandled();
         }
         return true;
@@ -1376,9 +1435,17 @@ void HTMLSelectElement::menuListDefaultEventHandler(Event& event)
     ASSERT(usesMenuList());
 
     auto& eventNames = WebCore::eventNames();
+
+    bool isBaseSelectPicker = usesBaseAppearancePicker();
+    bool popoverOpen = isBaseSelectPicker && m_popover && protect(m_popover)->isPopoverShowing();
+
     if (event.type() == eventNames.keydownEvent) {
         RefPtr keyboardEvent = dynamicDowncast<KeyboardEvent>(event);
         if (!keyboardEvent)
+            return;
+
+        // When popover is open in base-select mode, let focused option handle navigation.
+        if (popoverOpen)
             return;
 
         if (platformHandleKeydownEvent(keyboardEvent.get()))
@@ -1393,7 +1460,6 @@ void HTMLSelectElement::menuListDefaultEventHandler(Event& event)
         }
 
         const String& keyIdentifier = keyboardEvent->keyIdentifier();
-        bool handled = true;
         auto& listItems = this->listItems();
         int listIndex = optionToListIndex(selectedIndex());
 
@@ -1404,26 +1470,16 @@ void HTMLSelectElement::menuListDefaultEventHandler(Event& event)
                 return;
         }
 
-        if (keyIdentifier == "Down"_s || keyIdentifier == "Right"_s)
-            listIndex = nextValidIndex(listIndex, SkipDirection::Forwards, 1);
-        else if (keyIdentifier == "Up"_s || keyIdentifier == "Left"_s)
-            listIndex = nextValidIndex(listIndex, SkipDirection::Backwards, 1);
-        else if (keyIdentifier == "PageDown"_s)
-            listIndex = nextValidIndex(listIndex, SkipDirection::Forwards, 3);
-        else if (keyIdentifier == "PageUp"_s)
-            listIndex = nextValidIndex(listIndex, SkipDirection::Backwards, 3);
-        else if (keyIdentifier == "Home"_s)
-            listIndex = nextValidIndex(-1, SkipDirection::Forwards, 1);
-        else if (keyIdentifier == "End"_s)
-            listIndex = nextValidIndex(listItems.size(), SkipDirection::Backwards, 1);
-        else
-            handled = false;
+        // Menulist uses Down/Up for navigation; Right/Left are also accepted.
+        listIndex = computeNavigationIndex(keyIdentifier, listIndex, { "Down"_s, "Up"_s });
+        if (listIndex < 0)
+            return;
 
-        if (handled && static_cast<size_t>(listIndex) < listItems.size())
+        if (static_cast<size_t>(listIndex) < listItems.size())
             selectOption(listToOptionIndex(listIndex), { SelectOptionFlag::DeselectOtherOptions, SelectOptionFlag::DispatchChangeEvent, SelectOptionFlag::UserDriven });
 
-        if (handled)
-            keyboardEvent->setDefaultHandled();
+        keyboardEvent->setDefaultHandled();
+        return;
     }
 
     // Use key press event here since sending simulated mouse events
@@ -1431,6 +1487,10 @@ void HTMLSelectElement::menuListDefaultEventHandler(Event& event)
     if (event.type() == eventNames.keypressEvent) {
         RefPtr keyboardEvent = dynamicDowncast<KeyboardEvent>(event);
         if (!keyboardEvent)
+            return;
+
+        // When popover is open in base-select mode, let focused option handle key presses.
+        if (popoverOpen)
             return;
 
         int keyCode = keyboardEvent->keyCode();
@@ -1452,12 +1512,8 @@ void HTMLSelectElement::menuListDefaultEventHandler(Event& event)
                 if (!renderer() || !usesMenuList())
                     return;
 
-                // Save the selection so it can be compared to the new selection
-                // when dispatching change events during selectOption, which
-                // gets called from RenderMenuList::valueChanged, which gets called
-                // after the user makes a selection from the menu.
-                saveLastSelection();
-                showPickerInternal(); // showPickerInternal() may run JS and cause the renderer to get destroyed.
+                openPickerForUserInteraction();
+
                 handled = true;
             }
         } else if (RenderTheme::singleton().popsMenuByArrowKeys()) {
@@ -1469,12 +1525,8 @@ void HTMLSelectElement::menuListDefaultEventHandler(Event& event)
                 if (!renderer() || !usesMenuList())
                     return;
 
-                // Save the selection so it can be compared to the new selection
-                // when dispatching change events during selectOption, which
-                // gets called from RenderMenuList::valueChanged, which gets called
-                // after the user makes a selection from the menu.
-                saveLastSelection();
-                showPickerInternal(); // showPickerInternal() may run JS and cause the renderer to get destroyed.
+                openPickerForUserInteraction();
+
                 handled = true;
             } else if (keyCode == '\r') {
                 if (RefPtr form = this->form())
@@ -1486,25 +1538,44 @@ void HTMLSelectElement::menuListDefaultEventHandler(Event& event)
 
         if (handled)
             keyboardEvent->setDefaultHandled();
+        return;
     }
 
     if (RefPtr mouseEvent = dynamicDowncast<MouseEvent>(event); event.type() == eventNames.mousedownEvent && mouseEvent && mouseEvent->button() == MouseButton::Left) {
         focus();
-#if !PLATFORM(IOS_FAMILY)
         protect(document())->updateStyleIfNeeded();
-
-        if (renderer() && usesMenuList()) {
-            ASSERT(usesBaseAppearancePicker() || !m_popupIsVisible);
-            // Save the selection so it can be compared to the new
-            // selection when we call onChange during selectOption,
-            // which gets called from RenderMenuList::valueChanged,
-            // which gets called after the user makes a selection from
-            // the menu.
-            saveLastSelection();
-            showPickerInternal(); // showPickerInternal() may run JS and cause the renderer to get destroyed.
-        }
+#if !PLATFORM(IOS_FAMILY)
+        if (!renderer() || !usesMenuList()) {
+#else
+        if (!usesBaseAppearancePicker()) {
 #endif
+            event.setDefaultHandled();
+            return;
+        }
+        ASSERT(usesBaseAppearancePicker() || !m_popupIsVisible);
+        if (m_popupIsVisible) {
+            bool clickedInsidePopover = [&] {
+                RefPtr popover = m_popover;
+                if (!popover)
+                    return false;
+                RefPtr targetNode = dynamicDowncast<Node>(event.target());
+                if (!targetNode)
+                    return false;
+                for (RefPtr element = dynamicDowncast<Element>(targetNode); element; element = element->parentElementInComposedTree()) {
+                    if (element == popover)
+                        return true;
+                    if (element == this)
+                        return false;
+                }
+                return false;
+            }();
+            if (!clickedInsidePopover)
+                hidePickerPopoverElement();
+        } else
+            openPickerForUserInteraction();
+
         event.setDefaultHandled();
+        return;
     }
 
 #if !PLATFORM(IOS_FAMILY)
@@ -1644,13 +1715,7 @@ void HTMLSelectElement::listBoxDefaultEventHandler(Event& event)
             return;
 
         CheckedPtr renderer = this->renderer();
-        bool isHorizontalWritingMode = renderer ? renderer->writingMode().isHorizontal() : true;
-        bool isBlockFlipped = renderer ? renderer->writingMode().isBlockFlipped() : false;
-
-        auto nextKeyIdentifier = isHorizontalWritingMode ? "Down"_s : "Right"_s;
-        auto previousKeyIdentifier = isHorizontalWritingMode ? "Up"_s : "Left"_s;
-        if (isBlockFlipped)
-            std::swap(nextKeyIdentifier, previousKeyIdentifier);
+        auto [nextKeyIdentifier, previousKeyIdentifier] = navigationKeyIdentifiersForWritingMode(renderer);
 
         const String& keyIdentifier = keyboardEvent->keyIdentifier();
 
@@ -1824,12 +1889,17 @@ String HTMLSelectElement::optionAtIndex(int index) const
 
 void HTMLSelectElement::typeAheadFind(KeyboardEvent& event)
 {
-    int index = m_typeAhead.handleEvent(&event, TypeAhead::MatchPrefix | TypeAhead::CycleFirstChar);
+    int index = typeAheadMatchIndex(event);
     if (index < 0)
         return;
     selectOption(listToOptionIndex(index), { SelectOptionFlag::DeselectOtherOptions, SelectOptionFlag::DispatchChangeEvent, SelectOptionFlag::UserDriven });
     if (!usesMenuListDeprecated())
         listBoxOnChange();
+}
+
+int HTMLSelectElement::typeAheadMatchIndex(KeyboardEvent& event)
+{
+    return m_typeAhead.handleEvent(&event, TypeAhead::MatchPrefix | TypeAhead::CycleFirstChar);
 }
 
 void HTMLSelectElement::accessKeySetSelectedIndex(int index)
@@ -1939,6 +2009,43 @@ void HTMLSelectElement::showPickerInternal()
     }
 }
 
+void HTMLSelectElement::openPickerForUserInteraction()
+{
+    // Save the selection so it can be compared to the new selection when
+    // dispatching change events during selectOption, which gets called from
+    // RenderMenuList::valueChanged, which gets called after the user makes
+    // a selection from the menu.
+    saveLastSelection();
+    showPickerInternal(); // May run JS and cause the renderer to get destroyed.
+
+    if (!usesBaseAppearancePicker())
+        return;
+
+    protect(document())->updateStyleIfNeeded();
+    int listIndex = optionToListIndex(selectedIndex());
+    if (listIndex < 0)
+        listIndex = firstSelectableListIndex();
+    focusOptionAtIndex(listIndex);
+}
+
+void HTMLSelectElement::focusOptionAtIndex(int listIndex)
+{
+    if (!usesBaseAppearancePicker())
+        return;
+
+    auto& items = listItems();
+    if (listIndex < 0 || static_cast<size_t>(listIndex) >= items.size())
+        return;
+
+    RefPtr option = dynamicDowncast<HTMLOptionElement>(items[listIndex].get());
+    if (!option)
+        return;
+
+    FocusOptions focusOptions;
+    focusOptions.preventScroll = false;
+    option->focus(focusOptions);
+}
+
 ExceptionOr<void> HTMLSelectElement::showPicker()
 {
     RefPtr frame = document().frame();
@@ -2033,7 +2140,7 @@ String HTMLSelectElement::itemText(unsigned listIndex) const
         itemString = optionElement->textIndentedToRespectGroupLabel();
 
     if (CheckedPtr renderer = this->renderer())
-        return applyTextTransform(renderer->checkedStyle().get(), itemString);
+        return applyTextTransform(protect(renderer->style()).get(), itemString);
     return itemString;
 }
 

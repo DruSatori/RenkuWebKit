@@ -52,14 +52,14 @@ public:
     virtual ~SpeechSynthesisUtterance();
 
     // ContextDestructionObserver, PlatformSpeechSynthesisUtteranceClient.
-    void ref() const final;
+    void NODELETE ref() const final;
     void deref() const final;
     USING_CAN_MAKE_WEAKPTR(EventTarget);
 
-    const String& text() const { return m_platformUtterance->text(); }
+    const String& text() const LIFETIME_BOUND { return m_platformUtterance->text(); }
     void setText(const String& text) { m_platformUtterance->setText(text); }
 
-    const String& lang() const { return m_platformUtterance->lang(); }
+    const String& lang() const LIFETIME_BOUND { return m_platformUtterance->lang(); }
     void setLang(const String& lang) { m_platformUtterance->setLang(lang); }
 
     SpeechSynthesisVoice* NODELETE voice() const;
@@ -89,14 +89,14 @@ private:
     bool isSpeechSynthesisUtterance() const final { return true; }
 
     void dispatchEventAndUpdateState(Event&);
-    void incrementActivityCountForEventDispatch();
-    void decrementActivityCountForEventDispatch();
+    void NODELETE incrementActivityCountForEventDispatch();
+    void NODELETE decrementActivityCountForEventDispatch();
 
     // ActiveDOMObject
-    bool virtualHasPendingActivity() const final;
+    bool NODELETE virtualHasPendingActivity() const final;
 
     // EventTarget
-    ScriptExecutionContext* scriptExecutionContext() const final;
+    ScriptExecutionContext* NODELETE scriptExecutionContext() const final;
     EventTargetInterfaceType eventTargetInterface() const final;
     void refEventTarget() final { ref(); }
     void derefEventTarget() final { deref(); }

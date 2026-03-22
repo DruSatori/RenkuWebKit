@@ -39,7 +39,7 @@ namespace WebCore {
 
 // FIXME: This doesn't match SVGElement::viewportElement() as it has an extra check for
 // foreign object.
-static bool isViewportElement(const SVGElement* element)
+static bool NODELETE isViewportElement(const SVGElement* element)
 {
     if (!element)
         return false;
@@ -62,18 +62,6 @@ SVGElement* SVGLocatable::nearestViewportElement(const SVGElement* element)
     return nullptr;
 }
 
-SVGElement* SVGLocatable::farthestViewportElement(const SVGElement* element)
-{
-    ASSERT(element);
-    SUPPRESS_UNCOUNTED_LOCAL SVGElement* farthest = nullptr;
-    for (RefPtr current = element->parentOrShadowHostElement(); current; current = current->parentOrShadowHostElement()) {
-        auto* svgElement = dynamicDowncast<SVGElement>(*current);
-        if (isViewportElement(svgElement))
-            farthest = svgElement;
-    }
-    return farthest;
-}
-
 FloatRect SVGLocatable::getBBox(SVGElement* element, StyleUpdateStrategy styleUpdateStrategy)
 {
     ASSERT(element);
@@ -81,7 +69,7 @@ FloatRect SVGLocatable::getBBox(SVGElement* element, StyleUpdateStrategy styleUp
         protect(element->document())->updateLayoutIgnorePendingStylesheets({ LayoutOptions::TreatContentVisibilityHiddenAsVisible, LayoutOptions::TreatContentVisibilityAutoAsVisible }, element);
 
     // FIXME: Eventually we should support getBBox for detached elements.
-    if (!element->renderer())
+    if (!element->renderer() || element->renderer()->isRenderSVGHiddenContainer())
         return FloatRect();
 
     return element->renderer()->objectBoundingBox();

@@ -358,7 +358,7 @@ RestrictedOpenerDomainsController::RestrictedOpenerDomainsController()
     }]);
 }
 
-static RestrictedOpenerType restrictedOpenerType(WPRestrictedOpenerType type)
+static RestrictedOpenerType NODELETE restrictedOpenerType(WPRestrictedOpenerType type)
 {
     switch (type) {
     case WPRestrictedOpenerTypeNoOpener: return RestrictedOpenerType::NoOpener;
@@ -442,7 +442,7 @@ void ResourceMonitorURLsController::prepare(CompletionHandler<void(WKContentRule
 
     Ref<API::ContentRuleListStore> store = m_contentRuleListStore ? *m_contentRuleListStore : API::ContentRuleListStore::defaultStoreSingleton();
 
-    [[PAL::getWPResourcesClassSingleton() sharedInstance] prepareResourceMonitorRulesForStore:protectedWrapper(store.get()).get() completionHandler:^(WKContentRuleList *list, bool updated, NSError *error) {
+    [[PAL::getWPResourcesClassSingleton() sharedInstance] prepareResourceMonitorRulesForStore:protect(wrapper(store.get())).get() completionHandler:^(WKContentRuleList *list, bool updated, NSError *error) {
         if (error)
             RELEASE_LOG_ERROR(ResourceMonitoring, "Failed to request resource monitor urls from WebPrivacy: %@", error);
 
@@ -526,10 +526,10 @@ public:
 
     TrackerAddressLookupInfo() = default;
 
-    const CString& owner() const { return m_owner; }
-    const CString& host() const { return m_host; }
+    const CString& NODELETE owner() const { return m_owner; }
+    const CString& NODELETE host() const { return m_host; }
 
-    CanBlock canBlock() const { return m_canBlock; }
+    CanBlock NODELETE canBlock() const { return m_canBlock; }
 
     static void populateIfNeeded()
     {
@@ -655,9 +655,9 @@ public:
 
     TrackerDomainLookupInfo() = default;
 
-    const CString& owner() const { return m_owner; }
+    const CString& NODELETE owner() const { return m_owner; }
 
-    CanBlock canBlock() const { return m_canBlock; }
+    CanBlock NODELETE canBlock() const { return m_canBlock; }
 
     static void populateIfNeeded()
     {
@@ -764,7 +764,7 @@ WebCore::IsKnownCrossSiteTracker isRequestToKnownCrossSiteTracker(const WebCore:
     return request.isThirdParty() && isKnownTrackerAddressOrDomain(request.url().host()) ? WebCore::IsKnownCrossSiteTracker::Yes : WebCore::IsKnownCrossSiteTracker::No;
 }
 
-bool isRequestBlockable(const WebCore::ResourceRequest& request, bool needsAdvancedPrivacyProtections)
+bool isRequestBlockable(const WebCore::ResourceRequest& request)
 {
     TrackerAddressLookupInfo::populateIfNeeded();
     TrackerDomainLookupInfo::populateIfNeeded();
@@ -774,23 +774,22 @@ bool isRequestBlockable(const WebCore::ResourceRequest& request, bool needsAdvan
         return true;
 
     if (auto info = TrackerDomainLookupInfo::find(domain.string()); info.owner().length()) {
-        if (info.canBlock() == TrackerDomainLookupInfo::CanBlock::No)
-            return false;
-        return needsAdvancedPrivacyProtections || info.canBlock() == TrackerDomainLookupInfo::CanBlock::WithDefaultProtections;
+        return info.canBlock() == TrackerDomainLookupInfo::CanBlock::WithDefaultProtections;
     }
     return false;
 }
 
 bool isTaintedScriptURLBlockable(const URL& url)
 {
-    return IS_REQUEST_UNCONDITIONALLY_BLOCKABLE(WebCore::RegistrableDomain { url });
+    WebCore::RegistrableDomain domain { url };
+    return domain == "tainted.example" || IS_REQUEST_UNCONDITIONALLY_BLOCKABLE(domain);
 }
 #else
 
 void configureForAdvancedPrivacyProtections(NSURLSession *) { }
 bool isKnownTrackerAddressOrDomain(StringView) { return false; }
 WebCore::IsKnownCrossSiteTracker isRequestToKnownCrossSiteTracker(const WebCore::ResourceRequest&) { return WebCore::IsKnownCrossSiteTracker::No; }
-bool isRequestBlockable(const WebCore::ResourceRequest&, bool) { return false; }
+bool isRequestBlockable(const WebCore::ResourceRequest&) { return false; }
 bool isTaintedScriptURLBlockable(const URL&) { return false; }
 
 #endif
@@ -948,4 +947,8 @@ void ConsistentPrivacyQuirkController::didUpdateCachedListData()
 
 } // namespace WebKit
 
+#else
+namespace WebKit {
+bool isTaintedScriptURLBlockable(const URL&) { return false; }
+}
 #endif // ENABLE(ADVANCED_PRIVACY_PROTECTIONS)

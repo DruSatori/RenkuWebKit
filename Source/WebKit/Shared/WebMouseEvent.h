@@ -58,9 +58,9 @@ enum class WebMouseEventSyntheticClickType : uint8_t {
     OneFingerTap,
     TwoFingerTap
 };
-WebMouseEventSyntheticClickType syntheticClickType(const WebCore::NavigationAction&);
+WebMouseEventSyntheticClickType NODELETE syntheticClickType(const WebCore::NavigationAction&);
 
-enum class WebMouseEventInputSource : uint8_t { Hardware, Automation };
+enum class WebMouseEventInputSource : uint8_t { UserDriven, Automation };
 
 class WebMouseEvent : public WebEvent {
 public:
@@ -76,7 +76,7 @@ public:
     unsigned short buttons() const { return m_buttons; }
     const WebCore::DoublePoint& position() const { return m_position; } // Relative to the view.
     void setPosition(const WebCore::DoublePoint& position) { m_position = position; }
-    const WebCore::DoublePoint& globalPosition() const { return m_globalPosition; }
+    const WebCore::DoublePoint& globalPosition() const LIFETIME_BOUND { return m_globalPosition; }
     float deltaX() const { return m_deltaX; }
     float deltaY() const { return m_deltaY; }
     float deltaZ() const { return m_deltaZ; }
@@ -91,10 +91,10 @@ public:
     WebMouseEventInputSource inputSource() const { return m_inputSource; }
     WebMouseEventSyntheticClickType syntheticClickType() const { return m_syntheticClickType; }
     WebCore::PointerID pointerId() const { return m_pointerId; }
-    const String& pointerType() const { return m_pointerType; }
+    const String& pointerType() const LIFETIME_BOUND { return m_pointerType; }
     GestureWasCancelled gestureWasCancelled() const { return m_gestureWasCancelled; }
     // Unaccelerated pointer movement
-    const WebCore::DoublePoint& unadjustedMovementDelta() const { return m_unadjustedMovementDelta; }
+    const WebCore::DoublePoint& unadjustedMovementDelta() const LIFETIME_BOUND { return m_unadjustedMovementDelta; }
 
     void setCoalescedEvents(const Vector<WebMouseEvent>& coalescedEvents) { m_coalescedEvents = coalescedEvents; }
     Vector<WebMouseEvent> coalescedEvents() const { return m_coalescedEvents; }
@@ -102,7 +102,7 @@ public:
     void setPredictedEvents(const Vector<WebMouseEvent>& predictedEvents) { m_predictedEvents = predictedEvents; }
     Vector<WebMouseEvent> predictedEvents() const { return m_predictedEvents; }
 
-    static bool isMouseEventType(WebEventType);
+    static bool NODELETE isMouseEventType(WebEventType);
 
 private:
     WebMouseEventButton m_button { WebMouseEventButton::None };
@@ -121,7 +121,7 @@ private:
     WebCore::PlatformMouseEvent::IsTouch m_isTouchEvent { WebCore::PlatformMouseEvent::IsTouch::No };
 #endif
     double m_force { 0 };
-    WebMouseEventInputSource m_inputSource { WebMouseEventInputSource::Hardware };
+    WebMouseEventInputSource m_inputSource { WebMouseEventInputSource::UserDriven };
     WebMouseEventSyntheticClickType m_syntheticClickType { WebMouseEventSyntheticClickType::NoTap };
     WebCore::PointerID m_pointerId { WebCore::mousePointerID };
     String m_pointerType { WebCore::mousePointerEventType() };

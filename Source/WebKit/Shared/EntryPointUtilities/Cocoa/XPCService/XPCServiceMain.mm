@@ -58,7 +58,7 @@
 
 namespace WebKit {
 
-static Vector<String>& overrideLanguagesFromBootstrap()
+static Vector<String>& NODELETE overrideLanguagesFromBootstrap()
 {
     static NeverDestroyed<Vector<String>> languages;
     return languages;

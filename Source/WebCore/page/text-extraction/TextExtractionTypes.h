@@ -55,7 +55,7 @@ enum class Action : uint8_t {
     TextInput,
     KeyPress,
     HighlightText,
-    ScrollBy,
+    Scroll,
 };
 
 struct Interaction {
@@ -214,6 +214,7 @@ struct Item {
     String title;
     HashMap<String, String> clientAttributes;
     unsigned enclosingBlockNumber { 0 };
+    bool hasLineThrough { false };
 
     template<typename T> bool hasData() const
     {

@@ -150,7 +150,7 @@ public:
     {
         return m_connection == &connection;
     }
-    static AuxiliaryProcessProxy* WTF_NULLABLE fromConnection(const IPC::Connection&);
+    static AuxiliaryProcessProxy* NODELETE WTF_NULLABLE fromConnection(const IPC::Connection&);
 
     void addMessageReceiver(IPC::ReceiverName, IPC::MessageReceiver&);
     void addMessageReceiver(IPC::ReceiverName, uint64_t destinationID, IPC::MessageReceiver&);
@@ -225,7 +225,7 @@ public:
 #endif
 
 #if ENABLE(EXTENSION_CAPABILITIES)
-    ExtensionCapabilityGrantMap& extensionCapabilityGrants() { return m_extensionCapabilityGrants; }
+    ExtensionCapabilityGrantMap& extensionCapabilityGrants() LIFETIME_BOUND { return m_extensionCapabilityGrants; }
 #endif
 
 #if PLATFORM(COCOA)

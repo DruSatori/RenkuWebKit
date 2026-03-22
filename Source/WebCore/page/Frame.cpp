@@ -360,6 +360,11 @@ bool Frame::isPrinting() const
     return m_isPrinting;
 }
 
+RefPtr<Frame> Frame::parent() const
+{
+    return tree().parent();
+}
+
 void Frame::setPrinting(bool printing, FloatSize pageSize, FloatSize originalPageSize, float maximumShrinkRatio, AdjustViewSize shouldAdjustViewSize, NotifyUIProcess notifyUIProcess)
 {
     m_isPrinting = printing;
@@ -373,6 +378,41 @@ SecurityOrigin& Frame::topOrigin() const
         return page->mainFrameOrigin();
 
     return SecurityOrigin::opaqueOrigin();
+}
+
+float Frame::frameScaleFactor() const
+{
+    RefPtr page = this->page();
+
+    if (!page)
+        return 1.0;
+
+    // https://github.com/w3c/csswg-drafts/issues/9644
+    // Check if this frame's owner element (iframe) has CSS zoom applied.
+    if (!isMainFrame()) {
+        auto rootZoom = 1.0;
+
+        // FIXME: maybe pageZoomFactor should be available in remote frames?
+        if (RefPtr localMainFrame = dynamicDowncast<LocalFrame>(mainFrame()))
+            rootZoom = localMainFrame->pageZoomFactor();
+
+        if (RefPtr parentFrame = tree().parent())
+            rootZoom = parentFrame->usedZoomForChild(*this) / rootZoom;
+
+        return rootZoom;
+    }
+
+    // Main frame is scaled with respect to the container.
+    if (page->delegatesScaling())
+        return 1;
+
+    return page->pageScaleFactor();
+}
+
+TextStream& operator<<(TextStream& ts, const Frame& frame)
+{
+    ts << frame.debugDescription();
+    return ts;
 }
 
 } // namespace WebCore

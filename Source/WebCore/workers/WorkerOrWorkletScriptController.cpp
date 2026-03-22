@@ -169,8 +169,8 @@ void WorkerOrWorkletScriptController::addTimerSetNotification(JSC::JSRunLoopTime
         timer->addTimerSetNotification(callback);
     };
 
-    processTimer(m_vm->heap.protectedFullActivityCallback().get());
-    processTimer(m_vm->heap.protectedEdenActivityCallback().get());
+    processTimer(protect(m_vm->heap.fullActivityCallback()).get());
+    processTimer(protect(m_vm->heap.edenActivityCallback()).get());
     processTimer(m_vm->deferredWorkTimer.ptr());
 }
 
@@ -182,8 +182,8 @@ void WorkerOrWorkletScriptController::removeTimerSetNotification(JSC::JSRunLoopT
         timer->removeTimerSetNotification(callback);
     };
 
-    processTimer(m_vm->heap.protectedFullActivityCallback().get());
-    processTimer(m_vm->heap.protectedEdenActivityCallback().get());
+    processTimer(protect(m_vm->heap.fullActivityCallback()).get());
+    processTimer(protect(m_vm->heap.edenActivityCallback()).get());
     processTimer(m_vm->deferredWorkTimer.ptr());
 }
 
@@ -414,10 +414,11 @@ bool WorkerOrWorkletScriptController::loadModuleSynchronously(WorkerScriptFetche
     }
 
     RefPtr globalScope = m_globalScope.get();
-    globalScope->eventLoop().performMicrotaskCheckpoint();
+    globalScope->eventLoop().performMicrotaskCheckpoint(*m_vm);
 
     // Drive RunLoop until we get either of "Worker is terminated", "Loading is done", or "Loading is failed".
-    WorkerRunLoop& runLoop = globalScope->workerOrWorkletThread()->runLoop();
+    RefPtr workerOrWorkletThread = globalScope->workerOrWorkletThread();
+    auto& runLoop = workerOrWorkletThread->runLoop();
 
     // We do not want to receive messages that are not related to asynchronous resource loading.
     // Otherwise, a worker discards some messages from the main thread here in a racy way.
@@ -433,7 +434,7 @@ bool WorkerOrWorkletScriptController::loadModuleSynchronously(WorkerScriptFetche
     while ((!protector->isLoaded() && !protector->wasCanceled()) && success) {
         success = runLoop.runInMode(globalScope.get(), taskMode, allowEventLoopTasks);
         if (success)
-            globalScope->eventLoop().performMicrotaskCheckpoint();
+            globalScope->eventLoop().performMicrotaskCheckpoint(*m_vm);
     }
 
     return success;
@@ -587,7 +588,7 @@ void WorkerOrWorkletScriptController::loadAndEvaluateModule(const URL& moduleURL
 
         promise->then(&globalObject, &fulfillHandler, &rejectHandler);
     }
-    globalScope->eventLoop().performMicrotaskCheckpoint();
+    globalScope->eventLoop().performMicrotaskCheckpoint(*m_vm);
 }
 
 template<typename JSGlobalScopePrototype, typename JSGlobalScope, typename GlobalScope>
@@ -606,7 +607,9 @@ void WorkerOrWorkletScriptController::initScriptWithSubclass()
     auto* proxyStructure = JSGlobalProxy::createStructure(*m_vm, nullptr, jsNull());
     auto* proxy = JSGlobalProxy::create(*m_vm, proxyStructure);
 
-    m_globalScopeWrapper.set(*m_vm, JSGlobalScope::create(*m_vm, structure, static_cast<GlobalScope&>(*m_globalScope), proxy));
+    RefPtr globalScope = m_globalScope.get();
+    SUPPRESS_MEMORY_UNSAFE_CAST auto& scope = static_cast<GlobalScope&>(*globalScope);
+    m_globalScopeWrapper.set(*m_vm, JSGlobalScope::create(*m_vm, structure, scope, proxy));
     contextPrototypeStructure->setGlobalObject(*m_vm, m_globalScopeWrapper.get());
     ASSERT(structure->globalObject() == m_globalScopeWrapper);
     ASSERT(m_globalScopeWrapper->structure()->globalObject() == m_globalScopeWrapper);
@@ -620,8 +623,14 @@ void WorkerOrWorkletScriptController::initScriptWithSubclass()
     ASSERT(m_globalScopeWrapper->globalObject() == m_globalScopeWrapper);
     ASSERT(asObject(m_globalScopeWrapper->getPrototypeDirect())->globalObject() == m_globalScopeWrapper);
 
-    m_consoleClient = makeUnique<WorkerConsoleClient>(*protect(globalScope()));
+    m_consoleClient = makeUnique<WorkerConsoleClient>(*globalScope);
     m_globalScopeWrapper->setConsoleClient(*m_consoleClient);
+    // Worklet global scopes previously routed microtasks to the VM's default queue
+    // We preserve this behavior because AudioWorkletGlobalScope relies on DrainMicrotaskDelayScope to batch
+    // microtask draining between render quanta, which only controls the VM's default
+    // queue, not the event loop's queue.
+    if (!is<WorkletGlobalScope>(m_globalScope))
+        globalScope->addMicrotaskGlobalObject(m_globalScopeWrapper.get());
 }
 
 void WorkerOrWorkletScriptController::initScript()

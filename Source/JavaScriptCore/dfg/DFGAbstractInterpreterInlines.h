@@ -391,10 +391,9 @@ bool AbstractInterpreter<AbstractStateType>::handleConstantDivOp(Node* node)
 
                 if (node->child1().useKind() == Int52RepUse) {
                     if (node->hasArithMode()) {
-                        if (!shouldCheckOverflow(node->arithMode())) {
-                            if (std::isnan(doubleResult))
-                                doubleResult = 0;
-                        } else if (!shouldCheckNegativeZero(node->arithMode()))
+                        if (!shouldCheckOverflow(node->arithMode()) && std::isnan(doubleResult))
+                            doubleResult = 0;
+                        else if (!shouldCheckNegativeZero(node->arithMode()))
                             doubleResult += 0; // Sanitizes zero.
                     }
                     if (tryConvertToInt52(doubleResult) != JSValue::notInt52) {
@@ -991,7 +990,7 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
                 break;
             }
 
-            setNonCellTypeForNode(node, 
+            setNonCellTypeForNode(node,
                 typeOfDoubleSum(
                     forNode(node->child1()).m_type, forNode(node->child2()).m_type));
             break;
@@ -1079,7 +1078,7 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
                 setConstant(node, jsDoubleNumber(left.asNumber() - right.asNumber()));
                 break;
             }
-            setNonCellTypeForNode(node, 
+            setNonCellTypeForNode(node,
                 typeOfDoubleDifference(
                     forNode(node->child1()).m_type, forNode(node->child2()).m_type));
             break;
@@ -1278,7 +1277,7 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
                 break;
             }
 
-            setNonCellTypeForNode(node, 
+            setNonCellTypeForNode(node,
                 typeOfDoubleProduct(
                     forNode(node->child1()).m_type, forNode(node->child2()).m_type));
             break;
@@ -4440,7 +4439,7 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
             GetByStatus status = GetByStatus::computeFor(m_graph.globalObjectFor(node->origin.semantic), value.m_structure.toStructureSet(), identifier);
             if (status.isSimple()) {
                 if (status.numVariants() == 1) {
-                    auto variant = status[0];
+                    auto& variant = status[0];
                     if (!variant.conditionSet().isEmpty()) {
                         ASSERT(variant.structureSet().size() == 1);
                         auto attempToFold = [&] {
@@ -5878,6 +5877,10 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
         setTypeForNode(node, SpecObject);
         break;
     }
+
+    case PerformPromiseThen:
+        clobberWorld();
+        break;
 
     case Unreachable:
         // It may be that during a previous run of AI we proved that something was unreachable, but

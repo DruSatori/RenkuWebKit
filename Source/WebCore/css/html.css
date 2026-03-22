@@ -381,7 +381,7 @@ button {
 }
 
 ::-internal-writing-suggestions {
-    color: color-mix(in srgb, currentColor 50%, transparent);
+    color: color-mix(currentColor 50%, transparent);
 }
 
 input, textarea, select, button {
@@ -754,7 +754,7 @@ input::placeholder {
 }
 
 input:disabled, textarea:disabled {
-    color: color-mix(in hsl, CanvasText 66%, Canvas);
+    color: color-mix(CanvasText 66%, Canvas);
 }
 
 input:is([type="hidden"], [type="image"], [type="file"]) {
@@ -799,14 +799,12 @@ input:is([type="radio"], [type="checkbox"]) {
     box-sizing: border-box;
     border: initial;
 #if defined(WTF_PLATFORM_IOS_FAMILY) && WTF_PLATFORM_IOS_FAMILY
-    width: -internal-auto-base(16px, 1em);
-    height: -internal-auto-base(16px, 1em);
-    padding: -internal-auto-base(0px, unset);
+    width: 16px;
+    height: 16px;
+    padding: 0px;
     /* We want to be as close to background:transparent as possible without actually being transparent */
     background-color: rgba(255, 255, 255, 0.01);
 #else
-    width: -internal-auto-base(unset, 1em);
-    height: -internal-auto-base(unset, 1em);
     padding: initial;
     background-color: initial;
 #endif
@@ -821,8 +819,6 @@ input[type="checkbox"] {
 input[type="radio"] {
 #if defined(WTF_PLATFORM_IOS_FAMILY) && WTF_PLATFORM_IOS_FAMILY
     border-radius: 50%;
-#else
-    border-radius: -internal-auto-base(unset, 50%);
 #endif
 }
 
@@ -856,22 +852,6 @@ input:is([type="checkbox"], [type="radio"]):checked:disabled {
     opacity: initial;
     background: rgba(0, 0, 0, 0.8);
 #endif
-}
-
-input[type=checkbox]:not([switch]):checked::checkmark {
-    content: "\2713" / "";
-}
-
-input[type=radio]:checked::checkmark {
-    background-color: currentColor;
-    display: inline-block;
-    border-radius: inherit;
-    height: 100%;
-    width: 100%;
-}
-
-input:is([type=checkbox]:not([switch]), [type=radio]):not(:checked)::checkmark {
-    display: none;
 }
 
 input:is([type="button"], [type="submit"], [type="reset"]) {
@@ -1096,33 +1076,33 @@ select:-internal-uses-menulist {
 select:-internal-uses-menulist:enabled:hover {
 #if defined(WTF_PLATFORM_IOS_FAMILY) && WTF_PLATFORM_IOS_FAMILY
 #if defined(WTF_PLATFORM_VISION) && WTF_PLATFORM_VISION
-    background-color: -internal-auto-base(rgba(0, 0, 0, 0.04), color-mix(in lab, currentColor 10%, transparent));
+    background-color: -internal-auto-base(rgba(0, 0, 0, 0.04), color-mix(currentColor 10%, transparent));
 #else
-    background-color: -internal-auto-base(-apple-system-opaque-secondary-fill, color-mix(in lab, currentColor 10%, transparent));
+    background-color: -internal-auto-base(-apple-system-opaque-secondary-fill, color-mix(currentColor 10%, transparent));
 #endif /* defined(WTF_PLATFORM_VISION) && WTF_PLATFORM_VISION */
 #else
-    background-color: -internal-auto-base(Canvas, color-mix(in lab, currentColor 10%, transparent));
+    background-color: -internal-auto-base(Canvas, color-mix(currentColor 10%, transparent));
 #endif /* defined(WTF_PLATFORM_IOS_FAMILY) && WTF_PLATFORM_IOS_FAMILY */
 }
 
 select:-internal-uses-menulist:enabled:active {
 #if defined(WTF_PLATFORM_IOS_FAMILY) && WTF_PLATFORM_IOS_FAMILY
 #if defined(WTF_PLATFORM_VISION) && WTF_PLATFORM_VISION
-    background-color: -internal-auto-base(rgba(0, 0, 0, 0.04), color-mix(in lab, currentColor 20%, transparent));
+    background-color: -internal-auto-base(rgba(0, 0, 0, 0.04), color-mix(currentColor 20%, transparent));
 #else
-    background-color: -internal-auto-base(-apple-system-opaque-secondary-fill, color-mix(in lab, currentColor 20%, transparent));
+    background-color: -internal-auto-base(-apple-system-opaque-secondary-fill, color-mix(currentColor 20%, transparent));
 #endif /* defined(WTF_PLATFORM_VISION) && WTF_PLATFORM_VISION */
 #else
-    background-color: -internal-auto-base(Canvas, color-mix(in lab, currentColor 20%, transparent));
+    background-color: -internal-auto-base(Canvas, color-mix(currentColor 20%, transparent));
 #endif /* defined(WTF_PLATFORM_IOS_FAMILY) && WTF_PLATFORM_IOS_FAMILY */
 }
 
 select:-internal-uses-menulist:disabled {
 #if defined(WTF_PLATFORM_IOS_FAMILY) && WTF_PLATFORM_IOS_FAMILY
     background-color: -internal-auto-base(-apple-system-opaque-secondary-fill-disabled, transparent);
-    color: -internal-auto-base(-apple-system-tertiary-label, color-mix(in lab, currentColor 50%, transparent));
+    color: -internal-auto-base(-apple-system-tertiary-label, color-mix(currentColor 50%, transparent));
 #else
-    color: -internal-auto-base(GrayText, color-mix(in lab, currentColor 50%, transparent));
+    color: -internal-auto-base(GrayText, color-mix(currentColor 50%, transparent));
 #endif
 }
 
@@ -1142,12 +1122,11 @@ select:not(:-internal-uses-menulist):enabled {
 
 select:not([multiple]):-internal-uses-menulist > button:first-child {
     all: unset;
-    /* FIXME: add display: contents; once it works as expected */
+    display: contents;
 }
 
 select::picker-icon {
-    /* FIXME: Switch to disclosure-open counter once it works */
-    content: "\25BC" / "";
+    content: counter(fake-counter-name, disclosure-open);
     display: block;
     margin-inline-start: auto;
 }
@@ -1168,10 +1147,10 @@ select::picker-icon {
     /* Below and span-right, by default. */
     position-area: -internal-auto-base(unset, block-end span-inline-end);
     position-try-order: -internal-auto-base(unset, most-block-size);
-    position-try-fallbacks: -internal-auto-base(unset,
+    position-try-fallbacks: -internal-auto-base(unset, {
         block-start span-inline-end,   /* First try above and span-right. */
         block-end span-inline-start,   /* Then below but span-left. */
-        block-start span-inline-start); /* Then above and span-left. */
+        block-start span-inline-start }); /* Then above and span-left. */
 
     display: -internal-auto-base(contents, none);
 }
@@ -1195,23 +1174,37 @@ select option {
 }
 
 select option:enabled:hover {
-    background-color: color-mix(in lab, currentColor 10%, transparent);
+    background-color: color-mix(currentColor 10%, transparent);
 }
 
 select option:enabled:active {
-    background-color: color-mix(in lab, currentColor 20%, transparent);
+    background-color: color-mix(currentColor 20%, transparent);
 }
 
 select option:disabled {
-    color: color-mix(in lab, currentColor 50%, transparent);
+    color: color-mix(currentColor 50%, transparent);
+}
+
+select option::checkmark {
+    content: "\2713" / "";
+}
+
+select option:not(:checked)::checkmark {
+    visibility: hidden;
 }
 
 select optgroup {
+    display: block;
     font-weight: bolder;
 }
 
 select optgroup option {
     font-weight: normal;
+}
+
+select optgroup legend {
+    padding-inline: 0.5em;
+    min-block-size: 1lh;
 }
 
 output {
@@ -1477,7 +1470,7 @@ iframe {
     border: 2px inset;
 }
 
-hr, bdi, output {
+hr, bdi, legend, output {
     unicode-bidi: isolate;
 }
 

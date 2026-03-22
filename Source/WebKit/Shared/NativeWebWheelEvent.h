@@ -89,6 +89,8 @@ public:
     GdkEvent* nativeEvent() const { return m_nativeEvent.get(); }
 #elif PLATFORM(HAIKU)
     const BMessage* nativeEvent() const { return m_nativeEvent; }
+#elif PLATFORM(WIN)
+    const MSG* nativeEvent() const LIFETIME_BOUND { return &m_nativeEvent; }
 #else
     const void* nativeEvent() const { return nullptr; }
 #endif

@@ -54,10 +54,10 @@ public:
 
     // Implements the IDL.
     size_t length() const { return m_strings.size(); }
-    String item(unsigned index) const;
+    String NODELETE item(unsigned index) const;
     bool contains(const String& str) const;
 
-    operator const Vector<String>&() const { return m_strings; }
+    operator const Vector<String>&() const LIFETIME_BOUND { return m_strings; }
 
 private:
     DOMStringList() = default;

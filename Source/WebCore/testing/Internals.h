@@ -230,6 +230,7 @@ public:
 
     ExceptionOr<String> elementRenderTreeAsText(Element&);
     bool hasPausedImageAnimations(Element&);
+    bool effectiveLangKnownToMatchDocumentElement(Element&);
     void markFrontBufferVolatile(Element&);
 
     bool isFullyActive(Document&);
@@ -975,6 +976,10 @@ public:
 
     float pageMediaVolume();
     void setPageMediaVolume(float);
+
+#if ENABLE(BANNER_VIEW_OVERLAYS)
+    void setPageHasBannerViewOverlayForTesting(bool);
+#endif
 
     String userVisibleString(const DOMURL&);
     void setShowAllPlugins(bool);

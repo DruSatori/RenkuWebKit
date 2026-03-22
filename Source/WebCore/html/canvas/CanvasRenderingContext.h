@@ -57,10 +57,10 @@ class CanvasRenderingContext : public ScriptWrappable, public CanMakeWeakPtr<Can
 public:
     virtual ~CanvasRenderingContext();
 
-    static HashSet<CanvasRenderingContext*>& instances() WTF_REQUIRES_LOCK(instancesLock());
-    static Lock& instancesLock() WTF_RETURNS_LOCK(s_instancesLock);
+    static HashSet<CanvasRenderingContext*>& NODELETE instances() WTF_REQUIRES_LOCK(instancesLock());
+    static Lock& NODELETE instancesLock() WTF_RETURNS_LOCK(s_instancesLock);
 
-    WEBCORE_EXPORT void ref() const;
+    WEBCORE_EXPORT void NODELETE ref() const;
     WEBCORE_EXPORT void deref() const;
 
     CanvasBase& canvasBase() const { return m_canvas; }
@@ -96,7 +96,7 @@ public:
     // Draws the source buffer to the canvasBase().buffer().
     virtual RefPtr<ImageBuffer> surfaceBufferToImageBuffer(SurfaceBuffer) = 0;
     virtual bool isSurfaceBufferTransparentBlack(SurfaceBuffer) const = 0;
-    bool delegatesDisplay() const;
+    bool NODELETE delegatesDisplay() const;
     virtual RefPtr<GraphicsLayerContentsDisplayDelegate> layerContentsDisplayDelegate();
     virtual void setContentsToLayer(GraphicsLayer&);
 
@@ -120,7 +120,7 @@ public:
     virtual PixelFormat pixelFormat() const;
     virtual DestinationColorSpace colorSpace() const;
     virtual bool isOpaque() const;
-    virtual bool willReadFrequently() const;
+    virtual bool NODELETE willReadFrequently() const;
     virtual std::optional<RenderingMode> renderingModeForTesting() const { return std::nullopt; }
 
 #if ENABLE(PIXEL_FORMAT_RGBA16F)
@@ -133,9 +133,9 @@ public:
     bool isInPreparationForDisplayOrFlush() const { return m_isInPreparationForDisplayOrFlush; }
 
     void updateMemoryCost(size_t newMemoryCost) const;
-    size_t memoryCost() const;
+    size_t NODELETE memoryCost() const;
 #if ENABLE(RESOURCE_USAGE)
-    size_t externalMemoryCost() const;
+    size_t NODELETE externalMemoryCost() const;
 #endif
 
 protected:
@@ -151,13 +151,13 @@ protected:
     };
 
     explicit CanvasRenderingContext(CanvasBase&, Type);
-    bool taintsOrigin(const CanvasPattern*);
-    bool taintsOrigin(const CanvasBase*);
+    bool NODELETE taintsOrigin(const CanvasPattern*);
+    bool NODELETE taintsOrigin(const CanvasBase*);
     bool taintsOrigin(const CachedImage*);
     bool taintsOrigin(const HTMLImageElement*);
     bool taintsOrigin(const SVGImageElement*);
     bool taintsOrigin(const HTMLVideoElement*);
-    bool taintsOrigin(const ImageBitmap*);
+    bool NODELETE taintsOrigin(const ImageBitmap*);
     bool taintsOrigin(const URL&);
 
     template<class T> void checkOrigin(const T* arg)
@@ -166,7 +166,7 @@ protected:
             m_canvas->setOriginTainted();
     }
     void checkOrigin(const URL&);
-    void checkOrigin(const CSSStyleImageValue&);
+    void NODELETE checkOrigin(const CSSStyleImageValue&);
 
     mutable std::atomic<size_t> m_memoryCost { 0 };
 

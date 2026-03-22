@@ -573,6 +573,12 @@ TextStream& operator<<(TextStream& stream, AXRelation relation)
     case AXRelation::LabelFor:
         stream << "LabelFor";
         break;
+    case AXRelation::NativeLabeledBy:
+        stream << "NativeLabeledBy";
+        break;
+    case AXRelation::NativeLabelFor:
+        stream << "NativeLabelFor";
+        break;
     case AXRelation::OwnedBy:
         stream << "OwnedBy";
         break;
@@ -1269,6 +1275,9 @@ TextStream& operator<<(WTF::TextStream& stream, AXProperty property)
     case AXProperty::WebAreaTitle:
         stream << "WebAreaTitle";
         break;
+    case AXProperty::RemoteFrameID:
+        stream << "RemoteFrameID";
+        break;
     }
     return stream;
 }
@@ -1350,7 +1359,7 @@ void streamAXCoreObject(TextStream& stream, const AXCoreObject& object, const Op
 
 #if PLATFORM(COCOA)
     if (object.role() == AccessibilityRole::RemoteFrame) {
-        pid_t pid = object.remoteFrameProcessIdentifier();
+        pid_t pid = object.remoteFramePID();
         stream.dumpProperty("remotePID"_s, pid);
     }
 #endif

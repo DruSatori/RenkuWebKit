@@ -237,14 +237,14 @@ static void registerUserDefaults()
     [[NSUserDefaults standardUserDefaults] registerDefaults:registrationDictionary.get()];
 }
 
-static std::optional<bool>& cachedLockdownModeEnabledGlobally()
+static std::optional<bool>& NODELETE cachedLockdownModeEnabledGlobally()
 {
     static std::optional<bool> cachedLockdownModeEnabledGlobally;
     return cachedLockdownModeEnabledGlobally;
 }
 
 #if PLATFORM(MAC)
-static NSApplication* NSAppSingleton()
+static NSApplication* NODELETE NSAppSingleton()
 {
     return NSApp;
 }
@@ -263,11 +263,6 @@ NSMutableDictionary *WebProcessPool::ensureBundleParameters()
         m_bundleParameters = adoptNS([[NSMutableDictionary alloc] init]);
 
     return m_bundleParameters.get();
-}
-
-RetainPtr<NSMutableDictionary> WebProcessPool::ensureProtectedBundleParameters()
-{
-    return ensureBundleParameters();
 }
 
 static AccessibilityPreferences accessibilityPreferences()
@@ -1143,7 +1138,7 @@ static WeakHashSet<LockdownModeObserver>& lockdownModeObservers()
     return observers;
 }
 
-static std::optional<bool>& isLockdownModeEnabledGloballyForTesting()
+static std::optional<bool>& NODELETE isLockdownModeEnabledGloballyForTesting()
 {
     static NeverDestroyed<std::optional<bool>> enabledForTesting;
     return enabledForTesting;

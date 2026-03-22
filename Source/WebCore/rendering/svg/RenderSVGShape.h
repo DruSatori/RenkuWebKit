@@ -79,7 +79,7 @@ public:
     FloatPoint getPointAtLength(float distance) const;
 
     bool hasPath() const { return m_path.get(); }
-    Path& path() const
+    Path& path() const LIFETIME_BOUND
     {
         ASSERT(m_path);
         return *m_path;
@@ -103,10 +103,10 @@ public:
 protected:
     void element() const = delete;
 
-    Path& ensurePath();
+    Path& ensurePath() LIFETIME_BOUND;
 
     virtual void updateShapeFromElement() = 0;
-    virtual bool isEmpty() const;
+    virtual bool NODELETE isEmpty() const;
     virtual bool shapeDependentStrokeContains(const FloatPoint&, PointCoordinateSpace = GlobalCoordinateSpace);
     virtual bool shapeDependentFillContains(const FloatPoint&, const WindRule) const;
     float strokeWidth() const;

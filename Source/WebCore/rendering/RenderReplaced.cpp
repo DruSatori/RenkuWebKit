@@ -470,9 +470,11 @@ void RenderReplaced::computeAspectRatioInformationForRenderBox(RenderBox* conten
         intrinsicSize = RenderReplaced::computeIntrinsicSize();
         preferredAspectRatio = RenderReplaced::preferredAspectRatio();
     } else if (contentRenderer) {
+        bool contentIsRenderReplaced = false;
         if (auto* renderReplaced = dynamicDowncast<RenderReplaced>(contentRenderer)) {
             intrinsicSize = renderReplaced->computeIntrinsicSize();
             preferredAspectRatio = renderReplaced->preferredAspectRatio();
+            contentIsRenderReplaced = true;
         }
         if (style().aspectRatio().isRatio() || (style().aspectRatio().isAutoAndRatio() && preferredAspectRatio.isEmpty()))
             preferredAspectRatio = FloatSize::narrowPrecision(style().aspectRatio().width().value, style().aspectRatio().height().value);
@@ -486,7 +488,20 @@ void RenderReplaced::computeAspectRatioInformationForRenderBox(RenderBox* conten
         // Update our intrinsic size to match what the content renderer has computed, so that when we
         // constrain the size below, the correct intrinsic size will be obtained for comparison against
         // min and max widths.
-        if (!preferredAspectRatio.isEmpty() && !intrinsicSize.isZero())
+        if (contentIsRenderReplaced && isRenderWidget()) {
+            // For RenderWidget content (e.g. <object> embedding an SVG document), always update
+            // m_intrinsicSize to reflect current intrinsic dimensions, applying CSS default fallback
+            // values (300x150) for dimensions with no intrinsic value (e.g. percentage-sized or
+            // removed attributes). This prevents stale cached sizes when attributes like width/height
+            // are removed. Note: this does not apply to RenderImage (<img src="svg">), which manages
+            // its own intrinsic size via setIntrinsicSize() during image load.
+            auto sizeToCache = intrinsicSize;
+            if (!sizeToCache.width())
+                sizeToCache.setWidth(cDefaultWidth);
+            if (!sizeToCache.height())
+                sizeToCache.setHeight(cDefaultHeight);
+            m_intrinsicSize = LayoutSize(sizeToCache);
+        } else if (!preferredAspectRatio.isEmpty() && !intrinsicSize.isZero())
             m_intrinsicSize = LayoutSize(intrinsicSize);
 
         if (!isHorizontalWritingMode()) {
@@ -526,8 +541,17 @@ void RenderReplaced::computeIntrinsicSizesConstrainedByTransferredMinMaxSizes(Re
         auto [minLogicalHeight, maxLogicalHeight] = computeMinMaxLogicalHeightFromAspectRatio();
         removeBorderAndPaddingFromMinMaxSizes(minLogicalHeight, maxLogicalHeight, borderAndPaddingLogicalHeight());
 
-        intrinsicSize.setWidth(std::clamp(LayoutUnit { intrinsicSize.width() }, minLogicalWidth, maxLogicalWidth));
-        intrinsicSize.setHeight(std::clamp(LayoutUnit { intrinsicSize.height() }, minLogicalHeight, maxLogicalHeight));
+        // Only apply min-constraints upward when the dimension is actually intrinsic (non-zero).
+        // Max-constraints can always be applied since they only shrink values.
+        LayoutUnit width { intrinsicSize.width() };
+        if (width > 0)
+            width = std::max(width, minLogicalWidth);
+        intrinsicSize.setWidth(std::min(width, maxLogicalWidth));
+
+        LayoutUnit height { intrinsicSize.height() };
+        if (height > 0)
+            height = std::max(height, minLogicalHeight);
+        intrinsicSize.setHeight(std::min(height, maxLogicalHeight));
     }
 }
 
@@ -537,7 +561,7 @@ LayoutRect RenderReplaced::replacedContentRect(const LayoutSize& intrinsicSize) 
     if (intrinsicSize.isEmpty())
         return contentRect;
 
-    ObjectFit objectFit = style().objectFit();
+    auto objectFit = style().objectFit();
 
     LayoutRect finalRect = contentRect;
     switch (objectFit) {
@@ -556,9 +580,10 @@ LayoutRect RenderReplaced::replacedContentRect(const LayoutSize& intrinsicSize) 
     }
 
     auto& objectPosition = style().objectPosition();
+    auto zoom = style().usedZoomForLength();
 
-    auto xOffset = Style::evaluate<LayoutUnit>(objectPosition.x, contentRect.width() - finalRect.width(), Style::ZoomNeeded { });
-    auto yOffset = Style::evaluate<LayoutUnit>(objectPosition.y, contentRect.height() - finalRect.height(), Style::ZoomNeeded { });
+    auto xOffset = Style::evaluate<LayoutUnit>(objectPosition.x, contentRect.width() - finalRect.width(), zoom);
+    auto yOffset = Style::evaluate<LayoutUnit>(objectPosition.y, contentRect.height() - finalRect.height(), zoom);
 
     finalRect.move(xOffset, yOffset);
 
@@ -646,14 +671,26 @@ void RenderReplaced::computeAspectRatioAdjustedIntrinsicLogicalWidths(LayoutUnit
     auto computedAspectRatio = computeIntrinsicAspectRatio();
     auto computedIntrinsicLogicalWidth = minLogicalWidth;
 
-    if (auto fixedLogicalHeight = style.logicalHeight().tryFixed())
-        computedIntrinsicLogicalWidth = fixedLogicalHeight->resolveZoom(style.usedZoomForLength()) * computedAspectRatio;
+    auto resolveHeightForAspectRatio = [&](auto& length, bool canResolvePercentage) -> std::optional<LayoutUnit> {
+        if (auto fixedHeight = length.tryFixed())
+            return LayoutUnit { fixedHeight->resolveZoom(style.usedZoomForLength()) };
 
-    if (auto fixedLogicalMaxHeight = style.logicalMaxHeight().tryFixed())
-        computedIntrinsicLogicalWidth = std::min(computedIntrinsicLogicalWidth, LayoutUnit { fixedLogicalMaxHeight->resolveZoom(style.usedZoomForLength()) * computedAspectRatio });
+        if (length.isPercentOrCalculated() && canResolvePercentage)
+            return computePercentageLogicalHeight(length, UpdatePercentageHeightDescendants::No);
+        return std::nullopt;
+    };
 
-    if (auto fixedLogicalMinHeight = style.logicalMinHeight().tryFixed())
-        computedIntrinsicLogicalWidth = std::max(computedIntrinsicLogicalWidth, LayoutUnit { fixedLogicalMinHeight->resolveZoom(style.usedZoomForLength()) * computedAspectRatio });
+    // Resolve height and apply aspect ratio if available
+    if (auto resolvedLogicalHeight = resolveHeightForAspectRatio(style.logicalHeight(), hasReplacedLogicalHeight()))
+        computedIntrinsicLogicalWidth = *resolvedLogicalHeight * computedAspectRatio;
+
+    // Apply max-height constraint
+    if (auto resolvedLogicalMaxHeight = resolveHeightForAspectRatio(style.logicalMaxHeight(), !replacedMaxLogicalHeightComputesAsNone()))
+        computedIntrinsicLogicalWidth = std::min(computedIntrinsicLogicalWidth, LayoutUnit { *resolvedLogicalMaxHeight * computedAspectRatio });
+
+    // Apply min-height constraint
+    if (auto resolvedLogicalMinHeight = resolveHeightForAspectRatio(style.logicalMinHeight(), !replacedMinLogicalHeightComputesAsNone()))
+        computedIntrinsicLogicalWidth = std::max(computedIntrinsicLogicalWidth, LayoutUnit { *resolvedLogicalMinHeight * computedAspectRatio });
 
     minLogicalWidth = computedIntrinsicLogicalWidth;
     maxLogicalWidth = minLogicalWidth;

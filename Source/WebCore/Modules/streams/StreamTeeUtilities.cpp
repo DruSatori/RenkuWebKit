@@ -55,27 +55,27 @@ public:
     ~StreamTeeState();
 
     // AbstractRefCounted.
-    void ref() const final { RefCounted::ref(); }
+    void NODELETE ref() const final { RefCounted::ref(); }
     void deref() const final { RefCounted::deref(); }
 
-    bool isReader(const ReadableStreamDefaultReader* thisReader) const { return m_defaultReader && m_defaultReader.get() == thisReader; }
-    bool isReader(const ReadableStreamBYOBReader* thisReader) const { return m_byobReader && m_byobReader.get() == thisReader; }
+    bool NODELETE isReader(const ReadableStreamDefaultReader* thisReader) const { return m_defaultReader && m_defaultReader.get() == thisReader; }
+    bool NODELETE isReader(const ReadableStreamBYOBReader* thisReader) const { return m_byobReader && m_byobReader.get() == thisReader; }
 
-    bool reading() const { return m_reading; }
-    void setReading(bool value) { m_reading = value; }
+    bool NODELETE reading() const { return m_reading; }
+    void NODELETE setReading(bool value) { m_reading = value; }
 
-    bool readAgainForBranch1() const { return m_readAgainForBranch1; }
-    void setReadAgainForBranch1(bool value) { m_readAgainForBranch1 = value; }
+    bool NODELETE readAgainForBranch1() const { return m_readAgainForBranch1; }
+    void NODELETE setReadAgainForBranch1(bool value) { m_readAgainForBranch1 = value; }
 
-    bool readAgainForBranch2() const { return m_readAgainForBranch2; }
-    void setReadAgainForBranch2(bool value) { m_readAgainForBranch2 = value; }
+    bool NODELETE readAgainForBranch2() const { return m_readAgainForBranch2; }
+    void NODELETE setReadAgainForBranch2(bool value) { m_readAgainForBranch2 = value; }
 
-    bool canceled1() const { return m_canceled1; }
-    bool canceled2() const { return m_canceled2; }
-    void setCanceled1() { m_canceled1 = true; }
-    void setCanceled2() { m_canceled2 = true; }
-    JSC::JSValue reason1() { return m_branch1Reason.getValue(); }
-    JSC::JSValue reason2() { return m_branch2Reason.getValue(); }
+    bool NODELETE canceled1() const { return m_canceled1; }
+    bool NODELETE canceled2() const { return m_canceled2; }
+    void NODELETE setCanceled1() { m_canceled1 = true; }
+    void NODELETE setCanceled2() { m_canceled2 = true; }
+    JSC::JSValue NODELETE reason1() { return m_branch1Reason.getValue(); }
+    JSC::JSValue NODELETE reason2() { return m_branch2Reason.getValue(); }
     void setReason1(JSDOMGlobalObject& globalObject, const JSC::JSCell* owner, JSC::JSValue value)
     {
         Ref vm = globalObject.vm();
@@ -92,19 +92,19 @@ public:
         m_branch2Reason.visit(visitor);
         m_stream->visitAdditionalChildren(visitor);
     }
-    void clearReasons()
+    void NODELETE clearReasons()
     {
         m_branch1Reason.clear();
         m_branch2Reason.clear();
     }
 
-    ReadableStream& stream() const { return m_stream; }
-    ReadableStream* branch1() const { return m_branch1.get(); }
-    ReadableStream* branch2() const { return m_branch2.get(); }
+    ReadableStream& NODELETE stream() const { return m_stream; }
+    ReadableStream* NODELETE branch1() const { return m_branch1.get(); }
+    ReadableStream* NODELETE branch2() const { return m_branch2.get(); }
     void setBranch1(ReadableStream& stream) { m_branch1 = &stream; }
     void setBranch2(ReadableStream& stream) { m_branch2 = &stream; }
 
-    ReadableStreamBYOBReader* byobReader() const { return m_byobReader.get(); }
+    ReadableStreamBYOBReader* NODELETE byobReader() const { return m_byobReader.get(); }
     RefPtr<ReadableStreamBYOBReader> takeBYOBReader() { return std::exchange(m_byobReader, { }); }
     void setReader(Ref<ReadableStreamBYOBReader>&& reader)
     {
@@ -113,7 +113,7 @@ public:
         m_byobReader = WTF::move(reader);
     }
 
-    ReadableStreamDefaultReader* defaultReader() const { return m_defaultReader.get(); }
+    ReadableStreamDefaultReader* NODELETE defaultReader() const { return m_defaultReader.get(); }
     RefPtr<ReadableStreamDefaultReader> takeDefaultReader() { return std::exchange(m_defaultReader, { }); }
     void setReader(Ref<ReadableStreamDefaultReader>&& reader)
     {
@@ -122,7 +122,7 @@ public:
         m_defaultReader = WTF::move(reader);
     }
 
-    DOMPromise& cancelPromise() { return m_cancelPromise; }
+    DOMPromise& NODELETE cancelPromise() { return m_cancelPromise; }
 
     void resolveCancelPromise()
     {
@@ -165,7 +165,7 @@ public:
             return;
 
         auto& globalObject = *JSC::jsCast<JSDOMGlobalObject*>(context->globalObject());
-        protect(context->eventLoop())->queueMicrotask([task = WTF::move(task), value = JSC::Strong<JSC::Unknown> { globalObject.vm(), value }] {
+        protect(context->eventLoop())->queueMicrotask(globalObject.vm(), [task = WTF::move(task), value = JSC::Strong<JSC::Unknown> { globalObject.vm(), value }] {
             task(value.get());
         });
     }
@@ -337,7 +337,7 @@ static Ref<DOMPromise> pull1Steps(JSDOMGlobalObject& globalObject, StreamTeeStat
 
     state.setReading(true);
 
-    RefPtr byobRequest = branch1.protectedController()->getByobRequest();
+    RefPtr byobRequest = protect(branch1.controller())->getByobRequest();
     if (!byobRequest)
         pullWithDefaultReader(globalObject, state);
     else
@@ -359,7 +359,7 @@ static Ref<DOMPromise> pull2Steps(JSDOMGlobalObject& globalObject, StreamTeeStat
 
     state.setReading(true);
 
-    RefPtr byobRequest = branch2.protectedController()->getByobRequest();
+    RefPtr byobRequest = protect(branch2.controller())->getByobRequest();
     if (!byobRequest)
         pullWithDefaultReader(globalObject, state);
     else
@@ -423,9 +423,9 @@ private:
             chunk2 = resultOrException.releaseReturnValue();
         }
         if (!m_state->canceled1() && branch1)
-            branch1->protectedController()->enqueue(*globalObject, chunk1);
+            protect(branch1->controller())->enqueue(*globalObject, chunk1);
         if (!m_state->canceled2() && branch2)
-            branch2->protectedController()->enqueue(*globalObject, chunk2);
+            protect(branch2->controller())->enqueue(*globalObject, chunk2);
 
         m_state->setReading(false);
         if (m_state->readAgainForBranch1() && branch1)
@@ -449,26 +449,26 @@ private:
         if (!m_state->canceled2() && branch2)
             branch2->controller()->close(*globalObject);
 
-        if (branch1 && branch1->protectedController()->hasPendingPullIntos())
-            branch1->protectedController()->respond(*globalObject, 0);
-        if (branch2 && branch2->protectedController()->hasPendingPullIntos())
-            branch2->protectedController()->respond(*globalObject, 0);
+        if (branch1 && protect(branch1->controller())->hasPendingPullIntos())
+            protect(branch1->controller())->respond(*globalObject, 0);
+        if (branch2 && protect(branch2->controller())->hasPendingPullIntos())
+            protect(branch2->controller())->respond(*globalObject, 0);
 
         if (!m_state->canceled1() || !m_state->canceled2())
             m_state->resolveCancelPromise();
     }
 
-    void runErrorSteps(JSC::JSValue) final
+    void NODELETE runErrorSteps(JSC::JSValue) final
     {
         runErrorSteps();
     }
 
-    void runErrorSteps(Exception&&) final
+    void NODELETE runErrorSteps(Exception&&) final
     {
         runErrorSteps();
     }
 
-    void runErrorSteps()
+    void NODELETE runErrorSteps()
     {
         m_state->setReading(false);
     }
@@ -538,11 +538,11 @@ private:
             }
             Ref clonedChunk = resultOrException.releaseReturnValue();
             if (!byobCanceled && byobBranch)
-                byobBranch->protectedController()->respondWithNewView(*globalObject, chunk);
+                protect(byobBranch->controller())->respondWithNewView(*globalObject, chunk);
             if (otherBranch)
-                otherBranch->protectedController()->enqueue(*globalObject, clonedChunk);
+                protect(otherBranch->controller())->enqueue(*globalObject, clonedChunk);
         } else if (!byobCanceled && byobBranch)
-            byobBranch->protectedController()->respondWithNewView(*globalObject, chunk);
+            protect(byobBranch->controller())->respondWithNewView(*globalObject, chunk);
 
         m_state->setReading(false);
         if (m_state->readAgainForBranch1() && branch1)
@@ -586,26 +586,26 @@ private:
             ASSERT(!chunk->byteLength());
 
             if (!byobCanceled && branch1)
-                branch1->protectedController()->respondWithNewView(*globalObject, chunk);
+                protect(branch1->controller())->respondWithNewView(*globalObject, chunk);
             if (!otherCanceled && branch2 && branch2->controller()->hasPendingPullIntos())
-                branch2->protectedController()->respond(*globalObject, 0);
+                protect(branch2->controller())->respond(*globalObject, 0);
         }
 
         if (!byobCanceled || !otherCanceled)
             m_state->resolveCancelPromise();
     }
 
-    void runErrorSteps(JSC::JSValue) final
+    void NODELETE runErrorSteps(JSC::JSValue) final
     {
         runErrorSteps();
     }
 
-    void runErrorSteps(Exception&&) final
+    void NODELETE runErrorSteps(Exception&&) final
     {
         runErrorSteps();
     }
 
-    void runErrorSteps()
+    void NODELETE runErrorSteps()
     {
         m_state->setReading(false);
     }

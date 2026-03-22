@@ -81,7 +81,7 @@ ExceptionOr<String> CharacterData::substringData(unsigned offset, unsigned count
     return m_data.substring(offset, count);
 }
 
-static ContainerNode::ChildChange makeChildChange(CharacterData& characterData, ContainerNode::ChildChange::Source source)
+static ContainerNode::ChildChange NODELETE makeChildChange(CharacterData& characterData, ContainerNode::ChildChange::Source source)
 {
     return {
         ContainerNode::ChildChange::Type::TextChanged,
@@ -93,27 +93,32 @@ static ContainerNode::ChildChange makeChildChange(CharacterData& characterData, 
     };
 }
 
-void CharacterData::parserAppendData(StringView string)
+void CharacterData::parserAppendData(StringView string, StringBuilder& buffer)
 {
     auto childChange = makeChildChange(*this, ContainerNode::ChildChange::Source::Parser);
     std::optional<Style::ChildChangeInvalidation> styleInvalidation;
     if (RefPtr parent = parentNode())
         styleInvalidation.emplace(*parent, childChange);
 
-    String oldData = m_data;
-    m_data = makeString(m_data, string);
+    unsigned oldLength = length();
+
+    if (buffer.isEmpty() && !m_data.isEmpty())
+        buffer.append(m_data);
+
+    buffer.append(string);
+    m_data = buffer.toStringPreserveCapacity();
 
     clearStateFlag(StateFlag::ContainsOnlyASCIIWhitespaceIsValid);
 
     ASSERT(!renderer() || is<Text>(*this));
     if (auto text = dynamicDowncast<Text>(*this))
-        text->updateRendererAfterContentChange(oldData.length(), 0);
+        text->updateRendererAfterContentChange(oldLength, 0);
 
     notifyParentAfterChange(childChange);
 
     auto mutationRecipients = MutationObserverInterestGroup::createForCharacterDataMutation(*this);
     if (mutationRecipients) [[unlikely]]
-        mutationRecipients->enqueueMutationRecord(MutationRecord::createCharacterData(*this, oldData));
+        mutationRecipients->enqueueMutationRecord(MutationRecord::createCharacterData(*this, m_data.left(oldLength)));
 }
 
 void CharacterData::appendData(const String& data)

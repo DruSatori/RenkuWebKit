@@ -48,7 +48,7 @@ public:
 
     float effectiveSize();
 
-    const Vector<MQ::MediaQueryResult>& dynamicMediaQueryResults() const { return m_dynamicMediaQueryResults; }
+    const Vector<MQ::MediaQueryResult>& dynamicMediaQueryResults() const LIFETIME_BOUND { return m_dynamicMediaQueryResults; }
 
 private:
     std::optional<float> parse(CSSParserTokenRange, const CSSParserContext&);
@@ -58,7 +58,7 @@ private:
 
     bool mediaConditionMatches(const MQ::MediaQuery&);
 
-    Ref<const Document> protectedDocument() const;
+    const Document& document() const { return m_document.get(); }
     std::optional<CSSToLengthConversionData> conversionData() const;
     float effectiveSizeDefaultValue();
 

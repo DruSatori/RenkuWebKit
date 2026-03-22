@@ -33,6 +33,7 @@
 #import "Logging.h"
 #import "MessageSenderInlines.h"
 #import "PlaybackSessionManager.h"
+#import "TextRecognitionRequest.h"
 #import "TextTrackRepresentationCocoa.h"
 #import "VideoPresentationManagerMessages.h"
 #import "VideoPresentationManagerProxyMessages.h"
@@ -77,7 +78,7 @@ static FloatRect inlineVideoFrame(HTMLVideoElement& element)
     if (!renderer)
         return { };
 
-    if (renderer->hasLayer() && renderer->checkedEnclosingLayer()->isComposited()) {
+    if (renderer->hasLayer() && protect(renderer->enclosingLayer())->isComposited()) {
         FloatQuad contentsBox = static_cast<FloatRect>(renderer->enclosingLayer()->backing()->contentsBox());
         contentsBox = renderer->localToAbsoluteQuad(contentsBox);
         return protect(document->view())->contentsToRootView(contentsBox.boundingBox());
@@ -638,6 +639,11 @@ void VideoPresentationManager::requestFullscreenMode(WebCore::MediaPlayerClientI
 void VideoPresentationManager::fullscreenModeChanged(WebCore::MediaPlayerClientIdentifier contextId, WebCore::HTMLMediaElementEnums::VideoFullscreenMode videoFullscreenMode)
 {
     auto [model, interface] = ensureModelAndInterface(contextId);
+#if PLATFORM(IOS)
+    HTMLMediaElementEnums::VideoFullscreenMode oldMode = interface->fullscreenMode();
+    if (oldMode == HTMLMediaElementEnums::VideoFullscreenModeNone)
+        addClientForContext(contextId);
+#endif
     model->fullscreenModeChanged(videoFullscreenMode, VideoPresentationModel::ShouldNotifyMediaElement::Yes);
     interface->setFullscreenMode(videoFullscreenMode);
 }
@@ -736,8 +742,12 @@ void VideoPresentationManager::didEnterFullscreen(WebCore::MediaPlayerClientIden
 
     videoElement->didEnterFullscreenOrPictureInPicture(valueOrDefault(size));
 
-    if (interface->targetIsFullscreen() || interface->fullscreenStandby())
+    if (interface->targetIsFullscreen() || interface->fullscreenStandby()) {
+#if ENABLE(IMAGE_ANALYSIS) && PLATFORM(IOS_FAMILY)
+        m_playbackSessionManager->textRecognitionRequest().requestTextRecognitionFor(contextId);
+#endif
         return;
+    }
 
     // exit fullscreen now if it was previously requested during an animation.
     RunLoop::mainSingleton().dispatch([protectedThis = Ref { *this }, videoElement] {
@@ -792,6 +802,10 @@ void VideoPresentationManager::didExitFullscreen(WebCore::MediaPlayerClientIdent
     auto [model, interface] = ensureModelAndInterface(contextId);
 
 #if PLATFORM(IOS_FAMILY)
+#if ENABLE(IMAGE_ANALYSIS)
+    m_playbackSessionManager->textRecognitionRequest().requestTextRecognitionFor(contextId);
+#endif
+
     RunLoop::mainSingleton().dispatch([protectedThis = Ref { *this }, contextId] {
         if (RefPtr page = protectedThis->m_page.get())
             page->send(Messages::VideoPresentationManagerProxy::CleanupFullscreen(processQualify(contextId)));

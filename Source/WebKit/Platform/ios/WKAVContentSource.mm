@@ -29,6 +29,7 @@
 #if HAVE(AVEXPERIENCECONTROLLER)
 
 #import <WebCore/PlaybackSessionModel.h>
+#import <wtf/RetainPtr.h>
 
 #import <pal/cf/CoreMediaSoftLink.h>
 
@@ -70,11 +71,15 @@ NS_ASSUME_NONNULL_BEGIN
 
 static RetainPtr<AVInterfaceTimelineSegment> emptyTimelineSegment()
 {
+    using namespace PAL;
+
     return adoptNS([allocAVInterfaceTimelineSegmentInstance() initWithTimeRange:kCMTimeRangeZero auxiliaryContent:NO marked:NO requiresLinearPlayback:NO identifier:nil]);
 }
 
 - (instancetype)initWithModel:(WebCore::PlaybackSessionModel&)model
 {
+    using namespace PAL;
+
     self = [super init];
     if (!self)
         return nil;
@@ -82,13 +87,13 @@ static RetainPtr<AVInterfaceTimelineSegment> emptyTimelineSegment()
     _model = model;
 
     _timeRange = kCMTimeRangeZero;
-    _currentPlaybackPosition = PAL::kCMTimeZero;
+    _currentPlaybackPosition = kCMTimeZero;
     _segments = [NSArray arrayWithObject:emptyTimelineSegment().get()];
     _currentAudioOptionIndex = NSNotFound;
     _currentLegibleOptionIndex = NSNotFound;
     _audioOptions = [NSArray array];
     _legibleOptions = [NSArray array];
-    _metadata = adoptNS([allocAVInterfaceMetadataInstance() initWithAudioOnly:NO title:nil subtitle:nil albumArtworks:nil]).get();
+    _metadata = createPlatformMetadata(nil, nil);
     _videoSize = CGSizeZero;
 
     return self;
@@ -207,6 +212,7 @@ static RetainPtr<AVInterfaceTimelineSegment> emptyTimelineSegment()
     return _timeRange;
 }
 
+ALLOW_DEPRECATED_IMPLEMENTATIONS_BEGIN
 - (CMTime)currentValue
 {
     return [self currentPlaybackPosition];
@@ -216,6 +222,7 @@ static RetainPtr<AVInterfaceTimelineSegment> emptyTimelineSegment()
 {
     [self setCurrentPlaybackPosition:currentValue];
 }
+ALLOW_DEPRECATED_IMPLEMENTATIONS_END
 
 - (CMTime)currentPlaybackPosition
 {
@@ -438,7 +445,12 @@ static RetainPtr<AVInterfaceTimelineSegment> emptyTimelineSegment()
 
 @end
 
-NS_ASSUME_NONNULL_END
+RetainPtr<AVInterfaceMetadata> createPlatformMetadata(NSString * _Nullable title, NSString * _Nullable subtitle)
+{
+    using namespace PAL;
+    return adoptNS([allocAVInterfaceMetadataInstance() initWithAudioOnly:NO presentationSize:CGSizeZero title:title subtitle:subtitle albumArtworkRepresentations:[NSArray array]]);
+}
 
+NS_ASSUME_NONNULL_END
 
 #endif // HAVE(AVEXPERIENCECONTROLLER)

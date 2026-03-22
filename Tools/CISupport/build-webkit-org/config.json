@@ -191,27 +191,30 @@
                   { "name": "wpe-linux-bot-14", "platform": "wpe" },
                   { "name": "wpe-linux-bot-15", "platform": "wpe" },
                   { "name": "wpe-linux-bot-16", "platform": "wpe" },
-                  { "name": "wpe-linux-bot-17", "platform": "wpe" },
-                  { "name": "wpe-linux-bot-18", "platform": "wpe" },
-                  { "name": "wpe-linux-bot-19", "platform": "wpe" },
-                  { "name": "wpe-linux-bot-20", "platform": "wpe" },
-                  { "name": "wpe-linux-bot-21", "platform": "wpe" },
-                  { "name": "wpe-linux-bot-22", "platform": "wpe" },
-                  { "name": "wpe-linux-bot-23", "platform": "wpe" },
-                  { "name": "wpe-linux-bot-24", "platform": "wpe" },
-                  { "name": "wpe-linux-bot-25", "platform": "wpe" },
-                  { "name": "wpe-linux-bot-26", "platform": "wpe" },
-                  { "name": "wpe-linux-bot-27", "platform": "wpe" },
-                  { "name": "wpe-linux-bot-28", "platform": "wpe" },
-                  { "name": "wpe-linux-bot-29", "platform": "wpe" },
-                  { "name": "wpe-linux-bot-30", "platform": "wpe" },
-                  { "name": "wpe-linux-bot-31", "platform": "wpe" },
-                  { "name": "wpe-linux-bot-32", "platform": "wpe" },
-                  { "name": "wpe-linux-bot-33", "platform": "wpe" },
-                  { "name": "wpe-linux-bot-34", "platform": "wpe" },
+                  { "name": "wpe-linux-bot-17", "platform": "wpe-rpi4-32bits-mesa" },
+                  { "name": "wpe-linux-bot-18", "platform": "wpe-rpi4-64bits-mesa" },
+                  { "name": "wpe-linux-bot-19", "platform": "wpe-rpi4-32bits-mesa" },
+                  { "name": "wpe-linux-bot-20", "platform": "wpe-rpi4-32bits-mesa" },
+                  { "name": "wpe-linux-bot-21", "platform": "wpe-rpi4-32bits-mesa" },
+                  { "name": "wpe-linux-bot-22", "platform": "wpe-rpi4-32bits-mesa" },
+                  { "name": "wpe-linux-bot-23", "platform": "wpe-rpi4-32bits-mesa" },
+                  { "name": "wpe-linux-bot-24", "platform": "wpe-rpi4-32bits-mesa" },
+                  { "name": "wpe-linux-bot-25", "platform": "wpe-rpi4-32bits-mesa" },
+                  { "name": "wpe-linux-bot-26", "platform": "wpe-rpi4-32bits-mesa" },
+                  { "name": "wpe-linux-bot-27", "platform": "wpe-rpi4-64bits-mesa" },
+                  { "name": "wpe-linux-bot-28", "platform": "wpe-rpi4-64bits-mesa" },
+                  { "name": "wpe-linux-bot-29", "platform": "wpe-rpi4-64bits-mesa" },
+                  { "name": "wpe-linux-bot-30", "platform": "wpe-rpi4-64bits-mesa" },
+                  { "name": "wpe-linux-bot-31", "platform": "wpe-rpi4-64bits-mesa" },
+                  { "name": "wpe-linux-bot-32", "platform": "wpe-rpi4-64bits-mesa" },
+                  { "name": "wpe-linux-bot-33", "platform": "wpe-rpi4-64bits-mesa" },
+                  { "name": "wpe-linux-bot-34", "platform": "wpe-rpi4-64bits-mesa" },
                   { "name": "wpe-linux-bot-35", "platform": "wpe" },
                   { "name": "wpe-linux-bot-36", "platform": "wpe" },
                   { "name": "wpe-linux-bot-37", "platform": "wpe" },
+                  { "name": "wpe-linux-bot-38", "platform": "wpe" },
+                  { "name": "wpe-linux-bot-39", "platform": "wpe" },
+                  { "name": "wpe-linux-bot-40", "platform": "wpe" },
 
                   { "name": "wpe-linux-queue-1-bot-1", "platform": "wpe" },
                   { "name": "wpe-linux-queue-1-bot-2", "platform": "wpe" },
@@ -705,26 +708,26 @@
                   },
                   {
                     "name": "WPE-Linux-RPi4-32bits-Mesa-Release-Perf-Build", "factory": "CrossTargetBuildFactory",
-                    "platform": "wpe", "configuration": "release", "architectures": ["armv7"],
+                    "platform": "wpe-rpi4-32bits-mesa", "configuration": "release", "architectures": ["armv7"],
                     "additionalArguments": ["--cross-target=rpi4-32bits-mesa"],
                     "triggers": ["wpe-linux-rpi4-32-mesa-release-perf-tests"],
                     "workernames": ["wpe-linux-bot-17"]
                   },
                   {
                     "name": "WPE-Linux-RPi4-64bits-Mesa-Release-Perf-Build", "factory": "CrossTargetBuildFactory",
-                    "platform": "wpe", "configuration": "release", "architectures": ["arm64"],
+                    "platform": "wpe-rpi4-64bits-mesa", "configuration": "release", "architectures": ["arm64"],
                     "additionalArguments": ["--cross-target=rpi4-64bits-mesa"],
                     "triggers": ["wpe-linux-rpi4-64-mesa-release-perf-tests"],
                     "workernames": ["wpe-linux-bot-18"]
                   },
                   {
                     "name": "WPE-Linux-RPi4-32bits-Mesa-Release-Perf-Tests", "factory": "CrossTargetDownloadAndPerfTestFactory",
-                    "platform": "wpe", "configuration": "release", "architectures": ["armv7"],
+                    "platform": "wpe-rpi4-32bits-mesa", "configuration": "release", "architectures": ["armv7"],
                     "workernames": ["wpe-linux-bot-19", "wpe-linux-bot-20", "wpe-linux-bot-21", "wpe-linux-bot-22", "wpe-linux-bot-23", "wpe-linux-bot-24", "wpe-linux-bot-25", "wpe-linux-bot-26"]
                   },
                   {
                     "name": "WPE-Linux-RPi4-64bits-Mesa-Release-Perf-Tests", "factory": "CrossTargetDownloadAndPerfTestFactory",
-                    "platform": "wpe", "configuration": "release", "architectures": ["arm64"],
+                    "platform": "wpe-rpi4-64bits-mesa", "configuration": "release", "architectures": ["arm64"],
                     "workernames": ["wpe-linux-bot-27", "wpe-linux-bot-28", "wpe-linux-bot-29", "wpe-linux-bot-30", "wpe-linux-bot-31", "wpe-linux-bot-32", "wpe-linux-bot-33", "wpe-linux-bot-34"]
                   },
                   {
@@ -747,6 +750,22 @@
                     "platform": "wpe", "configuration": "release", "architectures": ["x86_64"],
                     "additionalArguments": ["--wpe-legacy-api"],
                     "workernames": ["wpe-linux-bot-37"]
+                  },
+                  {
+                    "name": "WPE-Linux-ARM64-bit-Release-Build", "factory": "BuildFactory",
+                    "platform": "wpe", "configuration": "release", "architectures": ["arm64"],
+                    "triggers": ["wpe-linux-arm64-release-tests", "wpe-linux-arm64-release-tests-js"],
+                    "workernames": ["wpe-linux-bot-38"]
+                  },
+                  {
+                    "name": "WPE-Linux-ARM64-bit-Release-Tests", "factory": "TestAllButJSCFactory",
+                    "platform": "wpe", "configuration": "release", "architectures": ["arm64"],
+                    "workernames": ["wpe-linux-bot-39"]
+                  },
+                  {
+                    "name": "WPE-Linux-ARM64-bit-Release-JS-Tests", "factory": "TestJSFactory",
+                    "platform": "wpe", "configuration": "release", "architectures": ["arm64"],
+                    "workernames": ["wpe-linux-bot-40"]
                   }
                 ],
 
@@ -772,7 +791,8 @@
                                      "WPE-Linux-64-bit-Release-LibWebRTC-Build",
                                      "WPE-Linux-ARM64-bit-Release-Debian-Stable-Build",
                                      "WPE-Linux-ARM32-bit-Release-Debian-Stable-Build",
-                                     "WPE-Linux-64-bit-Release-Non-Unified-Build"]
+                                     "WPE-Linux-64-bit-Release-Non-Unified-Build",
+                                     "WPE-Linux-ARM64-bit-Release-Build"]
                   },
                   { "type": "PlatformSpecificScheduler", "platform": "mac-tahoe", "branch": "main", "treeStableTimer": 45.0,
                   "builderNames": ["Apple-Tahoe-Release-Build", "Apple-Tahoe-Debug-Build", "Apple-Tahoe-LLINT-CLoop-BuildAndTest"]
@@ -850,7 +870,7 @@
                     "builderNames": ["Apple-Sequoia-Intel-Release-JSC-Tests"]
                   },
                   { "type": "PlatformSpecificScheduler", "platform": "ios-26", "branch": "main", "treeStableTimer": 45.0,
-                    "builderNames": ["Apple-iOS-26-Release-Build"]
+                    "builderNames": ["Apple-iOS-26-Release-Build", "Apple-iOS-26-Safer-CPP-Checks"]
                   },
                   { "type": "PlatformSpecificScheduler", "platform": "ios-simulator-26", "branch": "main", "treeStableTimer": 45.0,
                     "builderNames": ["Apple-iOS-26-Simulator-Release-Build", "Apple-iOS-26-Simulator-Debug-Build"]
@@ -953,6 +973,12 @@
                   },
                   { "type": "Triggerable", "name": "wpe-linux-64-release-tests-mvt",
                     "builderNames": ["WPE-Linux-64-bit-Release-MVT-Tests"]
+                  },
+                  { "type": "Triggerable", "name": "wpe-linux-arm64-release-tests",
+                    "builderNames": ["WPE-Linux-ARM64-bit-Release-Tests"]
+                  },
+                  { "type": "Triggerable", "name": "wpe-linux-arm64-release-tests-js",
+                    "builderNames": ["WPE-Linux-ARM64-bit-Release-JS-Tests"]
                   },
                   { "type": "Nightly", "name": "NightlyScheduler", "change_filter": "main_filter",
                     "branch": "main", "hour": 22, "minute": 0,

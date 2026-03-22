@@ -80,13 +80,13 @@ template<typename Output> static ALWAYS_INLINE void appendOutputForElement(Outpu
         output.append(element);
 }
 
-static bool canBeUsedForIdFastPath(const CSSSelector& selector)
+static bool NODELETE canBeUsedForIdFastPath(const CSSSelector& selector)
 {
     return selector.match() == CSSSelector::Match::Id
         || (selector.match() == CSSSelector::Match::Exact && selector.attribute() == HTMLNames::idAttr && !selector.attributeValueMatchingIsCaseInsensitive());
 }
 
-static IdMatchingType findIdMatchingType(const CSSSelector& firstSelector)
+static IdMatchingType NODELETE findIdMatchingType(const CSSSelector& firstSelector)
 {
     bool inRightmost = true;
     for (const CSSSelector* selector = &firstSelector; selector; selector = selector->precedingInComplexSelector()) {
@@ -230,7 +230,7 @@ Element* SelectorDataList::queryFirst(ContainerNode& rootNode) const
     return result;
 }
 
-static const CSSSelector* selectorForIdLookup(const ContainerNode& rootNode, const CSSSelector& firstSelector)
+static const CSSSelector* NODELETE selectorForIdLookup(const ContainerNode& rootNode, const CSSSelector& firstSelector)
 {
     if (!rootNode.isConnected())
         return nullptr;
@@ -312,7 +312,7 @@ static Ref<ContainerNode> filterRootById(ContainerNode& rootNode, const CSSSelec
     return rootNode;
 }
 
-static ALWAYS_INLINE bool localNameMatches(const Element& element, const AtomString& localName, const AtomString& lowercaseLocalName)
+static ALWAYS_INLINE bool NODELETE localNameMatches(const Element& element, const AtomString& localName, const AtomString& lowercaseLocalName)
 {
     if (element.isHTMLElement() && element.document().isHTMLDocument())
         return element.localName() == lowercaseLocalName;

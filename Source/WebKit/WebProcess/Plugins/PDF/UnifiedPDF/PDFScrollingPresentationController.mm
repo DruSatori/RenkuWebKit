@@ -218,14 +218,13 @@ void PDFScrollingPresentationController::updatePageBackgroundLayers()
             if (pageIndex < pageContainerLayers.size())
                 return pageContainerLayers[pageIndex];
 
-            RefPtr pageContainerLayer = makePageContainerLayer(pageIndex);
+            Ref pageContainerLayer = makePageContainerLayer(pageIndex);
 
             // Sure would be nice if we could just stuff data onto a GraphicsLayer.
-            RefPtr pageBackgroundLayer = pageBackgroundLayerForPageContainerLayer(*pageContainerLayer);
-            m_pageBackgroundLayers.add(pageBackgroundLayer, pageIndex);
+            Ref pageBackgroundLayer = pageBackgroundLayerForPageContainerLayer(pageContainerLayer);
+            m_pageBackgroundLayers.add(WTF::move(pageBackgroundLayer), pageIndex);
 
-            auto containerLayer = pageContainerLayer.releaseNonNull();
-            pageContainerLayers.append(WTF::move(containerLayer));
+            pageContainerLayers.append(WTF::move(pageContainerLayer));
 
             return pageContainerLayers[pageIndex];
         }(i);
@@ -251,11 +250,11 @@ GraphicsLayer* PDFScrollingPresentationController::backgroundLayerForPage(PDFDoc
     if (!m_pageBackgroundsContainerLayer)
         return nullptr;
 
-    auto pageContainerLayers = m_pageBackgroundsContainerLayer->children();
+    auto& pageContainerLayers = m_pageBackgroundsContainerLayer->children();
     if (pageContainerLayers.size() <= pageIndex)
         return nullptr;
 
-    Ref pageContainerLayer = pageContainerLayers[pageIndex];
+    auto& pageContainerLayer = pageContainerLayers[pageIndex];
     if (!pageContainerLayer->children().size())
         return nullptr;
 
@@ -276,7 +275,8 @@ void PDFScrollingPresentationController::updateIsInWindow(bool isInWindow)
     protect(m_selectionLayer)->setIsInWindow(isInWindow);
 #endif
 
-    for (auto& pageLayer : protect(m_pageBackgroundsContainerLayer)->children()) {
+    RefPtr pageBackgroundsContainerLayer = m_pageBackgroundsContainerLayer;
+    for (auto& pageLayer : pageBackgroundsContainerLayer->children()) {
         if (pageLayer->children().size()) {
             Ref pageContentsLayer = pageLayer->children()[0];
             pageContentsLayer->setIsInWindow(isInWindow);
@@ -356,11 +356,7 @@ void PDFScrollingPresentationController::paintBackgroundLayerForPage(const Graph
 
 std::optional<PDFDocumentLayout::PageIndex> PDFScrollingPresentationController::pageIndexForPageBackgroundLayer(const GraphicsLayer& layer) const
 {
-    auto it = m_pageBackgroundLayers.find(&layer);
-    if (it == m_pageBackgroundLayers.end())
-        return { };
-
-    return it->value;
+    return m_pageBackgroundLayers.getOptional(layer);
 }
 
 #pragma mark -
@@ -418,7 +414,7 @@ bool PDFScrollingPresentationController::layerAllowsDynamicContentScaling(const 
 void PDFScrollingPresentationController::tiledBackingUsageChanged(const GraphicsLayer* layer, bool usingTiledBacking)
 {
     if (usingTiledBacking)
-        layer->checkedTiledBacking()->setIsInWindow(m_plugin->isInWindow());
+        protect(layer->tiledBacking())->setIsInWindow(m_plugin->isInWindow());
 }
 
 void PDFScrollingPresentationController::paintContents(const GraphicsLayer& layer, GraphicsContext& context, const FloatRect& clipRect, OptionSet<GraphicsLayerPaintBehavior>)

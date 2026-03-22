@@ -253,6 +253,7 @@ fast/events/drag-customData.html [ Skip ]
 fast/events/drag-image-with-border-image.html [ Skip ]
 fast/events/drag-in-frames.html [ Skip ]
 fast/events/drag-parent-node.html [ Skip ]
+fast/events/drag-relatedTarget.html [ Skip ]
 fast/events/drag-select-when-zoomed-with-header.html [ Skip ]
 fast/events/drag-select-when-zoomed.html [ Skip ]
 fast/events/drag-to-navigate.html [ Skip ]
@@ -1094,6 +1095,8 @@ imported/w3c/web-platform-tests/scroll-animations/scroll-timelines/layout-change
 imported/w3c/web-platform-tests/scroll-animations/scroll-timelines/animation-with-transform.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/scroll-animations/scroll-timelines/two-animations-attach-to-same-scroll-timeline-cancel-one.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/scroll-animations/scroll-timelines/two-animations-attach-to-same-scroll-timeline.html [ ImageOnlyFailure ]
+
+imported/w3c/web-platform-tests/scroll-animations/css/scroll-timeline-paused-animations.html [ Skip ] # Timeout
 
 webkit.org/b/263870 imported/w3c/web-platform-tests/scroll-animations/css/animation-range-ignored.html [ Skip ]
 webkit.org/b/263870 imported/w3c/web-platform-tests/scroll-animations/scroll-timelines/scroll-timeline-range.html [ Skip ]
@@ -2062,6 +2065,7 @@ fast/images/pdf-as-image-with-annotations.html [ Skip ] # ImageOnlyFailure
 fast/images/pdf-in-canvas.html [ Skip ] # Timeout
 fast/images/pixel-crack-image-background-webkit-transform-scale.html [ Skip ] # Failure
 fast/images/sprite-sheet-image-draw.html [ Skip ] # Timeout
+fast/images/imagebitmap-memory.html [ Failure Pass ]
 
 fast/inline [ Skip ]
 fast/invalid [ Skip ]
@@ -2319,7 +2323,6 @@ imported/w3c/web-platform-tests/navigation-timing [ Skip ]
 imported/w3c/web-platform-tests/notifications [ Skip ]
 imported/w3c/web-platform-tests/page-visibility [ Skip ]
 imported/w3c/web-platform-tests/paint-timing [ Skip ]
-imported/w3c/web-platform-tests/payment-request [ Skip ]
 imported/w3c/web-platform-tests/performance-timeline [ Skip ]
 imported/w3c/web-platform-tests/permissions [ Skip ]
 imported/w3c/web-platform-tests/permissions-policy [ Skip ]
@@ -4366,6 +4369,8 @@ storage/indexeddb/modern/get-keyrange-private.html [ Failure Pass ]
 storage/indexeddb/modern/get-keyrange.html [ Failure Pass ]
 storage/indexeddb/modern/idbobjectstore-delete-1-private.html [ Failure Pass ]
 storage/indexeddb/modern/idbobjectstore-delete-1.html [ Failure Pass ]
+
+storage/indexeddb/abort-while-committing-crash.html [ Skip ]
 
 editing/style/unbold-in-bold.html [ Failure ]
 

@@ -128,7 +128,7 @@ public:
     CachedResource* cachedResource(const URL& url) const;
 
     typedef HashMap<String, CachedResourceHandle<CachedResource>> DocumentResourceMap;
-    const DocumentResourceMap& allCachedResources() const { return m_documentResources; }
+    const DocumentResourceMap& allCachedResources() const LIFETIME_BOUND { return m_documentResources; }
 
     void notifyFinished(const CachedResource&);
     Vector<Ref<SVGImage>> allCachedSVGImages() const;
@@ -152,8 +152,8 @@ public:
 
     WEBCORE_EXPORT void garbageCollectDocumentResources();
 
-    void incrementRequestCount(const CachedResource&);
-    void decrementRequestCount(const CachedResource&);
+    void NODELETE incrementRequestCount(const CachedResource&);
+    void NODELETE decrementRequestCount(const CachedResource&);
     int requestCount() const { return m_requestCount; }
 
     WEBCORE_EXPORT bool isPreloaded(const String& urlString) const;
@@ -171,7 +171,7 @@ public:
 
     void documentDidFinishLoadEvent();
 
-    ResourceTimingInformation& resourceTimingInformation() { return m_resourceTimingInfo; }
+    ResourceTimingInformation& resourceTimingInformation() LIFETIME_BOUND { return m_resourceTimingInfo; }
 
     KeepaliveRequestTracker& keepaliveRequestTracker() { return m_keepaliveRequestTracker.get(); }
 
@@ -207,7 +207,7 @@ private:
 
     void performPostLoadActions();
 
-    ImageLoading clientDefersImage(const URL&) const;
+    ImageLoading NODELETE clientDefersImage(const URL&) const;
     void reloadImagesIfNotDeferred();
 
     bool canRequestAfterRedirection(CachedResource::Type, const URL&, const ResourceLoaderOptions&, const URL& preRedirectURL) const;

@@ -2715,7 +2715,8 @@ sub shouldRemoveCMakeCache(@)
                              "CFLAGS", "CXXFLAGS", "CPPFLAGS", "LDFLAGS", # Compiler and linker flags
                              "PKG_CONFIG_LIBDIR", "PKG_CONFIG_PATH", # pkg-config
                              "CPATH", "LIBRARY_PATH", # GCC/Clang include/lib helpers
-                             "CMAKE_MODULE_PATH", "CMAKE_PREFIX_PATH"); # CMake-specific
+                             "CMAKE_MODULE_PATH", "CMAKE_PREFIX_PATH", # CMake-specific
+                             "WEBKIT_USE_SCCACHE"); # sccache
     for my $envFlag (@relevantEnvFlags) {
         my $flagValue = $ENV{$envFlag} || "";
             $buildArgsEnv .= "\n" . $envFlag . "=" . $flagValue;
@@ -3537,9 +3538,9 @@ sub commandLineArgumentsForRestrictedEnvironmentVariables($)
     return map { ($prefix, "$_=$ENV{$_}") } grep { /^DYLD_/ } keys %ENV;
 }
 
-sub runMacWebKitApp($;$)
+sub runMacWebKitApp($;$$)
 {
-    my ($appPath, $useOpenCommand) = @_;
+    my ($appPath, $useOpenCommand, $openDocumentPath) = @_;
     my $productDir = productDir();
     print "Starting @{[basename($appPath)]} with DYLD_FRAMEWORK_PATH set to point to built WebKit in $productDir.\n";
 
@@ -3547,7 +3548,15 @@ sub runMacWebKitApp($;$)
     setupMacWebKitEnvironment($productDir);
 
     if (defined($useOpenCommand) && $useOpenCommand == USE_OPEN_COMMAND) {
-        return system("open", "-W", "-a", $appPath, commandLineArgumentsForRestrictedEnvironmentVariables("--env"), "--args", argumentsForRunAndDebugMacWebKitApp());
+        my $appPathForOpen = $appPath;
+        if ($appPathForOpen =~ m#^(.*\.app)/Contents/MacOS/[^/]+$#) {
+            $appPathForOpen = $1;
+        }
+
+        my @openCommand = ("open", "-W", "-a", $appPathForOpen);
+        push(@openCommand, $openDocumentPath) if defined($openDocumentPath);
+        push(@openCommand, commandLineArgumentsForRestrictedEnvironmentVariables("--env"), "--args", argumentsForRunAndDebugMacWebKitApp());
+        return system(@openCommand);
     }
     if (architecture()) {
         return system "arch", "-" . architecture(), commandLineArgumentsForRestrictedEnvironmentVariables("-e"), $appPath, argumentsForRunAndDebugMacWebKitApp();
@@ -3620,6 +3629,10 @@ sub runSafari
     }
 
     if (isAppleMacWebKit()) {
+        my $openDocumentPath;
+        if (checkForArgumentAndRemoveFromARGVGettingValue("-NSOpen", \$openDocumentPath)) {
+            return runMacWebKitApp(safariPath(), USE_OPEN_COMMAND, $openDocumentPath);
+        }
         return runMacWebKitApp(safariPath());
     }
 

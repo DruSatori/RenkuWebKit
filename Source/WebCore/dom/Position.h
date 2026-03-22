@@ -81,11 +81,11 @@ public:
 
     // These are always DOM compliant values.  Editing positions like [img, 0] (aka [img, before])
     // will return img->parentNode() and img->computeNodeIndex() from these functions.
-    WEBCORE_EXPORT Node* containerNode() const; // null for a before/after position anchored to a node with no parent
-    Text* containerText() const;
-    Element* containerOrParentElement() const;
+    WEBCORE_EXPORT Node* NODELETE containerNode() const; // null for a before/after position anchored to a node with no parent
+    Text* NODELETE containerText() const;
+    Element* NODELETE containerOrParentElement() const;
 
-    int computeOffsetInContainerNode() const;  // O(n) for before/after-anchored positions, O(1) for parent-anchored positions
+    int NODELETE computeOffsetInContainerNode() const; // O(n) for before/after-anchored positions, O(1) for parent-anchored positions
     WEBCORE_EXPORT Position parentAnchoredEquivalent() const; // Convenience method for DOM positions that also fixes up some positions for editing
 
     // Inline O(1) access for Positions which callers know to be parent-anchored
@@ -106,8 +106,8 @@ public:
     RefPtr<Node> firstNode() const;
 
     // These are convenience methods which are smart about whether the position is neighbor anchored or parent anchored
-    WEBCORE_EXPORT Node* computeNodeBeforePosition() const;
-    WEBCORE_EXPORT Node* computeNodeAfterPosition() const;
+    WEBCORE_EXPORT Node* NODELETE computeNodeBeforePosition() const;
+    WEBCORE_EXPORT Node* NODELETE computeNodeAfterPosition() const;
 
     Node* anchorNode() const { return m_anchorNode.get(); }
 
@@ -173,13 +173,13 @@ public:
     InlineBoxAndOffset inlineBoxAndOffset(Affinity) const;
     InlineBoxAndOffset inlineBoxAndOffset(Affinity, TextDirection primaryDirection) const;
 
-    TextDirection primaryDirection() const;
+    TextDirection NODELETE primaryDirection() const;
 
     // Returns the number of positions that exist between two positions.
     static unsigned positionCountBetweenPositions(const Position&, const Position&);
 
     static bool hasRenderedNonAnonymousDescendantsWithHeight(const RenderElement&);
-    static bool nodeIsUserSelectNone(Node*);
+    static bool nodeIsUserSelectNone(const Node*);
     static bool nodeIsUserSelectAll(const Node*);
     static RefPtr<Node> rootUserSelectAllForNode(Node*);
 
@@ -229,16 +229,16 @@ WEBCORE_EXPORT Position makeDeprecatedLegacyPosition(const BoundaryPoint&);
 
 WEBCORE_EXPORT std::optional<BoundaryPoint> makeBoundaryPoint(const Position&);
 
-Position positionInParentBeforeNode(Node*);
-Position positionInParentAfterNode(Node*);
+Position positionInParentBeforeNode(Node&);
+Position positionInParentAfterNode(Node&);
 
 // positionBeforeNode and positionAfterNode return neighbor-anchored positions, construction is O(1)
-Position positionBeforeNode(Node* anchorNode);
-Position positionAfterNode(Node* anchorNode);
+Position positionBeforeNode(Node& anchorNode);
+Position positionAfterNode(Node& anchorNode);
 
 // firstPositionInNode and lastPositionInNode return parent-anchored positions, lastPositionInNode construction is O(n) due to countChildNodes()
-Position firstPositionInNode(Node* anchorNode);
-inline Position lastPositionInNode(Node* anchorNode);
+inline Position firstPositionInNode(Node& anchorNode); // Defined in PositionInlines.h
+inline Position lastPositionInNode(Node& anchorNode); // Defined in PositionInlines.h
 
 bool offsetIsBeforeLastNodeOffset(unsigned offset, Node* anchorNode);
 
@@ -263,7 +263,7 @@ public:
     {
     }
 
-    const Position& position() const { return m_position; }
+    const Position& position() const LIFETIME_BOUND { return m_position; }
     Affinity affinity() const { return m_affinity; }
 
 private:
@@ -292,27 +292,17 @@ inline bool operator==(const Position& a, const Position& b)
 }
 
 // positionBeforeNode and positionAfterNode return neighbor-anchored positions, construction is O(1)
-inline Position positionBeforeNode(Node* anchorNode)
+inline Position positionBeforeNode(Node& anchorNode)
 {
-    ASSERT(anchorNode);
-    return Position(anchorNode, Position::PositionIsBeforeAnchor);
+    return Position(&anchorNode, Position::PositionIsBeforeAnchor);
 }
 
-inline Position positionAfterNode(Node* anchorNode)
+inline Position positionAfterNode(Node& anchorNode)
 {
-    ASSERT(anchorNode);
-    return Position(anchorNode, Position::PositionIsAfterAnchor);
+    return Position(&anchorNode, Position::PositionIsAfterAnchor);
 }
 
-// firstPositionInNode and lastPositionInNode return parent-anchored positions, lastPositionInNode construction is O(n) due to countChildNodes()
-inline Position firstPositionInNode(Node* anchorNode)
-{
-    if (anchorNode->isCharacterDataNode())
-        return Position(anchorNode, 0, Position::PositionIsOffsetInAnchor);
-    return Position(anchorNode, Position::PositionIsBeforeChildren);
-}
-
-inline bool offsetIsBeforeLastNodeOffset(unsigned offset, Node* anchorNode);
+inline bool offsetIsBeforeLastNodeOffset(unsigned offset, Node anchorNode);
 
 } // namespace WebCore
 

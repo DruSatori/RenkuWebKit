@@ -69,7 +69,7 @@ public:
     LineLayout(RenderBlockFlow&);
     ~LineLayout();
 
-    static RenderBlockFlow* blockContainer(const RenderObject&);
+    static RenderBlockFlow* NODELETE blockContainer(const RenderObject&);
     static LineLayout* containing(RenderObject&);
     static const LineLayout* containing(const RenderObject&);
 
@@ -97,7 +97,7 @@ public:
     void paint(PaintInfo&, const LayoutPoint& paintOffset, const RenderInline* layerRenderer = nullptr);
     bool hitTest(const HitTestRequest&, HitTestResult&, const HitTestLocation&, const LayoutPoint& accumulatedOffset, HitTestAction, const RenderInline* layerRenderer = nullptr);
     void adjustForPagination();
-    void shiftLinesBy(LayoutUnit blockShift);
+    void shiftLinesByInBlockDirection(LayoutUnit blockShift);
 
     void collectOverflow();
     LayoutRect inkOverflowBoundingBoxRectFor(const RenderInline&) const;
@@ -108,10 +108,10 @@ public:
     bool hasEllipsisInBlockDirectionOnLastFormattedLine() const;
     bool contains(const RenderElement& renderer) const;
 
-    bool isPaginated() const;
-    size_t lineCount() const;
-    bool hasContentfulInlineOrBlockLine() const;
-    bool hasContentfulInlineLine() const;
+    bool NODELETE isPaginated() const;
+    size_t NODELETE lineCount() const;
+    bool NODELETE hasContentfulInlineOrBlockLine() const;
+    bool NODELETE hasContentfulInlineLine() const;
     bool isSelfCollapsingContent() const;
     bool hasInkOverflow() const;
     std::optional<LayoutUnit> firstLineBaseline() const;
@@ -137,16 +137,16 @@ public:
 #endif
 
     // This is temporary, required by partial bailout check.
-    bool contentNeedsVisualReordering() const;
+    bool NODELETE contentNeedsVisualReordering() const;
     bool isDamaged() const { return !!m_lineDamage; }
-    const Layout::InlineDamage* damage() const { return m_lineDamage.get(); }
+    const Layout::InlineDamage* damage() const LIFETIME_BOUND { return m_lineDamage.get(); }
 #ifndef NDEBUG
     bool hasDetachedContent() const { return m_lineDamage && m_lineDamage->hasDetachedContent(); }
 #endif
 
     FloatRect applySVGTextFragments(SVGTextFragmentMap&&);
 
-    bool hasBlocks() const;
+    bool NODELETE hasBlocks() const;
 
 private:
     void preparePlacedFloats();
@@ -154,12 +154,12 @@ private:
     Vector<LineAdjustment> adjustContentForPagination(const Layout::BlockLayoutState&, bool isPartialLayout);
     void updateRenderTreePositions(const Vector<LineAdjustment>&, const Layout::InlineLayoutState&, bool didDiscardContent);
 
-    InlineContent& ensureInlineContent();
+    InlineContent& ensureInlineContent() LIFETIME_BOUND;
 
-    Layout::LayoutState& layoutState() { return *m_layoutState; }
-    const Layout::LayoutState& layoutState() const { return *m_layoutState; }
+    Layout::LayoutState& layoutState() LIFETIME_BOUND { return *m_layoutState; }
+    const Layout::LayoutState& layoutState() const LIFETIME_BOUND { return *m_layoutState; }
 
-    Layout::InlineDamage& ensureLineDamage();
+    Layout::InlineDamage& ensureLineDamage() LIFETIME_BOUND;
 
     const Layout::ElementBox& rootLayoutBox() const { return *m_rootLayoutBox; }
     Layout::ElementBox& rootLayoutBox() { return *m_rootLayoutBox; }

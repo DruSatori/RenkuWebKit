@@ -57,7 +57,7 @@ public:
     static inline FloatSize rotateShadowOffset(const SpaceSeparatedPoint<Style::Length<CSS::AllUnzoomed>>& offset, WritingMode, const Style::ZoomFactor&);
 
 protected:
-    auto& textBox() const { return m_textBox; }
+    auto& textBox() const LIFETIME_BOUND { return m_textBox; }
     InlineIterator::TextBoxIterator makeIterator() const;
 
     void paintBackgroundFill();
@@ -84,10 +84,10 @@ protected:
     bool computeHaveSelection() const;
     std::pair<unsigned, unsigned> selectionStartEnd() const;
     MarkedText createMarkedTextFromSelectionInBox();
-    const FontCascade& fontCascade() const;
+    const FontCascade& NODELETE fontCascade() const;
     WritingMode writingMode() const { return m_style->writingMode(); }
     FloatPoint textOriginFromPaintRect(const FloatRect&) const;
-    bool isInsideShapedContent() const;
+    bool NODELETE isInsideShapedContent() const;
 
     struct DecoratingBox {
         InlineIterator::InlineBoxIterator inlineBox;

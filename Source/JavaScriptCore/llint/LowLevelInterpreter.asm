@@ -918,8 +918,8 @@ const CalleeRegisterSaveSize = CalleeSaveRegisterCount * MachineRegisterSize
 const VMEntryTotalFrameSize = (CalleeRegisterSaveSize + sizeof VMEntryRecord + StackAlignment - 1) & ~StackAlignmentMask
 
 macro pushCalleeSaves()
-    # Note: Only registers that are in RegisterSetBuilder::calleeSaveRegisters(),
-    # but are not in RegisterSetBuilder::vmCalleeSaveRegisters() need to be saved here,
+    # Note: Only registers that are in RegisterSet::calleeSaveRegisters(),
+    # but are not in RegisterSet::vmCalleeSaveRegisters() need to be saved here,
     # i.e.: only those registers that are callee save in the C ABI, but are not
     # callee save in the JIT ABI.
     if C_LOOP or ARM64 or ARM64E or X86_64 or RISCV64
@@ -2180,9 +2180,6 @@ if C_LOOP
 else
     macro initPCRelative(kind, pcBase)
         if X86_64
-            call _%kind%_relativePCBase
-        _%kind%_relativePCBase:
-            pop pcBase
         elsif ARM64 or ARM64E
         elsif ARMv7
         _%kind%_relativePCBase:
@@ -2194,15 +2191,7 @@ else
     # The PC base is in t3, as this is what _llint_entry leaves behind through
     # initPCRelative(t3)
     macro setEntryAddressCommon(kind, index, label, map)
-        if X86_64
-            leap (label - _%kind%_relativePCBase)[t3], t4
-            move index, t5
-            storep t4, [map, t5, 8]
-        elsif ARM64 or RISCV64
-            pcrtoaddr label, t3
-            move index, t4
-            storep t3, [map, t4, PtrSize]
-        elsif ARM64E
+        if ARM64E
             pcrtoaddr label, t3
             move index, t4
             leap [map, t4, PtrSize], t4
@@ -2213,6 +2202,10 @@ else
             addp t4, t3, t4
             move index, t5
             storep t4, [map, t5, 4]
+        else # X86_64, ARM64, RISCV64
+            pcrtoaddr label, t3
+            move index, t4
+            storep t3, [map, t4, PtrSize]
         end
     end
 
@@ -2652,14 +2645,6 @@ llintOpWithMetadata(op_tail_call_varargs, OpTailCallVarargs, macro (size, get, d
     # We lie and perform the tail call instead of preparing it since we can't
     # prepare the frame for a call opcode
     doCallVarargs(op_tail_call_varargs, size, get, OpTailCallVarargs, m_valueProfile, m_dst, dispatch, metadata, _llint_slow_path_size_frame_for_varargs, _llint_slow_path_tail_call_varargs, prepareForTailCall, invokeForTailCall, prepareForSlowTailCall, dispatchAfterTailCall)
-end)
-
-
-llintOpWithMetadata(op_tail_call_forward_arguments, OpTailCallForwardArguments, macro (size, get, dispatch, metadata, return)
-    checkSwitchToJITForEpilogue()
-    # We lie and perform the tail call instead of preparing it since we can't
-    # prepare the frame for a call opcode
-    doCallVarargs(op_tail_call_forward_arguments, size, get, OpTailCallForwardArguments, m_valueProfile, m_dst, dispatch, metadata, _llint_slow_path_size_frame_for_forward_arguments, _llint_slow_path_tail_call_forward_arguments, prepareForTailCall, invokeForTailCall, prepareForSlowTailCall, dispatchAfterTailCall)
 end)
 
 

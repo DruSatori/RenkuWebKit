@@ -121,9 +121,9 @@ typedef NS_ENUM(uint8_t, WKBridgeDataUpdateType) {
 
 @interface WKBridgeBlendShapeData : NSObject
 
-@property (nonatomic, readonly) NSData *weights; // [Float]
-@property (nonatomic, readonly) NSArray<NSData *> *positionOffsets; // [[SIMD3<Float>]]
-@property (nonatomic, readonly) NSArray<NSData *> *normalOffsets; // [[SIMD3<Float>]]
+@property (nonatomic, readonly) NSData *weightsData; // [Float]
+@property (nonatomic, readonly) NSArray<NSData *> *positionOffsetsData; // [[SIMD3<Float>]]
+@property (nonatomic, readonly) NSArray<NSData *> *normalOffsetsData; // [[SIMD3<Float>]]
 
 - (instancetype)init NS_UNAVAILABLE;
 - (instancetype)initWithWeights:(NSData *)weights positionOffsets:(NSArray<NSData *> *)positionOffsets normalOffsets:(NSArray<NSData *> *)normalOffsets NS_DESIGNATED_INITIALIZER;
@@ -132,9 +132,9 @@ typedef NS_ENUM(uint8_t, WKBridgeDataUpdateType) {
 
 @interface WKBridgeRenormalizationData : NSObject
 
-@property (nonatomic, readonly) NSData *vertexIndicesPerTriangle; // [UInt32]
-@property (nonatomic, readonly) NSData *vertexAdjacencies; // [UInt32]
-@property (nonatomic, readonly) NSData *vertexAdjacencyEndIndices; // [UInt32]
+@property (nonatomic, readonly) NSData *vertexIndicesPerTriangleData; // [UInt32]
+@property (nonatomic, readonly) NSData *vertexAdjacenciesData; // [UInt32]
+@property (nonatomic, readonly) NSData *vertexAdjacencyEndIndicesData; // [UInt32]
 
 - (instancetype)init NS_UNAVAILABLE;
 - (instancetype)initWithVertexIndicesPerTriangle:(NSData *)vertexIndicesPerTriangle vertexAdjacencies:(NSData *)vertexAdjacencies vertexAdjacencyEndIndices:(NSData *)vertexAdjacencyEndIndices NS_DESIGNATED_INITIALIZER;
@@ -663,7 +663,7 @@ NS_SWIFT_SENDABLE
 @interface WKBridgeUSDConfiguration : NSObject
 
 - (instancetype)init NS_UNAVAILABLE;
-- (instancetype)initWithDevice:(id<MTLDevice>)device NS_DESIGNATED_INITIALIZER;
+- (instancetype)initWithDevice:(id<MTLDevice>)device memoryOwner:(task_id_token_t)memoryOwner NS_DESIGNATED_INITIALIZER;
 
 - (void)createMaterialCompiler:(void (^)(void))completionHandler;
 
@@ -704,6 +704,10 @@ NS_HEADER_AUDIT_END(nullability, sendability)
 #endif
 
 #ifdef __cplusplus
+
+namespace WebCore {
+class ProcessIdentity;
+}
 
 namespace WebModel {
 
@@ -822,6 +826,7 @@ typedef struct WebModelCreateMeshDescriptor {
     Vector<RetainPtr<IOSurfaceRef>> ioSurfaces;
     const WebModel::ImageAsset& diffuseTexture;
     const WebModel::ImageAsset& specularTexture;
+    const WebCore::ProcessIdentity* processIdentity;
 } WebModelCreateMeshDescriptor;
 
 #endif

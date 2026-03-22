@@ -59,7 +59,7 @@ namespace JSC {
     class BlockDirectory;
     class Register;
     class StructureChain;
-    class StructureStubInfo;
+    class PropertyInlineCache;
 
     namespace LOL {
         class LOLJIT;
@@ -237,7 +237,7 @@ namespace JSC {
 
     public:
         void loadConstant(unsigned constantIndex, GPRReg);
-        void loadStructureStubInfo(StructureStubInfoIndex, GPRReg);
+        void loadPropertyInlineCache(PropertyInlineCacheIndex, GPRReg);
         static void emitMaterializeMetadataAndConstantPoolRegisters(CCallHelpers&);
     private:
         void loadGlobalObject(GPRReg);
@@ -245,7 +245,7 @@ namespace JSC {
         // Assuming GPRInfo::jitDataRegister is available.
         static void loadGlobalObject(CCallHelpers&, GPRReg);
         static void loadConstant(CCallHelpers&, unsigned constantIndex, GPRReg);
-        static void loadStructureStubInfo(CCallHelpers&, StructureStubInfoIndex, GPRReg);
+        static void loadPropertyInlineCache(CCallHelpers&, PropertyInlineCacheIndex, GPRReg);
 
         void loadCodeBlockConstant(VirtualRegister, JSValueRegs);
         void loadCodeBlockConstantPayload(VirtualRegister, RegisterID);
@@ -385,7 +385,6 @@ namespace JSC {
         void emit_op_call_direct_eval(const JSInstruction*);
         void emit_op_call_varargs(const JSInstruction*);
         void emit_op_tail_call_varargs(const JSInstruction*);
-        void emit_op_tail_call_forward_arguments(const JSInstruction*);
         void emit_op_construct_varargs(const JSInstruction*);
         void emit_op_super_construct_varargs(const JSInstruction*);
         void emit_op_catch(const JSInstruction*);
@@ -851,7 +850,7 @@ namespace JSC {
         void resetSP();
 
         JITConstantPool::Constant addToConstantPool(JITConstantPool::Type, void* payload = nullptr);
-        std::tuple<BaselineUnlinkedStructureStubInfo*, StructureStubInfoIndex> addUnlinkedStructureStubInfo();
+        std::tuple<BaselineUnlinkedPropertyInlineCache*, PropertyInlineCacheIndex> addUnlinkedPropertyInlineCache();
         BaselineUnlinkedCallLinkInfo* addUnlinkedCallLinkInfo();
 
         BaselineJITPlan& m_plan;
@@ -917,7 +916,7 @@ namespace JSC {
 
         Vector<JITConstantPool::Value> m_constantPool;
         SaSegmentedVector<BaselineUnlinkedCallLinkInfo> m_unlinkedCalls;
-        SaSegmentedVector<BaselineUnlinkedStructureStubInfo> m_unlinkedStubInfos;
+        SaSegmentedVector<BaselineUnlinkedPropertyInlineCache> m_unlinkedPropertyInlineCaches;
         FixedVector<SimpleJumpTable> m_switchJumpTables;
         FixedVector<StringJumpTable> m_stringSwitchJumpTables;
 

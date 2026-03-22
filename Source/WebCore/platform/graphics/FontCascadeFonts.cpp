@@ -385,7 +385,7 @@ GlyphData FontCascadeFonts::glyphDataForSystemFallback(char32_t character, const
     if (variant == NormalVariant)
         fallbackGlyphData = systemFallbackFont->glyphDataForCharacter(character);
     else
-        fallbackGlyphData = systemFallbackFont->protectedVariantFont(description, variant)->glyphDataForCharacter(character);
+        fallbackGlyphData = protect(systemFallbackFont->variantFont(description, variant))->glyphDataForCharacter(character);
 
     if (fallbackGlyphData.font && fallbackGlyphData.font->platformData().orientation() == FontOrientation::Vertical && !fallbackGlyphData.font->isTextOrientationFallback()) {
         if (variant == NormalVariant && !FontCascade::isCJKIdeographOrSymbol(character))
@@ -568,29 +568,47 @@ void FontCascadeFonts::pruneSystemFallbacks()
         });
     }
     m_systemFallbackFontSet.clear();
+    m_shapedTextCache.clear();
 }
 
-const CachedShapedText* FontCascadeFonts::getOrCreateCachedShapedText(const TextRun& run, const FontCascade& fontCascade)
+const TextShapingResult* FontCascadeFonts::getOrCreateCachedShapedText(const TextRun& run, const FontCascade& fontCascade, unsigned from, std::optional<unsigned> to, ForTextEmphasis forTextEmphasis)
 {
+    auto isCacheable = [&] {
+        unsigned destination = to.value_or(run.length());
+        if (from || destination != run.length() || forTextEmphasis == ForTextEmphasis::Yes)
+            return false;
+        // These properties are not keyed in the cache. We could add it directly to TextMeasurementCache but this is not relevant for width
+        if (run.rtl() || run.directionalOverride())
+            return false;
+        // Expansion distributes extra space across glyphs in the presence of expansion
+        if (run.expansion())
+            return false;
+        return true;
+    };
+
+    if (!isCacheable())
+        return nullptr;
+
     // FIXME: TextMeasurementCache callers use the pattern of "adding" an empty entry as a way to perform a search with the same constraints that ::add enforces (no letter-spacing, no word-spacing, etc). We should properly encapsulate these requirements in both the ::add method and a dedicated ::find method.
-    CachedShapedText* cacheEntry = m_shapedTextCache.add(run, CachedShapedText { }, TextShapingContext { fontCascade });
+    CachedTextShapingResult* cacheEntry = m_shapedTextCache.add(run, nullptr, TextShapingContext { fontCascade });
 
     if (!cacheEntry)
         return nullptr;
 
-    if (cacheEntry->glyphBuffer)
-        return cacheEntry;
+    if (*cacheEntry)
+        return cacheEntry->get();
 
     auto codePath = fontCascade.codePath(run);
-    auto width = 0.f;
-    auto glyphBuffer = fontCascade.layoutText(codePath, run, 0, run.length(), FontCascade::ForTextEmphasis::No, &width);
-    glyphBuffer.flatten();
+    TextShapingResult result;
+    if (fontCascade.shouldUseComplexTextController(codePath))
+        result = fontCascade.layoutComplexText(run, 0, run.length(), ForTextEmphasis::No);
+    else
+        result = fontCascade.layoutSimpleText(run, 0, run.length(), ForTextEmphasis::No);
+    result.glyphBuffer.flatten();
 
-    cacheEntry->width = width;
-    if (!glyphBuffer.isEmpty())
-        cacheEntry->glyphBuffer = WTF::makeUnique<GlyphBuffer>(WTF::move(glyphBuffer));
+    *cacheEntry = WTF::makeUnique<TextShapingResult>(WTF::move(result));
 
-    return cacheEntry;
+    return cacheEntry->get();
 }
 
 TextStream& operator<<(TextStream& ts, const FontCascadeFonts& fontCascadeFonts)

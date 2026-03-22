@@ -70,7 +70,9 @@
 #include "Settings.h"
 #include "ShadowRoot.h"
 #include "StylableInlines.h"
+#include "StyleContainmentCheckerInlines.h"
 #include "StyleComputedStyle+InitialInlines.h"
+#include "StyleFontSizeFunctions.h"
 #include "StylePrimitiveNumericTypes+Evaluation.h"
 #include "StyleSelfAlignmentData.h"
 #include "StyleTextDecorationLine.h"
@@ -172,7 +174,7 @@ static bool shouldInheritTextDecorationsInEffect(const RenderStyle& style, const
     return true;
 }
 
-static bool isScrollableOverflow(Overflow overflow)
+static bool NODELETE isScrollableOverflow(Overflow overflow)
 {
     return overflow == Overflow::Scroll || overflow == Overflow::Auto;
 }
@@ -319,12 +321,12 @@ OptionSet<EventListenerRegionType> Adjuster::computeEventListenerRegionTypes(con
     return types;
 }
 
-static bool isOverflowClipOrVisible(Overflow overflow)
+static bool NODELETE isOverflowClipOrVisible(Overflow overflow)
 {
     return overflow == Overflow::Clip || overflow == Overflow::Visible;
 }
 
-static bool shouldInlinifyForRuby(const RenderStyle& style, const RenderStyle& parentBoxStyle)
+static bool NODELETE shouldInlinifyForRuby(const RenderStyle& style, const RenderStyle& parentBoxStyle)
 {
     auto parentDisplay = parentBoxStyle.display();
     auto hasRubyParent = parentDisplay == DisplayType::InlineRuby
@@ -335,8 +337,11 @@ static bool shouldInlinifyForRuby(const RenderStyle& style, const RenderStyle& p
     return hasRubyParent && !style.hasOutOfFlowPosition() && style.floating() == Float::None;
 }
 
-static bool hasUnsupportedRubyDisplay(Display display, const Element* element)
+static bool NODELETE hasUnsupportedRubyDisplay(Display display, const Element* element, const Document& document)
 {
+    if (document.settings().cssRubyDisplayTypesInAuthorStylesEnabled())
+        return false;
+
     // Only allow ruby elements to have ruby display types for now.
     switch (display.value) {
     case DisplayType::InlineRuby:
@@ -354,7 +359,7 @@ static bool hasUnsupportedRubyDisplay(Display display, const Element* element)
 }
 
 // https://drafts.csswg.org/css-ruby-1/#bidi
-static UnicodeBidi forceBidiIsolationForRuby(UnicodeBidi unicodeBidi)
+static UnicodeBidi NODELETE forceBidiIsolationForRuby(UnicodeBidi unicodeBidi)
 {
     switch (unicodeBidi) {
     case UnicodeBidi::Normal:
@@ -458,7 +463,7 @@ void Adjuster::adjust(RenderStyle& style) const
                 style.setDisplayMaintainingOriginalDisplay(style.display().blockified());
         }
 
-        if (hasUnsupportedRubyDisplay(style.display(), m_element.get()))
+        if (hasUnsupportedRubyDisplay(style.display(), m_element.get(), m_document))
             style.setDisplayMaintainingOriginalDisplay(style.display() == DisplayType::BlockRuby ? DisplayType::BlockFlow : DisplayType::InlineFlow);
 
         // Top layer elements are always position: absolute; unless the position is set to fixed.
@@ -787,7 +792,7 @@ void Adjuster::adjust(RenderStyle& style) const
     }
 
     if (m_parentStyle.contentVisibility() != ContentVisibility::Hidden) {
-        if (m_element && isSkippedContentRoot(style, *m_element))
+        if (m_element && ContainmentChecker { style, *m_element }.isSkippedContentRoot())
             style.setUsedContentVisibility(style.contentVisibility());
     }
     if (style.contentVisibility() == ContentVisibility::Auto) {
@@ -798,7 +803,7 @@ void Adjuster::adjust(RenderStyle& style) const
     adjustForSiteSpecificQuirks(style);
 }
 
-static bool hasEffectiveDisplayNoneForDisplayContents(const Element& element)
+static bool NODELETE hasEffectiveDisplayNoneForDisplayContents(const Element& element)
 {
     using namespace ElementNames;
 
@@ -897,8 +902,19 @@ void Adjuster::adjustSVGElementStyle(RenderStyle& style, const SVGElement& svgEl
 
     // (Legacy)RenderSVGRoot handles zooming for the whole SVG subtree, so foreignObject content should
     // not be scaled again.
-    if (svgElement.hasTagName(SVGNames::foreignObjectTag))
+    if (svgElement.hasTagName(SVGNames::foreignObjectTag)) {
         style.setUsedZoom(evaluate<float>(ComputedStyle::initialZoom()));
+
+        // The font's computed size may have been inherited from the HTML tree with CSS zoom
+        // already applied. Since we just reset usedZoom for foreignObject, recompute the font's
+        // computed size from the specified size without zoom (useSVGZoomRules=true), so that
+        // children inherit the correct (unzoomed) computed size. The SVG root transform handles
+        // the zoom scaling, consistent with other SVG content.
+        auto fontDescription = style.fontDescription();
+        auto computedFontSize = computedFontSizeFromSpecifiedSize(fontDescription.specifiedSize(), fontDescription.isAbsoluteSize(), /*useSVGZoomRules=*/true, style.computedStyle(), svgElement.document());
+        fontDescription.setComputedSize(computedFontSize.size, computedFontSize.usedZoomFactor);
+        style.setFontDescription(WTF::move(fontDescription));
+    }
 
     // SVG text layout code expects us to be a block-level style element.
     // While in theory any block level element would work (flex, grid etc), since we construct RenderBlockFlow for both foreign object and svg text,
@@ -1048,7 +1064,9 @@ void Adjuster::adjustForSiteSpecificQuirks(RenderStyle& style) const
         //     animation-fill-mode: none, forwards;
         //     animation-name: menu-grow-left, menu-fade-in;
         auto menuGrowLeftAnimation = Style::Animation { { ScopedName { "menu-grow-left"_s } } };
+        menuGrowLeftAnimation.setDelay(0_css_s);
         menuGrowLeftAnimation.setDuration(.18_css_s);
+        menuGrowLeftAnimation.setFillMode(AnimationFillMode::None);
 
         auto menuFadeInAnimation = Style::Animation { { ScopedName { "menu-fade-in"_s } } };
         menuFadeInAnimation.setDelay(.06_css_s);
@@ -1056,8 +1074,8 @@ void Adjuster::adjustForSiteSpecificQuirks(RenderStyle& style) const
         menuFadeInAnimation.setFillMode(AnimationFillMode::Forwards);
 
         auto& animations = style.ensureAnimations();
-        animations.append(WTF::move(menuGrowLeftAnimation));
-        animations.append(WTF::move(menuFadeInAnimation));
+        animations = Style::Animations { WTF::move(menuGrowLeftAnimation), WTF::move(menuFadeInAnimation) };
+        animations.prepareForUse();
     }
 
 #if PLATFORM(IOS_FAMILY)
@@ -1195,7 +1213,7 @@ std::unique_ptr<RenderStyle> Adjuster::restoreUsedDocumentElementStyleToComputed
 }
 
 #if ENABLE(TEXT_AUTOSIZING)
-static bool hasTextChild(const Element& element)
+static bool NODELETE hasTextChild(const Element& element)
 {
     for (auto* child = element.firstChild(); child; child = child->nextSibling()) {
         if (is<Text>(child))
@@ -1214,7 +1232,7 @@ auto Adjuster::adjustmentForTextAutosizing(const RenderStyle& style, const Eleme
         || document->settings().idempotentModeAutosizingOnlyHonorsPercentages())
         return adjustmentForTextAutosizing;
 
-    auto newStatus = AutosizeStatus::computeStatus(style);
+    auto newStatus = AutosizeStatus::compute(style);
     if (newStatus != style.autosizeStatus())
         adjustmentForTextAutosizing.newStatus = newStatus;
 
@@ -1242,7 +1260,8 @@ auto Adjuster::adjustmentForTextAutosizing(const RenderStyle& style, const Eleme
     auto& fontDescription = style.fontDescription();
     auto initialComputedFontSize = fontDescription.computedSize();
     auto specifiedFontSize = fontDescription.specifiedSize();
-    bool isCandidate = style.isIdempotentTextAutosizingCandidate(newStatus);
+
+    bool isCandidate = newStatus.isIdempotentTextAutosizingCandidate(style);
     if (!isCandidate && WTF::areEssentiallyEqual(initialComputedFontSize, specifiedFontSize))
         return adjustmentForTextAutosizing;
 
@@ -1266,7 +1285,8 @@ auto Adjuster::adjustmentForTextAutosizing(const RenderStyle& style, const Eleme
 
 bool Adjuster::adjustForTextAutosizing(RenderStyle& style, AdjustmentForTextAutosizing adjustment)
 {
-    AutosizeStatus::updateStatus(style);
+    style.setAutosizeStatus(AutosizeStatus::compute(style));
+
     if (auto newFontSize = adjustment.newFontSize) {
         auto fontDescription = style.fontDescription();
         fontDescription.setComputedSize(*newFontSize);
@@ -1326,37 +1346,19 @@ void Adjuster::adjustMaskLayers(RenderStyle& style)
 
 void Adjuster::adjustScrollTimelines(RenderStyle& style)
 {
-    auto& names = style.scrollTimelineNames();
-    if (names.isNone() && style.scrollTimelines().isEmpty())
+    if (style.scrollTimelines().isInitial())
         return;
 
-    auto& axes = style.scrollTimelineAxes();
-    auto numberOfAxes = axes.size();
-    ASSERT(numberOfAxes > 0);
-
-    style.computedStyle().m_nonInheritedData.access().rareData.access().scrollTimelines = { FixedVector<Ref<ScrollTimeline>>::createWithSizeFromGenerator(names.size(), [&](auto i) {
-        return ScrollTimeline::create(names[i].value.value, axes[i % numberOfAxes]);
-    }) };
+    style.ensureScrollTimelines().prepareForUse();
 }
 
 void Adjuster::adjustViewTimelines(RenderStyle& style)
 {
-    auto& names = style.viewTimelineNames();
-    if (names.isNone() && style.viewTimelines().isEmpty())
+    if (style.viewTimelines().isInitial())
         return;
 
-    auto& axes = style.viewTimelineAxes();
-    auto numberOfAxes = axes.size();
-    ASSERT(numberOfAxes > 0);
-
-    auto& insets = style.viewTimelineInsets();
-    auto numberOfInsets = insets.size();
-    ASSERT(numberOfInsets > 0);
-
-    style.computedStyle().m_nonInheritedData.access().rareData.access().viewTimelines = { FixedVector<Ref<ViewTimeline>>::createWithSizeFromGenerator(names.size(), [&](auto i) {
-        return ViewTimeline::create(names[i].value.value, axes[i % numberOfAxes], insets[i % numberOfInsets]);
-    }) };
+    style.ensureViewTimelines().prepareForUse();
 }
 
-}
-}
+} // namespace Style
+} // namespace WebCore

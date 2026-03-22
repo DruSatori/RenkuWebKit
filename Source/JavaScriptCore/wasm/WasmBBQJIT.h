@@ -107,67 +107,67 @@ public:
             : m_kind(None)
         { }
 
-        static Location none();
+        static Location NODELETE none();
 
-        static Location fromStack(int32_t stackOffset);
+        static Location NODELETE fromStack(int32_t stackOffset);
 
-        static Location fromStackArgument(int32_t stackOffset);
+        static Location NODELETE fromStackArgument(int32_t stackOffset);
 
-        static Location fromGPR(GPRReg gpr);
+        static Location NODELETE fromGPR(GPRReg gpr);
 
         static Location fromGPR2(GPRReg hi, GPRReg lo);
 
-        static Location fromFPR(FPRReg fpr);
+        static Location NODELETE fromFPR(FPRReg fpr);
 
-        static Location fromGlobal(int32_t globalOffset);
+        static Location NODELETE fromGlobal(int32_t globalOffset);
 
         static Location fromArgumentLocation(ArgumentLocation argLocation, TypeKind type);
 
-        bool isNone() const;
+        bool NODELETE isNone() const;
 
-        bool isGPR() const;
+        bool NODELETE isGPR() const;
 
-        bool isGPR2() const;
+        bool NODELETE isGPR2() const;
 
-        bool isFPR() const;
+        bool NODELETE isFPR() const;
 
         bool isRegister() const;
 
-        bool isStack() const;
+        bool NODELETE isStack() const;
 
-        bool isStackArgument() const;
+        bool NODELETE isStackArgument() const;
 
-        bool isGlobal() const;
+        bool NODELETE isGlobal() const;
 
-        bool isMemory() const;
+        bool NODELETE isMemory() const;
 
-        int32_t asStackOffset() const;
+        int32_t NODELETE asStackOffset() const;
 
-        Address asStackAddress() const;
+        Address NODELETE asStackAddress() const;
 
-        int32_t asGlobalOffset() const;
+        int32_t NODELETE asGlobalOffset() const;
 
-        Address asGlobalAddress() const;
+        Address NODELETE asGlobalAddress() const;
 
-        int32_t asStackArgumentOffset() const;
+        int32_t NODELETE asStackArgumentOffset() const;
 
-        Address asStackArgumentAddress() const;
+        Address NODELETE asStackArgumentAddress() const;
 
-        Address asAddress() const;
+        Address NODELETE asAddress() const;
 
-        GPRReg asGPR() const;
-        FPRReg asFPR() const;
+        GPRReg NODELETE asGPR() const;
+        FPRReg NODELETE asFPR() const;
         Reg asReg() const { return isGPR() ? Reg(asGPR()) : Reg(asFPR()); }
 
-        GPRReg asGPRlo() const;
+        GPRReg NODELETE asGPRlo() const;
 
-        GPRReg asGPRhi() const;
+        GPRReg NODELETE asGPRhi() const;
 
         void dump(PrintStream& out) const;
 
-        bool operator==(Location other) const;
+        bool NODELETE operator==(Location other) const;
 
-        Kind kind() const;
+        Kind NODELETE kind() const;
 
     private:
         union {
@@ -194,18 +194,18 @@ public:
 
     static_assert(sizeof(Location) == 4);
 
-    static bool isValidValueTypeKind(TypeKind kind);
+    static bool NODELETE isValidValueTypeKind(TypeKind kind);
 
-    static TypeKind pointerType();
+    static TypeKind NODELETE pointerType();
 
-    static bool isFloatingPointType(TypeKind type);
+    static bool NODELETE isFloatingPointType(TypeKind type);
 
     static bool typeNeedsGPR2(TypeKind type);
 
 public:
     static uint32_t sizeOfType(TypeKind type);
 
-    static TypeKind toValueKind(TypeKind kind);
+    static TypeKind NODELETE toValueKind(TypeKind kind);
 
     class Value {
     public:
@@ -438,10 +438,10 @@ public:
         };
 
         static RegisterBinding none() { return RegisterBinding(); }
-        static RegisterBinding fromValue(Value value);
-        static RegisterBinding scratch();
+        static RegisterBinding NODELETE fromValue(Value);
+        static RegisterBinding NODELETE scratch();
 
-        Value toValue() const;
+        Value NODELETE toValue() const;
 
         bool isNone() const { return m_kind == None; }
         bool isValid() const { return m_kind != None; }
@@ -451,7 +451,7 @@ public:
 
         void dump(PrintStream& out) const;
 
-        unsigned hash() const;
+        unsigned NODELETE hash() const;
 
         TypeKind m_type { 0 };
         unsigned m_kind : 3 { None };
@@ -833,9 +833,9 @@ public:
             }
         }
 
-        void convertIfToBlock();
+        void NODELETE convertIfToBlock();
 
-        void convertLoopToBlock();
+        void NODELETE convertLoopToBlock();
 
         void addBranch(Jump jump);
 
@@ -849,20 +849,20 @@ public:
 
         void linkIfBranch(MacroAssembler::AbstractMacroAssemblerType* masm);
 
-        void dump(PrintStream& out) const;
+        void NODELETE dump(PrintStream& out) const;
 
-        LocalOrTempIndex enclosedHeight() const;
+        LocalOrTempIndex NODELETE enclosedHeight() const;
 
-        unsigned implicitSlots() const;
+        unsigned NODELETE implicitSlots() const;
 
-        const Vector<Location, 2>& targetLocations() const;
+        const Vector<Location, 2>& NODELETE targetLocations() const;
 
-        const Vector<Location, 2>& argumentLocations() const;
+        const Vector<Location, 2>& NODELETE argumentLocations() const;
 
-        const Vector<Location, 2>& resultLocations() const;
+        const Vector<Location, 2>& NODELETE resultLocations() const;
 
-        BlockType blockType() const;
-        const BlockSignature& signature() const;
+        BlockType NODELETE blockType() const;
+        const BlockSignature& NODELETE signature() const;
 
         FunctionArgCount branchTargetArity() const;
 
@@ -870,17 +870,17 @@ public:
 
         Type argumentType(unsigned i) const;
 
-        CatchKind catchKind() const;
+        CatchKind NODELETE catchKind() const;
 
-        void setCatchKind(CatchKind catchKind);
+        void NODELETE setCatchKind(CatchKind catchKind);
 
-        unsigned tryStart() const;
+        unsigned NODELETE tryStart() const;
 
-        unsigned tryEnd() const;
+        unsigned NODELETE tryEnd() const;
 
-        unsigned tryCatchDepth() const;
+        unsigned NODELETE tryCatchDepth() const;
 
-        void setTryInfo(unsigned tryStart, unsigned tryEnd, unsigned tryCatchDepth);
+        void NODELETE setTryInfo(unsigned tryStart, unsigned tryEnd, unsigned tryCatchDepth);
 
         struct TryTableTarget {
             CatchKind type;
@@ -892,18 +892,18 @@ public:
 
         void setTryTableTargets(TargetList&&);
 
-        void setIfBranch(MacroAssembler::Jump branch);
+        void NODELETE setIfBranch(MacroAssembler::Jump branch);
 
-        void setLoopLabel(MacroAssembler::Label label);
+        void NODELETE setLoopLabel(MacroAssembler::Label label);
 
-        const MacroAssembler::Label& loopLabel() const;
+        const MacroAssembler::Label& NODELETE loopLabel() const;
 
         void touch(LocalOrTempIndex local);
 
     private:
         friend class BBQJIT;
 
-        void fillLabels(CCallHelpers::Label label);
+        void NODELETE fillLabels(CCallHelpers::Label label);
 
         BlockSignature m_signature;
         BlockType m_blockType;
@@ -1092,9 +1092,9 @@ public:
         return Value::none();
     }
 
-    void setParser(FunctionParser<BBQJIT>* parser);
+    void NODELETE setParser(FunctionParser<BBQJIT>* parser);
 
-    bool addArguments(const TypeDefinition& signature);
+    bool NODELETE addArguments(const TypeDefinition& signature);
 
     Value addConstant(Type type, uint64_t value);
 
@@ -1131,9 +1131,9 @@ public:
 
     // Globals
 
-    Value topValue(TypeKind type);
+    Value NODELETE topValue(TypeKind type);
 
-    Value exception(const ControlData& control);
+    Value NODELETE exception(const ControlData& control);
 
     [[nodiscard]] PartialResult getGlobal(uint32_t index, Value& result);
 
@@ -1375,11 +1375,11 @@ public:
         I64TruncF64U
     };
 
-    TruncationKind truncationKind(OpType truncationOp);
+    TruncationKind NODELETE truncationKind(OpType truncationOp);
 
-    TruncationKind truncationKind(Ext1OpType truncationOp);
+    TruncationKind NODELETE truncationKind(Ext1OpType truncationOp);
 
-    FloatingPointRange lookupTruncationRange(TruncationKind truncationKind);
+    FloatingPointRange NODELETE lookupTruncationRange(TruncationKind truncationKind);
 
     void truncInBounds(TruncationKind truncationKind, Location operandLocation, Location resultLocation, FPRReg scratch1FPR, FPRReg scratch2FPR);
 
@@ -1394,7 +1394,7 @@ public:
 
     [[nodiscard]] PartialResult addI31GetU(TypedExpression value, ExpressionType& result);
 
-    const Ref<TypeDefinition> getTypeDefinition(uint32_t typeIndex);
+    const Ref<TypeDefinition> NODELETE getTypeDefinition(uint32_t typeIndex);
 
     // Given a type index, verify that it's an array type and return its expansion
     const ArrayType* getArrayTypeDefinition(uint32_t typeIndex);
@@ -1926,17 +1926,17 @@ public:
     // Control flow
     [[nodiscard]] ControlData addTopLevel(BlockSignature&&);
 
-    bool hasLoops() const;
+    bool NODELETE hasLoops() const;
 
     MacroAssembler::Label addLoopOSREntrypoint();
 
     [[nodiscard]] PartialResult addBlock(BlockSignature&&, Stack& enclosingStack, ControlType& result, Stack& newStack);
 
-    B3::Type toB3Type(Type type);
+    B3::Type NODELETE toB3Type(Type);
 
-    B3::Type toB3Type(TypeKind kind);
+    B3::Type toB3Type(TypeKind);
 
-    B3::ValueRep toB3Rep(Location location);
+    B3::ValueRep toB3Rep(Location);
 
     StackMap makeStackMap(const ControlData& data, Stack& enclosingStack);
 
@@ -2004,7 +2004,7 @@ public:
         BranchNotFolded
     };
 
-    [[nodiscard]] BranchFoldResult tryFoldFusedBranchCompare(OpType, ExpressionType);
+    [[nodiscard]] BranchFoldResult NODELETE tryFoldFusedBranchCompare(OpType, ExpressionType);
     [[nodiscard]] Jump emitFusedBranchCompareBranch(OpType, ExpressionType, Location);
     [[nodiscard]] BranchFoldResult tryFoldFusedBranchCompare(OpType, ExpressionType, ExpressionType);
     [[nodiscard]] Jump emitFusedBranchCompareBranch(OpType, ExpressionType, Location, ExpressionType, Location);
@@ -2032,9 +2032,9 @@ public:
     template<typename Args>
     void saveValuesAcrossCallAndPassArguments(const Args& arguments, const CallInformation& callInfo, const TypeDefinition& signature);
 
-    void slowPathSpillBindings(const RegisterBindings& bindings);
+    void slowPathSpillBindings(const RegisterBindings&);
     void slowPathRestoreBindings(const RegisterBindings&);
-    void restoreValuesAfterCall(const CallInformation& callInfo);
+    void NODELETE restoreValuesAfterCall(const CallInformation&);
 
     template<size_t N>
     void returnValuesFromCall(Vector<Value, N>& results, const FunctionSignature& functionType, const CallInformation& callInfo);
@@ -2067,7 +2067,7 @@ public:
 
     // SIMD
 
-    bool usesSIMD();
+    bool NODELETE usesSIMD();
 
     void notifyFunctionUsesSIMD();
 
@@ -2118,20 +2118,20 @@ public:
     PartialResult addSIMDRelaxedFMA(SIMDLaneOperation, SIMDInfo, ExpressionType, ExpressionType, ExpressionType, ExpressionType&);
 
     void dump(const ControlStack&, const Stack*);
-    void didFinishParsingLocals();
-    void didPopValueFromStack(ExpressionType, ASCIILiteral);
+    void NODELETE didFinishParsingLocals();
+    void NODELETE didPopValueFromStack(ExpressionType, ASCIILiteral);
 
     void finalize();
 
-    Vector<UnlinkedHandlerInfo>&& takeExceptionHandlers();
-    FixedBitVector&& takeDirectCallees();
-    Vector<CCallHelpers::Label>&& takeCatchEntrypoints();
+    Vector<UnlinkedHandlerInfo>&& NODELETE takeExceptionHandlers();
+    FixedBitVector&& NODELETE takeDirectCallees();
+    Vector<CCallHelpers::Label>&& NODELETE takeCatchEntrypoints();
     Box<PCToCodeOriginMapBuilder> takePCToCodeOriginMapBuilder();
 
     std::unique_ptr<BBQDisassembler> takeDisassembler();
 
 private:
-    static bool isScratch(Location loc);
+    static bool NODELETE isScratch(Location);
 
     void emitStoreConst(Value constant, Location dst);
     void emitStoreConst(StorageType, Value constant, BaseIndex dst);
@@ -2173,32 +2173,32 @@ private:
     template<size_t N, typename OverflowHandler>
     void emitShuffle(Vector<Value, N, OverflowHandler>& srcVector, Vector<Location, N, OverflowHandler>& dstVector);
 
-    ControlData& currentControlData();
+    ControlData& NODELETE currentControlData();
 
-    void setLRUKey(Location, LocalOrTempIndex key);
-    void increaseLRUKey(Location);
+    void NODELETE setLRUKey(Location, LocalOrTempIndex key);
+    void NODELETE increaseLRUKey(Location);
     uint32_t nextLRUKey() { return ++m_lastUseTimestamp; }
 
-    Location bind(Value value);
+    Location bind(Value);
 
-    Location allocate(Value value);
+    Location allocate(Value);
 
-    Location allocateWithHint(Value value, Location hint);
+    Location allocateWithHint(Value, Location hint);
 
-    Location locationOfWithoutBinding(Value value);
+    Location NODELETE locationOfWithoutBinding(Value);
 
-    Location locationOf(Value value);
+    Location locationOf(Value);
 
-    Location loadIfNecessary(Value value);
+    Location loadIfNecessary(Value);
 
     // This should generally be avoided if possible but sometimes you just *need* a value in a register.
     Location materializeToGPR(Value, std::optional<ScratchScope<1, 0>>&);
 
-    void consume(Value value);
+    void consume(Value);
 
-    Location bind(Value value, Location loc);
+    Location bind(Value, Location);
 
-    void unbind(Value value, Location loc);
+    void unbind(Value, Location);
 
     void unbindAllRegisters();
 
@@ -2211,7 +2211,7 @@ private:
     void clobber(FPRReg fpr) { m_fprAllocator.clobber(*this, fpr); }
     void clobber(JSC::Reg reg) { reg.isGPR() ? clobber(reg.gpr()) : clobber(reg.fpr()); }
 
-    Location canonicalSlot(Value value);
+    Location NODELETE canonicalSlot(Value);
 
     Location allocateStack(Value value);
 

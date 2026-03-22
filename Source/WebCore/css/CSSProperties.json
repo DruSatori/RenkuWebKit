@@ -2046,7 +2046,8 @@
                 "entry",
                 "exit",
                 "entry-crossing",
-                "exit-crossing"
+                "exit-crossing",
+                "scroll"
             ],
             "codegen-properties": {
                 "coordinated-value-list-property": true,
@@ -2072,7 +2073,8 @@
                 "entry",
                 "exit",
                 "entry-crossing",
-                "exit-crossing"
+                "exit-crossing",
+                "scroll"
             ],
             "codegen-properties": {
                 "coordinated-value-list-property": true,
@@ -7307,6 +7309,30 @@
                 "url": "https://drafts.csswg.org/css-overflow-3/#propdef-overflow-block"
             }
         },
+        "overflow-clip-margin": {
+            "animation-type": "discrete",
+            "animation-type-comment": "FIXME: Current spec animation type is 'see prose'",
+            "inherited": false,
+            "initial": "0px",
+            "values": [
+              "border-box",
+              "content-box",
+              "padding-box"
+            ],
+            "codegen-properties": {
+                "computed-style-storage-path": ["m_nonInheritedData", "rareData"],
+                "computed-style-storage-kind": "reference",
+                "computed-style-type": "Style::OverflowClipMargin",
+                "parser-function": "consumeOverflowClipMargin",
+                "parser-grammar-unused": "<visual-box> || <length [0,inf]>",
+                "parser-grammar-unused-reason": "Needs support for transforming parsed input to minimal form and default values in '||' groups.",
+                "settings-flag": "cssOverflowClipMarginEnabled"
+            },
+            "specification": {
+                "category": "css-overflow",
+                "url": "https://drafts.csswg.org/css-overflow/#overflow-clip-margin"
+            }
+        },
         "overscroll-behavior": {
             "codegen-properties": {
                 "longhands": [
@@ -11777,7 +11803,7 @@
                 "computed-style-storage-container": "struct",
                 "computed-style-storage-kind": "raw",
                 "computed-style-type": "Style::TextDecorationLine",
-                "parser-grammar": "none | [ underline || overline || line-through || blink ]@(no-single-item-opt) | spelling-error@(settings-flag=cssTextDecorationLineErrorValues)",
+                "parser-grammar": "none | [ underline || overline || line-through || blink ]@(no-single-item-opt) | spelling-error@(settings-flag=cssTextDecorationLineErrorValues) | grammar-error@(settings-flag=cssTextDecorationLineErrorValues)",
                 "comment": "FIXME: Should this be an alias of text-decoration-line?"
             },
             "status": "non-standard"
@@ -12782,10 +12808,11 @@
                 "y"
             ],
             "codegen-properties": {
-                "computed-style-name-for-methods": "ScrollTimelineAxes",
-                "computed-style-storage-path": ["m_nonInheritedData", "rareData"],
-                "computed-style-storage-kind": "reference",
-                "computed-style-type": "Style::ProgressTimelineAxes",
+                "coordinated-value-list-property": true,
+                "coordinated-value-list-property-name-for-methods": "Axis",
+                "coordinated-value-list-property-item-type": "Style::ProgressTimelineAxis",
+                "computed-style-storage-container": "opaque",
+                "computed-style-storage-path": ["m_nonInheritedData", "rareData", "scrollTimelines"],
                 "parser-exported": true,
                 "parser-grammar": "<axis>#"
             },
@@ -12801,10 +12828,11 @@
                 "none"
             ],
             "codegen-properties": {
-                "computed-style-name-for-methods": "ScrollTimelineNames",
-                "computed-style-storage-path": ["m_nonInheritedData", "rareData"],
-                "computed-style-storage-kind": "reference",
-                "computed-style-type": "Style::ProgressTimelineNames",
+                "coordinated-value-list-property": true,
+                "coordinated-value-list-property-name-for-methods": "Name",
+                "coordinated-value-list-property-item-type": "Style::ProgressTimelineName",
+                "computed-style-storage-container": "opaque",
+                "computed-style-storage-path": ["m_nonInheritedData", "rareData", "scrollTimelines"],
                 "parser-exported": true,
                 "parser-grammar": "<single-scroll-timeline-name>#"
             },
@@ -12977,10 +13005,11 @@
                 "y"
             ],
             "codegen-properties": {
-                "computed-style-name-for-methods": "ViewTimelineAxes",
-                "computed-style-storage-path": ["m_nonInheritedData", "rareData"],
-                "computed-style-storage-kind": "reference",
-                "computed-style-type": "Style::ProgressTimelineAxes",
+                "coordinated-value-list-property": true,
+                "coordinated-value-list-property-name-for-methods": "Axis",
+                "coordinated-value-list-property-item-type": "Style::ProgressTimelineAxis",
+                "computed-style-storage-container": "opaque",
+                "computed-style-storage-path": ["m_nonInheritedData", "rareData", "viewTimelines"],
                 "parser-exported": true,
                 "parser-grammar": "<axis>#"
             },
@@ -12997,10 +13026,11 @@
                 "auto"
             ],
             "codegen-properties": {
-                "computed-style-name-for-methods": "ViewTimelineInsets",
-                "computed-style-storage-path": ["m_nonInheritedData", "rareData"],
-                "computed-style-storage-kind": "reference",
-                "computed-style-type": "Style::ViewTimelineInsets",
+                "coordinated-value-list-property": true,
+                "coordinated-value-list-property-name-for-methods": "Inset",
+                "coordinated-value-list-property-item-type": "Style::ViewTimelineInsetItem",
+                "computed-style-storage-container": "opaque",
+                "computed-style-storage-path": ["m_nonInheritedData", "rareData", "viewTimelines"],
                 "parser-grammar": "<single-view-timeline-inset-item>#@(no-single-item-opt)"
             },
             "specification": {
@@ -13015,10 +13045,11 @@
                 "none"
             ],
             "codegen-properties": {
-                "computed-style-name-for-methods": "ViewTimelineNames",
-                "computed-style-storage-path": ["m_nonInheritedData", "rareData"],
-                "computed-style-storage-kind": "reference",
-                "computed-style-type": "Style::ProgressTimelineNames",
+                "coordinated-value-list-property": true,
+                "coordinated-value-list-property-name-for-methods": "Name",
+                "coordinated-value-list-property-item-type": "Style::ProgressTimelineName",
+                "computed-style-storage-container": "opaque",
+                "computed-style-storage-path": ["m_nonInheritedData", "rareData", "viewTimelines"],
                 "parser-exported": true,
                 "parser-grammar": "<single-scroll-timeline-name>#"
             },
@@ -13224,7 +13255,7 @@
             "inherited": true,
             "initial": "@TapHighlightColor",
             "codegen-properties": {
-                "enable-if": "ENABLE_TOUCH_EVENTS",
+                "enable-if": "ENABLE_CSS_TAP_HIGHLIGHT_COLOR",
                 "color-property": true,
                 "computed-style-initial-custom": true,
                 "computed-style-initial-inline": false,
@@ -14341,6 +14372,14 @@
                 "url": "https://drafts.fxtf.org/css-masking-1/#typedef-geometry-box"
             }
         },
+        "<visual-box>": {
+          "grammar": "border-box | content-box | padding-box",
+          "exported": true,
+          "specification": {
+            "category": "css-box-4",
+            "url": "https://drafts.csswg.org/css-box-4/#typedef-visual-box"
+          }
+        },
         "<clip-source>": {
             "grammar": "<url>",
             "specification": {
@@ -15152,7 +15191,7 @@
             }
         },
         "<timeline-range-name>": {
-            "grammar": "cover | contain | entry | exit | entry-crossing | exit-crossing",
+            "grammar": "cover | contain | entry | exit | entry-crossing | exit-crossing | scroll",
             "exported": true,
             "specification": {
                 "category": "scroll-animations",

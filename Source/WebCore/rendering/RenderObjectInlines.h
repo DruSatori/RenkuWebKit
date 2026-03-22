@@ -63,10 +63,10 @@ inline TreeScope& RenderObject::treeScopeForSVGReferences() const
     return Ref { m_node.get() }->treeScopeForSVGReferences();
 }
 
-inline const RenderStyle& RenderObject::firstLineStyle() const
+inline CheckedRef<const RenderStyle> RenderObject::firstLineStyle() const
 {
     if (isRenderText())
-        return checkedParent()->firstLineStyle();
+        return protect(parent())->firstLineStyle();
     return downcast<RenderElement>(*this).firstLineStyle();
 }
 
@@ -81,11 +81,6 @@ inline Page& RenderObject::page() const
     // so it's safe to assume Frame::page() is non-null as long as there are live RenderObjects.
     ASSERT(frame().page());
     return *frame().page();
-}
-
-inline Settings& RenderObject::settings() const
-{
-    return page().settings();
 }
 
 inline FloatQuad RenderObject::localToAbsoluteQuad(const FloatQuad& quad, OptionSet<MapCoordinatesMode> mode, bool* wasFixed) const

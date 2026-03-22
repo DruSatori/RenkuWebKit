@@ -76,14 +76,14 @@ public:
 
     DOMWindow* window() { return m_window.get(); }
 
-    const URL& url() const;
+    const URL& url() const LIFETIME_BOUND;
 
 private:
     explicit Location(DOMWindow&);
 
     ExceptionOr<void> setLocation(LocalDOMWindow& incumbentWindow, LocalDOMWindow& firstWindow, const String&);
 
-    Frame* frame();
+    Frame* NODELETE frame();
     const Frame* frame() const;
 
     WeakPtr<DOMWindow, WeakPtrImplWithEventTargetData> m_window;

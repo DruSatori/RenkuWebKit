@@ -67,16 +67,17 @@ namespace WebCore {
 
 const std::optional<const Styleable> Styleable::fromRenderer(const RenderElement& renderer)
 {
-    if (!renderer.style().pseudoElementType()) {
+    auto pseudoElementType = renderer.style().pseudoElementType();
+    if (!pseudoElementType) {
         if (RefPtr element = renderer.element())
             return fromElement(*element);
         return { };
     }
 
-    switch (*renderer.style().pseudoElementType()) {
+    switch (*pseudoElementType) {
     case PseudoElementType::Backdrop:
         for (auto& topLayerElement : renderer.document().topLayerElements()) {
-            if (topLayerElement->renderer() && topLayerElement->renderer()->backdropRenderer() == &renderer)
+            if (topLayerElement->renderer() && topLayerElement->renderer()->pseudoElementRenderer(PseudoElementType::Backdrop) == &renderer)
                 return Styleable(topLayerElement.get(), Style::PseudoElementIdentifier { PseudoElementType::Backdrop });
         }
         break;
@@ -90,12 +91,12 @@ const std::optional<const Styleable> Styleable::fromRenderer(const RenderElement
         }
         break;
     }
+    case PseudoElementType::Checkmark:
     case PseudoElementType::PickerIcon: {
-        /* FIXME: Optimize this to avoid the full ancestor walk. */
         auto* ancestor = renderer.parent();
         while (ancestor) {
-            if (ancestor->element())
-                return Styleable(*ancestor->element(), Style::PseudoElementIdentifier { PseudoElementType::PickerIcon });
+            if (ancestor->element() && ancestor->pseudoElementRenderer(*pseudoElementType) == &renderer)
+                return Styleable(*ancestor->element(), Style::PseudoElementIdentifier { *pseudoElementType });
             ancestor = ancestor->parent();
         }
         break;
@@ -134,8 +135,10 @@ RenderElement* Styleable::renderer() const
             return afterPseudoElement->renderer();
         break;
     case PseudoElementType::Backdrop:
+    case PseudoElementType::Checkmark:
+    case PseudoElementType::PickerIcon:
         if (auto* hostRenderer = element.renderer())
-            return hostRenderer->backdropRenderer().get();
+            return hostRenderer->pseudoElementRenderer(pseudoElementIdentifier->type).get();
         break;
     case PseudoElementType::Before:
         if (auto* beforePseudoElement = element.beforePseudoElement())
@@ -146,14 +149,6 @@ RenderElement* Styleable::renderer() const
             auto* markerRenderer = renderListItem->markerRenderer();
             if (markerRenderer && !markerRenderer->style().hasUsedContentNone())
                 return markerRenderer;
-        }
-        break;
-    case PseudoElementType::PickerIcon:
-        if (!element.renderer())
-            return nullptr;
-        for (CheckedRef child : childrenOfType<RenderElement>(*element.renderer())) {
-            if (child->style().pseudoElementType() == PseudoElementType::PickerIcon)
-                return child.ptr();
         }
         break;
     case PseudoElementType::ViewTransition:
@@ -170,7 +165,7 @@ RenderElement* Styleable::renderer() const
             return nullptr;
 
         // Find the right ::view-transition-group().
-        WeakPtr correctGroup = element.renderer()->view().viewTransitionGroupForName(pseudoElementIdentifier->nameArgument);
+        WeakPtr correctGroup = element.renderer()->view().viewTransitionGroupForName(pseudoElementIdentifier->nameOrPart);
         if (!correctGroup)
             return nullptr;
 
@@ -816,7 +811,14 @@ void Styleable::updateCSSTransitions(const RenderStyle& currentStyle, const Rend
         if (auto* lastStyleChangeEventStyle = this->lastStyleChangeEventStyle())
             targetStyle = lastStyleChangeEventStyle;
 
-        Style::conservativelyCollectChangedAnimatableProperties(*targetStyle, newStyle, transitionProperties);
+        auto collectionQuirks = [&] {
+            EnumSet<Style::AnimatablePropertiesCollectionQuirks> quirks;
+            if (protect(element.document())->quirks().shouldComparareUsedValuesForBorderWidthForTriggeringTransitions())
+                quirks.add(Style::AnimatablePropertiesCollectionQuirks::ComparareUsedValuesForBorderWidth);
+            return quirks;
+        }();
+
+        Style::conservativelyCollectChangedAnimatableProperties(*targetStyle, newStyle, transitionProperties, collectionQuirks);
 
         // When we have keyframeEffectStack, it can affect on properties. So we just add them.
         if (keyframeEffectStack()) {
@@ -866,92 +868,76 @@ void Styleable::updateCSSTransitions(const RenderStyle& currentStyle, const Rend
 
 void Styleable::updateCSSScrollTimelines(const RenderStyle* currentStyle, const RenderStyle& afterChangeStyle) const
 {
-    auto updateAnonymousScrollTimelines = [&]() {
-        if (currentStyle && currentStyle->scrollTimelines() == afterChangeStyle.scrollTimelines())
-            return;
+    if (currentStyle && currentStyle->scrollTimelines() == afterChangeStyle.scrollTimelines())
+        return;
 
-        auto& currentTimelines = afterChangeStyle.scrollTimelines();
-        for (auto& currentTimeline : currentTimelines)
-            currentTimeline->setSource(&element);
+    CheckedRef styleOriginatedTimelinesController = protect(element.document())->ensureStyleOriginatedTimelinesController();
 
-        if (!currentStyle)
-            return;
+    HashSet<AtomString> registeredScrollTimelineNames;
 
-        for (auto& previousTimeline : currentStyle->scrollTimelines()) {
-            if (!currentTimelines.contains(previousTimeline) && previousTimeline->source() == &element)
-                previousTimeline->setSource(nullptr);
-        }
-    };
+    for (auto& scrollTimeline : afterChangeStyle.scrollTimelines().usedValues()) {
+        WTF::switchOn(scrollTimeline.name(),
+            [](CSS::Keyword::None) {
+                // Nothing to register.
+            },
+            [&](const CustomIdentifier& identifier) {
+                styleOriginatedTimelinesController->registerNamedScrollTimeline(identifier.value, *this, scrollTimeline.axis());
+                registeredScrollTimelineNames.add(identifier.value);
+            }
+        );
+    }
 
-    auto updateNamedScrollTimelines = [&]() {
-        if (currentStyle && currentStyle->scrollTimelineNames() == afterChangeStyle.scrollTimelineNames() && currentStyle->scrollTimelineAxes() == afterChangeStyle.scrollTimelineAxes())
-            return;
+    if (!currentStyle)
+        return;
 
-        CheckedRef styleOriginatedTimelinesController = protect(element.document())->ensureStyleOriginatedTimelinesController();
-
-        auto& currentTimelineNames = afterChangeStyle.scrollTimelineNames();
-        auto& currentTimelineAxes = afterChangeStyle.scrollTimelineAxes();
-        auto numberOfAxes = currentTimelineAxes.size();
-        for (auto [i, name] : indexedRange(currentTimelineNames))
-            styleOriginatedTimelinesController->registerNamedScrollTimeline(name.value.value, *this, currentTimelineAxes[i % numberOfAxes]);
-
-        if (!currentStyle)
-            return;
-
-        for (auto& previousTimelineName : currentStyle->scrollTimelineNames()) {
-            if (!currentTimelineNames.contains(previousTimelineName))
-                styleOriginatedTimelinesController->unregisterNamedTimeline(previousTimelineName.value.value, *this);
-        }
-    };
-
-    updateAnonymousScrollTimelines();
-    updateNamedScrollTimelines();
+    for (auto& previousScrollTimeline : currentStyle->scrollTimelines().usedValues()) {
+        WTF::switchOn(previousScrollTimeline.name(),
+            [](CSS::Keyword::None) {
+                // Nothing to unregister.
+            },
+            [&](const CustomIdentifier& identifier) {
+                if (!registeredScrollTimelineNames.contains(identifier.value))
+                    styleOriginatedTimelinesController->unregisterNamedTimeline(identifier.value, *this);
+            }
+        );
+    }
 };
 
 void Styleable::updateCSSViewTimelines(const RenderStyle* currentStyle, const RenderStyle& afterChangeStyle) const
 {
-    auto updateAnonymousViewTimelines = [&]() {
-        if (currentStyle && currentStyle->viewTimelines() == afterChangeStyle.viewTimelines())
-            return;
+    if (currentStyle && currentStyle->viewTimelines() == afterChangeStyle.viewTimelines())
+        return;
 
-        auto& currentTimelines = afterChangeStyle.viewTimelines();
-        for (auto& currentTimeline : currentTimelines)
-            currentTimeline->setSubject(&element);
+    CheckedRef styleOriginatedTimelinesController = protect(element.document())->ensureStyleOriginatedTimelinesController();
 
-        if (!currentStyle)
-            return;
+    HashSet<AtomString> registeredViewTimelineNames;
 
-        for (auto& previousTimeline : currentStyle->viewTimelines()) {
-            if (!currentTimelines.contains(previousTimeline) && previousTimeline->subject() == &element)
-                previousTimeline->setSubject(nullptr);
-        }
-    };
+    for (auto& viewTimeline : afterChangeStyle.viewTimelines().usedValues()) {
+        WTF::switchOn(viewTimeline.name(),
+            [](CSS::Keyword::None) {
+                // Nothing to register.
+            },
+            [&](const CustomIdentifier& identifier) {
+                styleOriginatedTimelinesController->registerNamedViewTimeline(identifier.value, *this, viewTimeline.axis(), viewTimeline.inset());
+                registeredViewTimelineNames.add(identifier.value);
+            }
+        );
+    }
 
-    auto updateNamedViewTimelines = [&]() {
-        if ((currentStyle && currentStyle->viewTimelineNames() == afterChangeStyle.viewTimelineNames()) && (currentStyle && currentStyle->viewTimelineAxes() == afterChangeStyle.viewTimelineAxes()) && (currentStyle && currentStyle->viewTimelineInsets() == afterChangeStyle.viewTimelineInsets()))
-            return;
+    if (!currentStyle)
+        return;
 
-        CheckedRef styleOriginatedTimelinesController = protect(element.document())->ensureStyleOriginatedTimelinesController();
-
-        auto& currentTimelineNames = afterChangeStyle.viewTimelineNames();
-        auto& currentTimelineAxes = afterChangeStyle.viewTimelineAxes();
-        auto& currentTimelineInsets = afterChangeStyle.viewTimelineInsets();
-        auto numberOfAxes = currentTimelineAxes.size();
-        auto numberOfInsets = currentTimelineInsets.size();
-        for (auto [i, name] : indexedRange(currentTimelineNames))
-            styleOriginatedTimelinesController->registerNamedViewTimeline(name.value.value, *this, currentTimelineAxes[i % numberOfAxes], currentTimelineInsets[i % numberOfInsets]);
-
-        if (!currentStyle)
-            return;
-
-        for (auto& previousTimelineName : currentStyle->viewTimelineNames()) {
-            if (!currentTimelineNames.contains(previousTimelineName))
-                styleOriginatedTimelinesController->unregisterNamedTimeline(previousTimelineName.value.value, *this);
-        }
-    };
-
-    updateAnonymousViewTimelines();
-    updateNamedViewTimelines();
+    for (auto& previousViewTimeline : currentStyle->viewTimelines().usedValues()) {
+        WTF::switchOn(previousViewTimeline.name(),
+            [](CSS::Keyword::None) {
+                // Nothing to unregister.
+            },
+            [&](const CustomIdentifier& identifier) {
+                if (!registeredViewTimelineNames.contains(identifier.value))
+                    styleOriginatedTimelinesController->unregisterNamedTimeline(identifier.value, *this);
+            }
+        );
+    }
 };
 
 void Styleable::queryContainerDidChange() const

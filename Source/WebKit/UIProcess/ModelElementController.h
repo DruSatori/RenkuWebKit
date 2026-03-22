@@ -56,7 +56,7 @@ class ModelElementController : public RefCountedAndCanMakeWeakPtr<ModelElementCo
 public:
     static Ref<ModelElementController> create(WebPageProxy&);
 
-    WebPageProxy* page();
+    WebPageProxy* NODELETE page();
 
 #if ENABLE(ARKIT_INLINE_PREVIEW)
     void getCameraForModelElement(ModelIdentifier, CompletionHandler<void(Expected<WebCore::HTMLModelElementCamera, WebCore::ResourceError>)>&&);

@@ -63,17 +63,17 @@ FloatRect SVGBoundingBoxComputation::computeDecoratedBoundingBox(const SVGBoundi
     // - a shape (RenderSVGShape)
     // - a text content element (RenderSVGText or RenderSVGInline)
     // - an "a" element within a text content element (-> creates RenderSVGInline)
-    if (is<RenderSVGShape>(m_renderer) || is<RenderSVGText>(m_renderer) || is<RenderSVGInline>(m_renderer))
+    if (isAnyOf<RenderSVGShape, RenderSVGText, RenderSVGInline>(m_renderer))
         return handleShapeOrTextOrInline(options, boundingBoxValid);
 
     // - a container element (RenderSVGRoot / RenderSVGContainer)
     // - "use" (RenderSVGTransformableContainer)
-    if (is<RenderSVGRoot>(m_renderer) || is<RenderSVGContainer>(m_renderer))
+    if (isAnyOf<RenderSVGRoot, RenderSVGContainer>(m_renderer))
         return handleRootOrContainer(options, boundingBoxValid);
 
     // - "foreignObject"
     // - "image"
-    if (is<RenderSVGForeignObject>(m_renderer) || is<RenderSVGImage>(m_renderer))
+    if (isAnyOf<RenderSVGForeignObject, RenderSVGImage>(m_renderer))
         return handleForeignObjectOrImage(options, boundingBoxValid);
 
     ASSERT_NOT_REACHED();
@@ -145,10 +145,28 @@ FloatRect SVGBoundingBoxComputation::handleRootOrContainer(const SVGBoundingBoxC
         return transform.isIdentity() ? std::nullopt : std::make_optional(WTF::move(transform));
     };
 
-    auto uniteBoundingBoxRespectingValidity = [] (bool& boxValid, FloatRect& box, const RenderLayerModelObject& child, const FloatRect& childBoundingBox) {
-        auto* containerChild = dynamicDowncast<RenderSVGContainer>(child);
-        bool isBoundingBoxValid = !containerChild || containerChild->isObjectBoundingBoxValid();
-        if (!isBoundingBoxValid)
+    // https://svgwg.org/svg2-draft/coords.html#BoundingBoxes
+    auto hasValidBoundingBoxForContainer = [] (const RenderLayerModelObject& object) {
+        if (auto* shape = dynamicDowncast<RenderSVGShape>(object))
+            return !shape->isRenderingDisabled();
+
+        if (auto* text = dynamicDowncast<RenderSVGText>(object))
+            return text->isObjectBoundingBoxValid();
+
+        if (auto* container = dynamicDowncast<RenderSVGContainer>(object))
+            return container->isObjectBoundingBoxValid();
+
+        if (auto* foreignObject = dynamicDowncast<RenderSVGForeignObject>(object))
+            return foreignObject->isObjectBoundingBoxValid();
+
+        if (auto* image = dynamicDowncast<RenderSVGImage>(object))
+            return image->isObjectBoundingBoxValid();
+
+        return false;
+    };
+
+    auto uniteBoundingBoxRespectingValidity = [hasValidBoundingBoxForContainer] (bool& boxValid, FloatRect& box, const RenderLayerModelObject& child, const FloatRect& childBoundingBox) {
+        if (!hasValidBoundingBoxForContainer(child))
             return;
 
         if (boxValid) {

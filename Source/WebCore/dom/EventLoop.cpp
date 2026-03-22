@@ -26,10 +26,10 @@
 #include "config.h"
 #include "EventLoop.h"
 
-#include "JSExecState.h"
 #include "Microtasks.h"
-#include "ScriptExecutionContext.h"
+#include "ScriptExecutionContextInlines.h"
 #include <JavaScriptCore/JSGlobalObject.h>
+#include <JavaScriptCore/JSMicrotaskDispatcher.h>
 #include <JavaScriptCore/MicrotaskQueueInlines.h>
 #include <wtf/RefCountedAndCanMakeWeakPtr.h>
 #include <wtf/TZoneMallocInlines.h>
@@ -46,9 +46,9 @@ public:
     enum class Type : bool { OneShot, Repeating };
     static Ref<EventLoopTimer> create(Type type, std::unique_ptr<EventLoopTask>&& task) { return adoptRef(*new EventLoopTimer(type, WTF::move(task))); }
 
-    Type type() const { return m_type; }
-    EventLoopTaskGroup* group() const { return m_task ? m_task->group() : nullptr; }
-    bool isSuspended() const { return m_suspended; }
+    Type NODELETE type() const { return m_type; }
+    EventLoopTaskGroup* NODELETE group() const { return m_task ? m_task->group() : nullptr; }
+    bool NODELETE isSuspended() const { return m_suspended; }
 
     void stop()
     {
@@ -254,13 +254,15 @@ void EventLoop::removeRepeatingTimer(EventLoopTimer& timer)
 
 void EventLoop::queueMicrotask(JSC::QueuedTask&& microtask)
 {
-    microtaskQueue().append(WTF::move(microtask));
+    SUPPRESS_UNCOUNTED_LOCAL auto& microtaskQueue = this->microtaskQueue();
+    microtaskQueue.enqueue(WTF::move(microtask));
     scheduleToRunIfNeeded(); // FIXME: Remove this once everything is integrated with the event loop.
 }
 
-void EventLoop::performMicrotaskCheckpoint()
+void EventLoop::performMicrotaskCheckpoint(JSC::VM& vm)
 {
-    microtaskQueue().performMicrotaskCheckpoint();
+    SUPPRESS_UNCOUNTED_LOCAL auto& microtaskQueue = this->microtaskQueue();
+    microtaskQueue.performMicrotaskCheckpoint(vm);
 }
 
 void EventLoop::resumeGroup(EventLoopTaskGroup& group)
@@ -306,15 +308,15 @@ void EventLoop::stopGroup(EventLoopTaskGroup& group)
 
 void EventLoop::scheduleToRunIfNeeded()
 {
-    if (m_isScheduledToRun)
+    if (microtaskQueue().isScheduledToRun())
         return;
-    m_isScheduledToRun = true;
+    microtaskQueue().setIsScheduledToRun(true);
     scheduleToRun();
 }
 
-void EventLoop::run(std::optional<ApproximateTime> deadline)
+void EventLoop::run(JSC::VM& vm, std::optional<ApproximateTime> deadline)
 {
-    m_isScheduledToRun = false;
+    microtaskQueue().setIsScheduledToRun(false);
     bool didPerformMicrotaskCheckpoint = false;
 
     if (!m_tasks.isEmpty()) {
@@ -338,7 +340,7 @@ void EventLoop::run(std::optional<ApproximateTime> deadline)
 
             task->execute();
             didPerformMicrotaskCheckpoint = true;
-            performMicrotaskCheckpoint();
+            performMicrotaskCheckpoint(vm);
         }
         for (auto& task : m_tasks)
             remainingTasks.append(WTF::move(task));
@@ -350,7 +352,7 @@ void EventLoop::run(std::optional<ApproximateTime> deadline)
 
     // FIXME: Remove this once everything is integrated with the event loop.
     if (!didPerformMicrotaskCheckpoint)
-        performMicrotaskCheckpoint();
+        performMicrotaskCheckpoint(vm);
 }
 
 void EventLoop::clearAllTasks()
@@ -410,60 +412,8 @@ Markable<MonotonicTime> EventLoop::nextTimerFireTime() const
     return m_nextTimerFireTimeCache;
 }
 
-class JSMicrotaskDispatcher final : public WebCoreMicrotaskDispatcher {
-    WTF_MAKE_COMPACT_TZONE_ALLOCATED(JSMicrotaskDispatcher);
-public:
-    JSMicrotaskDispatcher(EventLoopTaskGroup& group)
-        : WebCoreMicrotaskDispatcher(Type::WebCoreJS, group)
-    {
-    }
-
-    ~JSMicrotaskDispatcher() final = default;
-
-    JSC::QueuedTask::Result run(JSC::QueuedTask& task) final
-    {
-        auto runnability = currentRunnability();
-        if (runnability == JSC::QueuedTask::Result::Executed)
-            JSExecState::runTask(task.globalObject(), task);
-        return runnability;
-    }
-
-    static Ref<JSMicrotaskDispatcher> create(EventLoopTaskGroup& group)
-    {
-        return adoptRef(*new JSMicrotaskDispatcher(group));
-    }
-};
-
-class JSDebuggableMicrotaskDispatcher final : public WebCoreMicrotaskDispatcher {
-    WTF_MAKE_COMPACT_TZONE_ALLOCATED(JSDebuggableMicrotaskDispatcher);
-public:
-    JSDebuggableMicrotaskDispatcher(EventLoopTaskGroup& group)
-        : WebCoreMicrotaskDispatcher(Type::WebCoreJSDebuggable, group)
-    {
-    }
-
-    ~JSDebuggableMicrotaskDispatcher() final = default;
-
-    JSC::QueuedTask::Result run(JSC::QueuedTask& task) final
-    {
-        auto runnability = currentRunnability();
-        if (runnability == JSC::QueuedTask::Result::Executed)
-            JSExecState::runTaskWithDebugger(task.globalObject(), task);
-        return runnability;
-    }
-
-    static Ref<JSDebuggableMicrotaskDispatcher> create(EventLoopTaskGroup& group)
-    {
-        return adoptRef(*new JSDebuggableMicrotaskDispatcher(group));
-    }
-};
-
-WTF_MAKE_COMPACT_TZONE_ALLOCATED_IMPL(JSMicrotaskDispatcher);
-WTF_MAKE_COMPACT_TZONE_ALLOCATED_IMPL(JSDebuggableMicrotaskDispatcher);
-
 EventLoopTaskGroup::EventLoopTaskGroup(EventLoop& eventLoop)
     : m_eventLoop(eventLoop)
-    , m_jsMicrotaskDispatcher(JSMicrotaskDispatcher::create(*this))
 {
     eventLoop.registerGroup(*this);
 }
@@ -474,11 +424,22 @@ EventLoopTaskGroup::~EventLoopTaskGroup()
         eventLoop->unregisterGroup(*this);
 }
 
-Ref<JSC::MicrotaskDispatcher> EventLoopTaskGroup::jsMicrotaskDispatcher(JSC::QueuedTask& task)
+void EventLoopTaskGroup::setScriptExecutionContext(ScriptExecutionContext& context)
 {
-    if (task.globalObject()->debugger()) [[unlikely]]
-        return JSDebuggableMicrotaskDispatcher::create(*this);
-    return m_jsMicrotaskDispatcher;
+    m_context = context;
+}
+
+void EventLoopTaskGroup::stopAndDiscardAllTasks()
+{
+    ASSERT(isReadyToStop());
+    m_state = State::Stopped;
+    if (RefPtr context = m_context.get()) {
+        context->forEachMicrotaskGlobalObject([](auto& globalObject) {
+            globalObject.setMicrotaskRunnability(JSC::QueuedTaskResult::Discard);
+        });
+    }
+    if (RefPtr eventLoop = m_eventLoop.get())
+        eventLoop->stopGroup(*this);
 }
 
 void EventLoopTaskGroup::markAsReadyToStop()
@@ -528,17 +489,12 @@ void EventLoopTaskGroup::resume()
         timer->resume();
 }
 
-RefPtr<EventLoop> EventLoopTaskGroup::protectedEventLoop() const
-{
-    return m_eventLoop.get();
-}
-
 void EventLoopTaskGroup::queueTask(std::unique_ptr<EventLoopTask>&& task)
 {
     if (m_state == State::Stopped || !m_eventLoop)
         return;
     ASSERT(task->group() == this);
-    protectedEventLoop()->queueTask(WTF::move(task));
+    protect(m_eventLoop)->queueTask(WTF::move(task));
 }
 
 class EventLoopFunctionDispatchTask : public EventLoopTask {
@@ -593,9 +549,11 @@ private:
 
 WTF_MAKE_COMPACT_TZONE_ALLOCATED_IMPL(EventLoopFunctionMicrotaskDispatcher);
 
-void EventLoopTaskGroup::queueMicrotask(EventLoop::TaskFunction&& function)
+void EventLoopTaskGroup::queueMicrotask(JSC::VM& vm, EventLoop::TaskFunction&& function)
 {
-    queueMicrotask(JSC::QueuedTask { EventLoopFunctionMicrotaskDispatcher::create(*this, WTF::move(function)) });
+    JSC::JSLockHolder locker(vm);
+    auto* cell = JSC::JSMicrotaskDispatcher::create(vm, EventLoopFunctionMicrotaskDispatcher::create(*this, WTF::move(function)));
+    queueMicrotask(JSC::QueuedTask { cell });
 }
 
 void EventLoopTaskGroup::queueMicrotask(JSC::QueuedTask&& task)
@@ -603,13 +561,13 @@ void EventLoopTaskGroup::queueMicrotask(JSC::QueuedTask&& task)
     if (m_state == State::Stopped || !m_eventLoop)
         return;
 
-    protectedEventLoop()->queueMicrotask(WTF::move(task));
+    protect(m_eventLoop)->queueMicrotask(WTF::move(task));
 }
 
-void EventLoopTaskGroup::performMicrotaskCheckpoint()
+void EventLoopTaskGroup::performMicrotaskCheckpoint(JSC::VM& vm)
 {
     if (RefPtr eventLoop = m_eventLoop.get())
-        eventLoop->performMicrotaskCheckpoint();
+        eventLoop->performMicrotaskCheckpoint(vm);
 }
 
 void EventLoopTaskGroup::runAtEndOfMicrotaskCheckpoint(EventLoop::TaskFunction&& function)
@@ -617,21 +575,22 @@ void EventLoopTaskGroup::runAtEndOfMicrotaskCheckpoint(EventLoop::TaskFunction&&
     if (m_state == State::Stopped || !m_eventLoop)
         return;
 
-    microtaskQueue().addCheckpointTask(makeUnique<EventLoopFunctionDispatchTask>(TaskSource::IndexedDB, *this, WTF::move(function)));
+    SUPPRESS_UNCOUNTED_LOCAL auto& microtaskQueue = this->microtaskQueue();
+    microtaskQueue.addCheckpointTask(makeUnique<EventLoopFunctionDispatchTask>(TaskSource::IndexedDB, *this, WTF::move(function)));
 }
 
 EventLoopTimerHandle EventLoopTaskGroup::scheduleTask(Seconds timeout, TaskSource source, EventLoop::TaskFunction&& function)
 {
     if (m_state == State::Stopped || !m_eventLoop)
         return { };
-    return protectedEventLoop()->scheduleTask(timeout, nullptr, HasReachedMaxNestingLevel::No, makeUnique<EventLoopFunctionDispatchTask>(source, *this, WTF::move(function)));
+    return protect(m_eventLoop)->scheduleTask(timeout, nullptr, HasReachedMaxNestingLevel::No, makeUnique<EventLoopFunctionDispatchTask>(source, *this, WTF::move(function)));
 }
 
 EventLoopTimerHandle EventLoopTaskGroup::scheduleTask(Seconds timeout, TimerAlignment& alignment, HasReachedMaxNestingLevel hasReachedMaxNestingLevel, TaskSource source, EventLoop::TaskFunction&& function)
 {
     if (m_state == State::Stopped || !m_eventLoop)
         return { };
-    return protectedEventLoop()->scheduleTask(timeout, &alignment, hasReachedMaxNestingLevel, makeUnique<EventLoopFunctionDispatchTask>(source, *this, WTF::move(function)));
+    return protect(m_eventLoop)->scheduleTask(timeout, &alignment, hasReachedMaxNestingLevel, makeUnique<EventLoopFunctionDispatchTask>(source, *this, WTF::move(function)));
 }
 
 void EventLoopTaskGroup::removeScheduledTimer(EventLoopTimer& timer)
@@ -646,14 +605,14 @@ EventLoopTimerHandle EventLoopTaskGroup::scheduleRepeatingTask(Seconds nextTimeo
 {
     if (m_state == State::Stopped || !m_eventLoop)
         return { };
-    return protectedEventLoop()->scheduleRepeatingTask(nextTimeout, interval, nullptr, HasReachedMaxNestingLevel::No, makeUnique<EventLoopFunctionDispatchTask>(source, *this, WTF::move(function)));
+    return protect(m_eventLoop)->scheduleRepeatingTask(nextTimeout, interval, nullptr, HasReachedMaxNestingLevel::No, makeUnique<EventLoopFunctionDispatchTask>(source, *this, WTF::move(function)));
 }
 
 EventLoopTimerHandle EventLoopTaskGroup::scheduleRepeatingTask(Seconds nextTimeout, Seconds interval, TimerAlignment& alignment, HasReachedMaxNestingLevel hasReachedMaxNestingLevel, TaskSource source, EventLoop::TaskFunction&& function)
 {
     if (m_state == State::Stopped || !m_eventLoop)
         return { };
-    return protectedEventLoop()->scheduleRepeatingTask(nextTimeout, interval, &alignment, hasReachedMaxNestingLevel, makeUnique<EventLoopFunctionDispatchTask>(source, *this, WTF::move(function)));
+    return protect(m_eventLoop)->scheduleRepeatingTask(nextTimeout, interval, &alignment, hasReachedMaxNestingLevel, makeUnique<EventLoopFunctionDispatchTask>(source, *this, WTF::move(function)));
 }
 
 void EventLoopTaskGroup::removeRepeatingTimer(EventLoopTimer& timer)

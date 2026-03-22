@@ -38,7 +38,6 @@
 #include "AXObjectCacheInlines.h"
 #include "AXObjectRareData.h"
 #include "AXRemoteFrame.h"
-#include "AXSearchManager.h"
 #include "AXTextMarker.h"
 #include "AXUtilities.h"
 #include "AccessibilityMockObject.h"
@@ -564,6 +563,40 @@ FloatRect AccessibilityObject::convertFrameToSpace(const FloatRect& frameRect, A
     RefPtr parentScrollView = parentAccessibilityScrollView ? parentAccessibilityScrollView->scrollView() : nullptr;
 
     auto snappedFrameRect = snappedIntRect(IntRect(frameRect));
+
+#if ENABLE(ACCESSIBILITY_LOCAL_FRAME)
+    if (conversionSpace == AccessibilityConversionSpace::Screen) {
+        // For screen space, use contentsToView() to adjust for scroll *within* this frame,
+        // then apply the frame's screen transform and position (which account for iframe offsets and viewport scale).
+        if (parentScrollView)
+            snappedFrameRect = parentScrollView->contentsToView(snappedFrameRect);
+
+        RefPtr rootScrollView = dynamicDowncast<AccessibilityScrollView>(ancestorAccessibilityScrollView(true /* includeSelf */));
+        if (!rootScrollView)
+            return snappedFrameRect;
+
+        auto geometry = rootScrollView->frameGeometry();
+
+        auto scaledRect = geometry.screenTransform.mapRect(FloatRect(snappedFrameRect));
+
+        // macOS uses bottom-left origin, non-macOS assumes top-left origin.
+        FloatPoint position = {
+            geometry.screenPosition.x() + scaledRect.x(),
+#if PLATFORM(MAC)
+            geometry.screenPosition.y() - scaledRect.maxY()
+#else
+            geometry.screenPosition.y() + scaledRect.y()
+#endif
+        };
+        return { position, scaledRect.size() };
+    }
+
+    // FIXME: ENABLE(ACCESSIBILITY_LOCAL_FRAME) doesn't support page-relative frame, but this is used for old tests. Remove this once all tests are updated.
+    if (parentScrollView)
+        snappedFrameRect = parentScrollView->contentsToRootView(snappedFrameRect);
+#else
+    // Legacy behavior: contentsToRootView walks up through all frames for local frames.
+    // For remote frames, the caller (e.g., relativeFrame()) adds remoteFrameOffset().
     if (parentScrollView)
         snappedFrameRect = parentScrollView->contentsToRootView(snappedFrameRect);
 
@@ -579,6 +612,7 @@ FloatRect AccessibilityObject::convertFrameToSpace(const FloatRect& frameRect, A
 
         snappedFrameRect = page->chrome().rootViewToAccessibilityScreen(snappedFrameRect);
     }
+#endif // ENABLE(ACCESSIBILITY_LOCAL_FRAME)
 
     return snappedFrameRect;
 }
@@ -586,7 +620,9 @@ FloatRect AccessibilityObject::convertFrameToSpace(const FloatRect& frameRect, A
 FloatRect AccessibilityObject::relativeFrame() const
 {
     auto rect = elementRect();
+#if !ENABLE(ACCESSIBILITY_LOCAL_FRAME)
     rect.moveBy(remoteFrameOffset());
+#endif
     return convertFrameToSpace(rect, AccessibilityConversionSpace::Page);
 }
 
@@ -744,13 +780,12 @@ void AccessibilityObject::resetChildrenIndexInParent() const
     }
 }
 
-AXCoreObject::AccessibilityChildrenVector AccessibilityObject::findMatchingObjects(AccessibilitySearchCriteria&& criteria)
+AXCoreObject::AccessibilityChildrenVector AccessibilityObject::findMatchingObjectsWithin(AccessibilitySearchCriteria&& criteria)
 {
     if (CheckedPtr cache = axObjectCache())
         cache->startCachingComputedObjectAttributesUntilTreeMutates();
 
-    criteria.anchorObject = this;
-    return AXSearchManager().findMatchingObjects(WTF::move(criteria));
+    return AXCoreObject::findMatchingObjectsWithin(WTF::move(criteria));
 }
 
 // Returns the range that is fewer positions away from the reference range.
@@ -832,7 +867,7 @@ std::optional<SimpleRange> AccessibilityObject::simpleRange() const
     // |this| is a stitching of multiple objects, so we need to include all of their contents in the range.
     CheckedPtr cache = axObjectCache();
     if (RefPtr endNode = cache ? lastNode(stitchGroup->members(), *cache) : nullptr) {
-        if (std::optional range = makeSimpleRange(positionBeforeNode(node.get()), positionAfterNode(endNode.get())))
+        if (std::optional range = makeSimpleRange(positionBeforeNode(*node), positionAfterNode(*endNode)))
             return range;
     }
     return AXObjectCache::rangeForNodeContents(*node);
@@ -886,14 +921,14 @@ std::optional<BoundaryPoint> AccessibilityObject::lastBoundaryPointContainedInRe
     return lastBoundaryPointContainedInRect(boundaryPoints, startBoundary, rect, midIndex + 1, rightIndex, isFlippedWritingMode);
 }
 
-static IntPoint textStartPoint(const IntRect& rect, bool isFlippedWritingMode)
+static IntPoint NODELETE textStartPoint(const IntRect& rect, bool isFlippedWritingMode)
 {
     if (!isFlippedWritingMode)
         return rect.minXMinYCorner();
     return rect.maxXMinYCorner();
 }
 
-static IntPoint textEndPoint(const IntRect& rect, bool isFlippedWritingMode)
+static IntPoint NODELETE textEndPoint(const IntRect& rect, bool isFlippedWritingMode)
 {
     if (!isFlippedWritingMode)
         return rect.maxXMaxYCorner();
@@ -1142,8 +1177,8 @@ static std::optional<TextOperationRange> textOperationRangeFromRange(const Simpl
     if (!rootEditableElement)
         return std::nullopt;
 
-    auto scopeStart = firstPositionInNode(rootEditableElement.get());
-    auto scopeEnd = lastPositionInNode(rootEditableElement.get());
+    auto scopeStart = firstPositionInNode(*rootEditableElement);
+    auto scopeEnd = lastPositionInNode(*rootEditableElement);
 
     std::optional<SimpleRange> scope = makeSimpleRange(scopeStart, scopeEnd);
     if (!scope)
@@ -1266,7 +1301,7 @@ String AccessibilityObject::altTextFromAttributeOrStyle() const
     }
 
     CheckedPtr style = this->style();
-    return style ? style->altFromContent() : nullString();
+    return style ? style->content().altText() : nullString();
 }
 
 bool AccessibilityObject::isARIAInput(AccessibilityRole ariaRole)
@@ -1891,7 +1926,7 @@ ModelPlayerAccessibilityChildren AccessibilityObject::modelElementChildren()
 #endif
 
 // Finds a RenderListItem parent given a node.
-static RenderListItem* renderListItemContainer(Node* node)
+static RenderListItem* NODELETE renderListItemContainer(Node* node)
 {
     for (; node; node = node->parentNode()) {
         if (auto* listItem = dynamicDowncast<RenderListItem>(node->renderer()))
@@ -1912,7 +1947,7 @@ static StringView lineStartListMarkerText(const RenderListItem* listItem, const 
         return { };
 
     // Only include the list marker if the range includes the line start (where the marker would be), and is in the same line as the marker.
-    if (!isStartOfLine(startVisiblePosition) || !inSameLine(startVisiblePosition, firstPositionInNode(listItem->element())))
+    if (!isStartOfLine(startVisiblePosition) || !inSameLine(startVisiblePosition, firstPositionInNode(*listItem->element())))
         return { };
     return *markerText;
 }
@@ -2852,20 +2887,20 @@ static void initializeRoleMap()
     size_t roleLength = std::size(roles);
     for (size_t i = 0; i < roleLength; ++i) {
         gAriaRoleMap->set(roles[i].ariaRole, roles[i].webcoreRole);
-        gAriaReverseRoleMap->set(enumToUnderlyingType(roles[i].webcoreRole), roles[i].ariaRole);
+        gAriaReverseRoleMap->set(std::to_underlying(roles[i].webcoreRole), roles[i].ariaRole);
     }
 
     // Create specific synonyms for the computedRole which is used in WPT tests and the accessibility inspector.
-    gAriaReverseRoleMap->set(enumToUnderlyingType(AccessibilityRole::DateTime), "textbox"_s);
-    gAriaReverseRoleMap->set(enumToUnderlyingType(AccessibilityRole::TextArea), "textbox"_s);
+    gAriaReverseRoleMap->set(std::to_underlying(AccessibilityRole::DateTime), "textbox"_s);
+    gAriaReverseRoleMap->set(std::to_underlying(AccessibilityRole::TextArea), "textbox"_s);
 
-    gAriaReverseRoleMap->set(enumToUnderlyingType(AccessibilityRole::DescriptionListDetail), "definition"_s);
-    gAriaReverseRoleMap->set(enumToUnderlyingType(AccessibilityRole::DescriptionListTerm), "term"_s);
-    gAriaReverseRoleMap->set(enumToUnderlyingType(AccessibilityRole::Details), "group"_s);
-    gAriaReverseRoleMap->set(enumToUnderlyingType(AccessibilityRole::Image), "image"_s);
-    gAriaReverseRoleMap->set(enumToUnderlyingType(AccessibilityRole::ListBoxOption), "option"_s);
-    gAriaReverseRoleMap->set(enumToUnderlyingType(AccessibilityRole::MenuListOption), "option"_s);
-    gAriaReverseRoleMap->set(enumToUnderlyingType(AccessibilityRole::Presentational), "none"_s);
+    gAriaReverseRoleMap->set(std::to_underlying(AccessibilityRole::DescriptionListDetail), "definition"_s);
+    gAriaReverseRoleMap->set(std::to_underlying(AccessibilityRole::DescriptionListTerm), "term"_s);
+    gAriaReverseRoleMap->set(std::to_underlying(AccessibilityRole::Details), "group"_s);
+    gAriaReverseRoleMap->set(std::to_underlying(AccessibilityRole::Image), "image"_s);
+    gAriaReverseRoleMap->set(std::to_underlying(AccessibilityRole::ListBoxOption), "option"_s);
+    gAriaReverseRoleMap->set(std::to_underlying(AccessibilityRole::MenuListOption), "option"_s);
+    gAriaReverseRoleMap->set(std::to_underlying(AccessibilityRole::Presentational), "none"_s);
 }
 
 static ARIARoleMap& ariaRoleMap()
@@ -2897,7 +2932,7 @@ AccessibilityRole AccessibilityObject::ariaRoleToWebCoreRole(const String& value
         if (skipRole(role))
             continue;
 
-        if (enumToUnderlyingType(role))
+        if (std::to_underlying(role))
             return role;
     }
     return AccessibilityRole::Unknown;
@@ -2909,40 +2944,32 @@ String AccessibilityObject::computedRoleString() const
     auto role = this->role();
 
     if (role == AccessibilityRole::Image && isIgnored())
-        return reverseAriaRoleMap().get(enumToUnderlyingType(AccessibilityRole::Presentational));
+        return reverseAriaRoleMap().get(std::to_underlying(AccessibilityRole::Presentational));
 
     // We do compute a role string for block elements with author-provided roles.
-    if (ariaRoleAttribute() == AccessibilityRole::TextGroup
-        || role == AccessibilityRole::Footnote
-        || role == AccessibilityRole::GraphicsObject)
-        return reverseAriaRoleMap().get(enumToUnderlyingType(AccessibilityRole::Group));
+    if (ariaRoleAttribute() == AccessibilityRole::TextGroup || role == AccessibilityRole::Footnote)
+        return reverseAriaRoleMap().get(std::to_underlying(AccessibilityRole::Group));
 
     // We do not compute a role string for generic block elements with user-agent assigned roles.
     if (role == AccessibilityRole::TextGroup)
         return emptyString();
 
-    if (role == AccessibilityRole::GraphicsDocument)
-        return reverseAriaRoleMap().get(enumToUnderlyingType(AccessibilityRole::Document));
-
-    if (role == AccessibilityRole::GraphicsSymbol)
-        return reverseAriaRoleMap().get(enumToUnderlyingType(AccessibilityRole::Image));
-
     if (role == AccessibilityRole::HorizontalRule)
-        return reverseAriaRoleMap().get(enumToUnderlyingType(AccessibilityRole::Splitter));
+        return reverseAriaRoleMap().get(std::to_underlying(AccessibilityRole::Splitter));
 
     if (role == AccessibilityRole::PopUpButton || role == AccessibilityRole::ToggleButton)
-        return reverseAriaRoleMap().get(enumToUnderlyingType(AccessibilityRole::Button));
+        return reverseAriaRoleMap().get(std::to_underlying(AccessibilityRole::Button));
 
     if (role == AccessibilityRole::LandmarkDocRegion)
-        return reverseAriaRoleMap().get(enumToUnderlyingType(AccessibilityRole::LandmarkRegion));
+        return reverseAriaRoleMap().get(std::to_underlying(AccessibilityRole::LandmarkRegion));
 
     if (isColumnHeader())
-        return reverseAriaRoleMap().get(enumToUnderlyingType(AccessibilityRole::ColumnHeader));
+        return reverseAriaRoleMap().get(std::to_underlying(AccessibilityRole::ColumnHeader));
 
     if (isRowHeader())
-        return reverseAriaRoleMap().get(enumToUnderlyingType(AccessibilityRole::RowHeader));
+        return reverseAriaRoleMap().get(std::to_underlying(AccessibilityRole::RowHeader));
 
-    return reverseAriaRoleMap().get(enumToUnderlyingType(role));
+    return reverseAriaRoleMap().get(std::to_underlying(role));
 }
 
 void AccessibilityObject::updateRole()

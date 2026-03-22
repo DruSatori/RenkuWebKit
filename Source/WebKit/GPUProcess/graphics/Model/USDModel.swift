@@ -26,15 +26,15 @@ import OSLog
 import WebKit
 import simd
 
-#if canImport(RealityCoreRenderer, _version: 9) && (os(macOS) || (os(iOS) && canImport(SwiftUI, _version: "8.0.36"))) && canImport(_USDKit_RealityKit)
+#if ENABLE_GPU_PROCESS_MODEL && canImport(RealityCoreRenderer, _version: 11) && compiler(>=6.2)
 @_weakLinked @_spi(UsdLoaderAPI) internal import _USDKit_RealityKit
-@_weakLinked @_spi(RealityCoreRendererAPI) internal import RealityKit
+@_spi(RealityCoreRendererAPI) import RealityKit
 @_weakLinked @_spi(RealityCoreTextureProcessingAPI) internal import RealityCoreTextureProcessing
 @_weakLinked internal import USDKit
 @_weakLinked @_spi(SwiftAPI) internal import DirectResource
 @_weakLinked internal import USDKit
 @_weakLinked internal import _USDKit_RealityKit
-@_weakLinked internal import RealityKit
+import RealityKit
 @_weakLinked @_spi(SGPrivate) internal import ShaderGraph
 @_weakLinked internal import RealityCoreDeformation
 
@@ -58,630 +58,8 @@ extension _USDKit_RealityKit._Proto_DeformationData_v1.SkinningData {
     internal func inverseBindPosesCompat() -> [simd_float4x4]
 }
 
-#if canImport(ShaderGraph, _version: 9999)
-extension RealityCoreRenderer._Proto_LowLevelRenderContext_v1 {
-    @_silgen_name(
-        "$s19RealityCoreRenderer16MaterialCompilerC24makeShaderGraphFunctionsyAA015_Proto_LowLevelD11Resource_v1C0gH6OutputV10Foundation4DataVSg_ScA_pSgYitYaKF"
-    )
-    internal func makeShaderGraphFunctions(
-        module shaderGraphModule: ShaderGraph.Module,
-        geometryModifier geometryModifierFunctionReference: ShaderGraph.FunctionReference?,
-        surfaceShader surfaceShaderFunctionReference: ShaderGraph.FunctionReference,
-        _ isolation: isolated (any Actor)?
-    ) async throws -> sending _Proto_LowLevelMaterialResource_v1.ShaderGraphOutput
-}
-
-private func toSGType(_ module: WKBridgeModule?) -> ShaderGraph.Module? {
-    guard let module else { return nil }
-
-    // Convert the WKBridgeModule to ShaderGraph.Module
-    // LIMITATION: ShaderGraph.Module's public initializer only accepts name and imports
-    // The typeDefinitions, functions, and graphs cannot be set via the public API
-    //
-    // This means converting a complete WKBridgeModule to ShaderGraph.Module will
-    // lose the typeDefinitions, functions, and graphs data.
-    //
-    // For a complete conversion, you may need to:
-    // 1. Use the materialSourceArchive approach (see commented code in updateMaterial)
-    // 2. Find an alternative ShaderGraph API that accepts all module components
-    // 3. Use a different serialization/deserialization approach
-
-    // Convert imports
-    let imports = module.imports.compactMap { toSGModuleReference($0) }
-
-    // Log warning if we're losing data
-    if !module.typeDefinitions.isEmpty || !module.functions.isEmpty || !module.graphs.isEmpty {
-        logError(
-            "WARNING: Converting WKBridgeModule to ShaderGraph.Module - losing \(module.typeDefinitions.count) type definitions, \(module.functions.count) functions, and \(module.graphs.count) graphs due to API limitations"
-        )
-    }
-
-    // Create the ShaderGraph.Module with available data only
-    return ShaderGraph.Module(module.name, imports: imports)
-}
-
-// Helper conversion functions for nested types
-private func toSGModuleReference(_ ref: WKBridgeModuleReference) -> ShaderGraph.ModuleReference? {
-    // Convert WKBridgeModuleReference to ShaderGraph.ModuleReference
-    guard let module = toSGType(ref.module) else { return nil }
-    return ShaderGraph.ModuleReference(module)
-}
-
-private func toSGTypeDefinition(_ typeDef: WKBridgeTypeDefinition) -> ShaderGraph.TypeDefinition? {
-    // TypeDefinition cannot be constructed - must be obtained from Module
-    // This conversion is not possible without a Module context
-    nil
-}
-
-private func toSGTypeReference(_ typeRef: WKBridgeTypeReference) -> ShaderGraph.TypeReference? {
-    // TypeReference cannot be constructed - must be obtained from TypeDefinition
-    // This conversion is not possible
-    nil
-}
-
-private func toSGStructMember(_ member: WKBridgeStructMember) -> ShaderGraph.TypeDefinition.StructMember? {
-    guard let type = toSGTypeReference(member.type) else { return nil }
-    return ShaderGraph.TypeDefinition.StructMember(member.name, type: type)
-}
-
-private func toSGEnumCase(_ enumCase: WKBridgeEnumCase) -> ShaderGraph.TypeDefinition.EnumCase? {
-    ShaderGraph.TypeDefinition.EnumCase(enumCase.name, value: enumCase.value)
-}
-
-private func toSGFunction(_ function: WKBridgeFunction) -> ShaderGraph.Function? {
-    // Function cannot be constructed - must be obtained from Module or created via addGraph
-    // This conversion is not possible
-    nil
-}
-
-private func toSGFunctionArgument(_ arg: WKBridgeFunctionArgument) -> ShaderGraph.Function.Argument? {
-    guard let type = toSGTypeReference(arg.type) else { return nil }
-    return ShaderGraph.Function.Argument(name: arg.name, type: type)
-}
-
-private func toSGModuleGraph(_ graph: WKBridgeModuleGraph) -> ShaderGraph.ModuleGraph? {
-    // ModuleGraph cannot be constructed - must be created via Module.addGraph()
-    // This conversion is not possible
-    nil
-}
-
-private func toSGNode(_ node: WKBridgeNode) -> ShaderGraph.ModuleGraph.Node? {
-    // Node cannot be constructed - created via ModuleGraph.insert()
-    // This conversion is not possible
-    nil
-}
-
-private func toSGNodeID(_ nodeID: WKBridgeNodeID) -> ShaderGraph.ModuleGraph.Node.ID? {
-    // Node.ID cannot be constructed - returned from ModuleGraph.insert()
-    // This conversion is not possible
-    nil
-}
-
-private func toSGNodeInstruction(_ instruction: WKBridgeNodeInstruction) -> ShaderGraph.ModuleGraph.Node.Instruction? {
-    // Convert WKBridgeNodeInstruction to ShaderGraph.ModuleGraph.Node.Instruction
-    // The instruction type determines which properties are used
-    switch instruction.type {
-    case .functionCall:
-        guard let functionCall = instruction.functionCall else { return nil }
-        return toSGNodeInstructionFromFunctionCall(functionCall)
-
-    case .functionConstant:
-        guard let constantName = instruction.constantName,
-            let literal = instruction.literal
-        else { return nil }
-        return toSGNodeInstructionFromFunctionConstant(name: constantName, literal: literal)
-
-    case .literal:
-        guard let literal = instruction.literal else { return nil }
-        return toSGNodeInstructionFromLiteral(literal)
-
-    case .argument:
-        guard let argumentName = instruction.argumentName else { return nil }
-        return toSGNodeInstructionFromArgument(argumentName)
-
-    case .element:
-        guard let elementType = instruction.elementType,
-            let elementName = instruction.elementName
-        else { return nil }
-        return toSGNodeInstructionFromElement(type: elementType, name: elementName)
-
-    @unknown default:
-        logError("Unknown WKBridgeNodeInstructionType: \(instruction.type.rawValue)")
-        return nil
-    }
-}
-
-private func toSGNodeInstructionFromFunctionCall(_ functionCall: WKBridgeFunctionCall) -> ShaderGraph.ModuleGraph.Node.Instruction? {
-    // Based on the test: .functionCall(.name("dot")) or .functionCall(.reference(fnRef))
-    switch functionCall.type {
-    case .name:
-        guard let name = functionCall.name else { return nil }
-        return .functionCall(.name(name))
-
-    case .reference:
-        guard let reference = functionCall.reference,
-            let sgRef = toSGType(reference)
-        else { return nil }
-        return .functionCall(.reference(sgRef))
-
-    @unknown default:
-        logError("Unknown WKBridgeFunctionCallType: \(functionCall.type.rawValue)")
-        return nil
-    }
-}
-
-private func toSGNodeInstructionFromFunctionConstant(name: String, literal: WKBridgeLiteral) -> ShaderGraph.ModuleGraph.Node.Instruction? {
-    // Based on the test: .functionConstant("dayCycleConstant", .int32(0))
-    guard let sgLiteral = toSGLiteral(literal) else { return nil }
-    return .functionConstant(name, sgLiteral)
-}
-
-private func toSGNodeInstructionFromLiteral(_ literal: WKBridgeLiteral) -> ShaderGraph.ModuleGraph.Node.Instruction? {
-    // Based on the test: .literal(.float3(SIMD3<Float>(1,0,1)))
-    guard let sgLiteral = toSGLiteral(literal) else { return nil }
-    return .literal(sgLiteral)
-}
-
-private func toSGNodeInstructionFromArgument(_ argumentName: String) -> ShaderGraph.ModuleGraph.Node.Instruction? {
-    // Based on the test: .argument("params")
-    .argument(argumentName)
-}
-
-private func toSGNodeInstructionFromElement(type: WKBridgeTypeReference, name: String) -> ShaderGraph.ModuleGraph.Node.Instruction? {
-    // Based on the test: .element(uniformsType, "vector")
-    guard let sgType = toSGTypeReference(type) else { return nil }
-    return .element(sgType, name)
-}
-
-private func toSGLiteral(_ literal: WKBridgeLiteral) -> ShaderGraph.Literal? {
-    // Convert WKBridgeLiteral to ShaderGraph.Literal
-    // ShaderGraph.Literal is an enum - we need to construct the appropriate case
-    let data = literal.archive.data.map { $0.uint32Value }
-
-    // Helper function to reconstruct different types from UInt32 array
-    func toFloat(_ value: UInt32) -> Float {
-        Float(bitPattern: value)
-    }
-
-    func toInt32(_ value: UInt32) -> Int32 {
-        Int32(bitPattern: value)
-    }
-
-    #if arch(arm64)
-    func toHalf(_ value: UInt32) -> Swift.Float16 {
-        Swift.Float16(bitPattern: UInt16(value))
-    }
-    #endif
-
-    // Reconstruct the literal based on its type
-    switch literal.type {
-    case .bool:
-        guard let first = data.first else { return nil }
-        return .bool(first != 0)
-
-    case .int32:
-        guard let first = data.first else { return nil }
-        return .int32(toInt32(first))
-
-    case .uInt32:
-        guard let first = data.first else { return nil }
-        return .uint32(first)
-
-    case .float:
-        guard let first = data.first else { return nil }
-        return .float(toFloat(first))
-
-    case .float2:
-        guard data.count >= 2 else { return nil }
-        return .float2(SIMD2(toFloat(data[0]), toFloat(data[1])))
-
-    case .float3:
-        guard data.count >= 3 else { return nil }
-        return .float3(SIMD3(toFloat(data[0]), toFloat(data[1]), toFloat(data[2])))
-
-    case .float4:
-        guard data.count >= 4 else { return nil }
-        return .float4(SIMD4(toFloat(data[0]), toFloat(data[1]), toFloat(data[2]), toFloat(data[3])))
-
-    #if arch(arm64)
-    case .half:
-        guard let first = data.first else { return nil }
-        return .half(toHalf(first))
-
-    case .half2:
-        guard data.count >= 2 else { return nil }
-        return .half2(SIMD2(toHalf(data[0]), toHalf(data[1])))
-
-    case .half3:
-        guard data.count >= 3 else { return nil }
-        return .half3(SIMD3(toHalf(data[0]), toHalf(data[1]), toHalf(data[2])))
-
-    case .half4:
-        guard data.count >= 4 else { return nil }
-        return .half4(SIMD4(toHalf(data[0]), toHalf(data[1]), toHalf(data[2]), toHalf(data[3])))
-    #endif
-
-    case .int2:
-        guard data.count >= 2 else { return nil }
-        return .int2(SIMD2(toInt32(data[0]), toInt32(data[1])))
-
-    case .int3:
-        guard data.count >= 3 else { return nil }
-        return .int3(SIMD3(toInt32(data[0]), toInt32(data[1]), toInt32(data[2])))
-
-    case .int4:
-        guard data.count >= 4 else { return nil }
-        return .int4(SIMD4(toInt32(data[0]), toInt32(data[1]), toInt32(data[2]), toInt32(data[3])))
-
-    case .uInt2:
-        guard data.count >= 2 else { return nil }
-        return .uint2(SIMD2(data[0], data[1]))
-
-    case .uInt3:
-        guard data.count >= 3 else { return nil }
-        return .uint3(SIMD3(data[0], data[1], data[2]))
-
-    case .uInt4:
-        guard data.count >= 4 else { return nil }
-        return .uint4(SIMD4(data[0], data[1], data[2], data[3]))
-
-    case .float2x2:
-        guard data.count >= 4 else { return nil }
-        return .float2x2(
-            SIMD2(toFloat(data[0]), toFloat(data[1])),
-            SIMD2(toFloat(data[2]), toFloat(data[3]))
-        )
-
-    case .float3x3:
-        guard data.count >= 9 else { return nil }
-        return .float3x3(
-            SIMD3(toFloat(data[0]), toFloat(data[1]), toFloat(data[2])),
-            SIMD3(toFloat(data[3]), toFloat(data[4]), toFloat(data[5])),
-            SIMD3(toFloat(data[6]), toFloat(data[7]), toFloat(data[8]))
-        )
-
-    case .float4x4:
-        guard data.count >= 16 else { return nil }
-        return .float4x4(
-            SIMD4(toFloat(data[0]), toFloat(data[1]), toFloat(data[2]), toFloat(data[3])),
-            SIMD4(toFloat(data[4]), toFloat(data[5]), toFloat(data[6]), toFloat(data[7])),
-            SIMD4(toFloat(data[8]), toFloat(data[9]), toFloat(data[10]), toFloat(data[11])),
-            SIMD4(toFloat(data[12]), toFloat(data[13]), toFloat(data[14]), toFloat(data[15]))
-        )
-
-    #if arch(arm64)
-    case .half2x2:
-        guard data.count >= 4 else { return nil }
-        return .half2x2(
-            SIMD2(toHalf(data[0]), toHalf(data[1])),
-            SIMD2(toHalf(data[2]), toHalf(data[3]))
-        )
-
-    case .half3x3:
-        guard data.count >= 9 else { return nil }
-        return .half3x3(
-            SIMD3(toHalf(data[0]), toHalf(data[1]), toHalf(data[2])),
-            SIMD3(toHalf(data[3]), toHalf(data[4]), toHalf(data[5])),
-            SIMD3(toHalf(data[6]), toHalf(data[7]), toHalf(data[8]))
-        )
-
-    case .half4x4:
-        guard data.count >= 16 else { return nil }
-        return .half4x4(
-            SIMD4(toHalf(data[0]), toHalf(data[1]), toHalf(data[2]), toHalf(data[3])),
-            SIMD4(toHalf(data[4]), toHalf(data[5]), toHalf(data[6]), toHalf(data[7])),
-            SIMD4(toHalf(data[8]), toHalf(data[9]), toHalf(data[10]), toHalf(data[11])),
-            SIMD4(toHalf(data[12]), toHalf(data[13]), toHalf(data[14]), toHalf(data[15]))
-        )
-    #endif
-
-    @unknown default:
-        logError("Unknown WKBridgeLiteralType: \(literal.type.rawValue)")
-        return nil
-    }
-}
-
-private func toSGGraphEdge(_ edge: WKBridgeGraphEdge) -> (ShaderGraph.ModuleGraph.Node.ID, ShaderGraph.ModuleGraph.Node.ID, String)? {
-    // ShaderGraph edges are tuples created via graph.connect()
-    // We cannot create them directly without a ModuleGraph context
-    // This conversion is not possible
-    nil
-}
-
-private func toSGType(_ functionRef: WKBridgeFunctionReference?) -> ShaderGraph.FunctionReference? {
-    guard let functionRef else { return nil }
-    return nil
-}
-
-// Conversion functions from ShaderGraph types to WKBridge types
-private func fromSGType(_ module: ShaderGraph.Module?) -> WKBridgeModule? {
-    guard let module else { return nil }
-
-    // Convert all nested types from ShaderGraph to WKBridge format
-    let imports = fromSGModuleReferenceArray(module.imports)
-    let typeDefinitions = fromSGTypeDefinitionArray(module.typeDefinitions)
-    let functions = fromSGFunctionArray(module.functions)
-    let graphs = fromSGModuleGraphArray(module.graphs)
-
-    return WKBridgeModule(
-        name: module.name,
-        imports: imports,
-        typeDefinitions: typeDefinitions,
-        functions: functions,
-        graphs: graphs
-    )
-}
-
-// Helper conversion functions from ShaderGraph to WKBridge types
-private func fromSGModuleReferenceArray(_ refs: [ShaderGraph.ModuleReference]) -> [WKBridgeModuleReference] {
-    refs.compactMap { fromSGModuleReference($0) }
-}
-
-private func fromSGModuleReference(_ ref: ShaderGraph.ModuleReference) -> WKBridgeModuleReference? {
-    guard let module = fromSGType(ref.module) else { return nil }
-    return WKBridgeModuleReference(module: module)
-}
-
-private func fromSGTypeDefinitionArray(_ typeDefs: [ShaderGraph.TypeDefinition]) -> [WKBridgeTypeDefinition] {
-    typeDefs.compactMap { fromSGTypeDefinition($0) }
-}
-
-private func fromSGTypeDefinition(_ typeDef: ShaderGraph.TypeDefinition) -> WKBridgeTypeDefinition? {
-    // TypeDefinition doesn't expose structMembers, enumCases, or structureType through public API
-    // The proper way to serialize/deserialize is using ModuleCoder
-    // For now, return nil to indicate this conversion is not supported
-    logError("Cannot convert ShaderGraph.TypeDefinition - use ModuleCoder for serialization")
-    return nil
-}
-
-private func fromSGTypeReference(_ typeRef: ShaderGraph.TypeReference) -> WKBridgeTypeReference? {
-    // TypeReference doesn't expose moduleName or typeDefIndex through public API
-    // The proper way to serialize/deserialize is using ModuleCoder
-    logError("Cannot convert ShaderGraph.TypeReference - use ModuleCoder for serialization")
-    return nil
-}
-
-private func fromSGStructMember(_ member: ShaderGraph.TypeDefinition.StructMember) -> WKBridgeStructMember? {
-    guard let type = fromSGTypeReference(member.type) else { return nil }
-    return WKBridgeStructMember(name: member.name, type: type)
-}
-
-private func fromSGEnumCase(_ enumCase: ShaderGraph.TypeDefinition.EnumCase) -> WKBridgeEnumCase? {
-    WKBridgeEnumCase(name: enumCase.name, value: enumCase.value)
-}
-
-private func fromSGFunctionArray(_ functions: [ShaderGraph.Function]) -> [WKBridgeFunction] {
-    functions.compactMap { fromSGFunction($0) }
-}
-
-private func fromSGFunction(_ function: ShaderGraph.Function) -> WKBridgeFunction? {
-    // Function doesn't expose kind or kindName through public API
-    // The proper way to serialize/deserialize is using ModuleCoder
-    logError("Cannot convert ShaderGraph.Function - use ModuleCoder for serialization")
-    return nil
-}
-
-private func fromSGFunctionArgument(_ arg: ShaderGraph.Function.Argument) -> WKBridgeFunctionArgument? {
-    guard let type = fromSGTypeReference(arg.type) else { return nil }
-    return WKBridgeFunctionArgument(name: arg.name, type: type)
-}
-
-private func fromSGModuleGraphArray(_ graphs: [ShaderGraph.ModuleGraph]) -> [WKBridgeModuleGraph] {
-    graphs.compactMap { fromSGModuleGraph($0) }
-}
-
-private func fromSGModuleGraph(_ graph: ShaderGraph.ModuleGraph) -> WKBridgeModuleGraph? {
-    // ModuleGraph doesn't expose index property through public API
-    // The proper way to serialize/deserialize is using ModuleCoder
-    logError("Cannot convert ShaderGraph.ModuleGraph - use ModuleCoder for serialization")
-    return nil
-}
-
-private func fromSGNode(_ node: ShaderGraph.ModuleGraph.Node) -> WKBridgeNode? {
-    // Node doesn't expose identifier property through public API
-    // The proper way to serialize/deserialize is using ModuleCoder
-    logError("Cannot convert ShaderGraph.ModuleGraph.Node - use ModuleCoder for serialization")
-    return nil
-}
-
-private func fromSGNodeID(_ nodeID: ShaderGraph.ModuleGraph.Node.ID) -> WKBridgeNodeID? {
-    // Node.ID doesn't expose value property through public API
-    // The proper way to serialize/deserialize is using ModuleCoder
-    logError("Cannot convert ShaderGraph.ModuleGraph.Node.ID - use ModuleCoder for serialization")
-    return nil
-}
-
-private func fromSGNodeInstruction(_ instruction: ShaderGraph.ModuleGraph.Node.Instruction) -> WKBridgeNodeInstruction? {
-    // Convert ShaderGraph.ModuleGraph.Node.Instruction to WKBridgeNodeInstruction
-    // Based on the test example, Instruction is an enum with cases:
-    // .functionCall(FunctionCall), .literal(Literal), .argument(String), .element(TypeReference, String), .functionConstant(String, Literal)
-    switch instruction {
-    case .functionCall(let call):
-        // FunctionCall is itself an enum with .name(String) or .reference(FunctionReference)
-        switch call {
-        case .name(let name):
-            let functionCall = WKBridgeFunctionCall(name: name)
-            return WKBridgeNodeInstruction(functionCall: functionCall)
-        case .reference(let ref):
-            guard let webRef = fromSGType(ref) else { return nil }
-            let functionCall = WKBridgeFunctionCall(reference: webRef)
-            return WKBridgeNodeInstruction(functionCall: functionCall)
-        @unknown default:
-            fatalError("unexpecetd value contained in call")
-        }
-
-    case .functionConstant(let name, let literal):
-        guard let webLiteral = fromSGLiteral(literal) else { return nil }
-        return WKBridgeNodeInstruction(functionConstant: name, literal: webLiteral)
-
-    case .literal(let literal):
-        guard let webLiteral = fromSGLiteral(literal) else { return nil }
-        return WKBridgeNodeInstruction(literal: webLiteral)
-
-    case .argument(let argumentName):
-        return WKBridgeNodeInstruction(argument: argumentName)
-
-    case .element(let type, let name):
-        guard let webType = fromSGTypeReference(type) else { return nil }
-        return WKBridgeNodeInstruction(elementType: webType, elementName: name)
-    @unknown default:
-        fatalError("unexpecetd value contained in instruction")
-    }
-}
-
-private func fromSGLiteral(_ literal: ShaderGraph.Literal) -> WKBridgeLiteral? {
-    // Convert ShaderGraph.Literal to WKBridgeLiteral
-    // ShaderGraph.Literal is an enum with associated values
-    // We need to pattern match each case and convert to WKBridgeLiteral format
-    let (literalType, data): (WKBridgeLiteralType, [UInt32])
-
-    switch literal {
-    case .bool(let value):
-        literalType = .bool
-        data = [value ? 1 : 0]
-
-    case .int32(let value):
-        literalType = .int32
-        data = [UInt32(bitPattern: value)]
-
-    case .uint32(let value):
-        literalType = .uInt32
-        data = [value]
-
-    case .float(let value):
-        literalType = .float
-        data = [value.bitPattern]
-
-    case .float2(let value):
-        literalType = .float2
-        data = [value.x.bitPattern, value.y.bitPattern]
-
-    case .float3(let value):
-        literalType = .float3
-        data = [value.x.bitPattern, value.y.bitPattern, value.z.bitPattern]
-
-    case .float4(let value):
-        literalType = .float4
-        data = [value.x.bitPattern, value.y.bitPattern, value.z.bitPattern, value.w.bitPattern]
-
-    #if arch(arm64)
-    case .half(let value):
-        literalType = .half
-        data = [UInt32(value.bitPattern)]
-
-    case .half2(let value):
-        literalType = .half2
-        data = [UInt32(value.x.bitPattern), UInt32(value.y.bitPattern)]
-
-    case .half3(let value):
-        literalType = .half3
-        data = [UInt32(value.x.bitPattern), UInt32(value.y.bitPattern), UInt32(value.z.bitPattern)]
-
-    case .half4(let value):
-        literalType = .half4
-        data = [UInt32(value.x.bitPattern), UInt32(value.y.bitPattern), UInt32(value.z.bitPattern), UInt32(value.w.bitPattern)]
-    #endif
-
-    case .int2(let value):
-        literalType = .int2
-        data = [UInt32(bitPattern: value.x), UInt32(bitPattern: value.y)]
-
-    case .int3(let value):
-        literalType = .int3
-        data = [UInt32(bitPattern: value.x), UInt32(bitPattern: value.y), UInt32(bitPattern: value.z)]
-
-    case .int4(let value):
-        literalType = .int4
-        data = [UInt32(bitPattern: value.x), UInt32(bitPattern: value.y), UInt32(bitPattern: value.z), UInt32(bitPattern: value.w)]
-
-    case .uint2(let value):
-        literalType = .uInt2
-        data = [value.x, value.y]
-
-    case .uint3(let value):
-        literalType = .uInt3
-        data = [value.x, value.y, value.z]
-
-    case .uint4(let value):
-        literalType = .uInt4
-        data = [value.x, value.y, value.z, value.w]
-
-    case .float2x2(let col0, let col1):
-        literalType = .float2x2
-        data = [col0.x.bitPattern, col0.y.bitPattern, col1.x.bitPattern, col1.y.bitPattern]
-
-    case .float3x3(let col0, let col1, let col2):
-        literalType = .float3x3
-        data = [
-            col0.x.bitPattern, col0.y.bitPattern, col0.z.bitPattern,
-            col1.x.bitPattern, col1.y.bitPattern, col1.z.bitPattern,
-            col2.x.bitPattern, col2.y.bitPattern, col2.z.bitPattern,
-        ]
-
-    case .float4x4(let col0, let col1, let col2, let col3):
-        literalType = .float4x4
-        data = [
-            col0.x.bitPattern, col0.y.bitPattern, col0.z.bitPattern, col0.w.bitPattern,
-            col1.x.bitPattern, col1.y.bitPattern, col1.z.bitPattern, col1.w.bitPattern,
-            col2.x.bitPattern, col2.y.bitPattern, col2.z.bitPattern, col2.w.bitPattern,
-            col3.x.bitPattern, col3.y.bitPattern, col3.z.bitPattern, col3.w.bitPattern,
-        ]
-
-    #if arch(arm64)
-    case .half2x2(let col0, let col1):
-        literalType = .half2x2
-        data = [
-            UInt32(col0.x.bitPattern), UInt32(col0.y.bitPattern),
-            UInt32(col1.x.bitPattern), UInt32(col1.y.bitPattern),
-        ]
-
-    case .half3x3(let col0, let col1, let col2):
-        literalType = .half3x3
-        data = [
-            UInt32(col0.x.bitPattern), UInt32(col0.y.bitPattern), UInt32(col0.z.bitPattern),
-            UInt32(col1.x.bitPattern), UInt32(col1.y.bitPattern), UInt32(col1.z.bitPattern),
-            UInt32(col2.x.bitPattern), UInt32(col2.y.bitPattern), UInt32(col2.z.bitPattern),
-        ]
-
-    case .half4x4(let col0, let col1, let col2, let col3):
-        literalType = .half4x4
-        data = [
-            UInt32(col0.x.bitPattern), UInt32(col0.y.bitPattern), UInt32(col0.z.bitPattern), UInt32(col0.w.bitPattern),
-            UInt32(col1.x.bitPattern), UInt32(col1.y.bitPattern), UInt32(col1.z.bitPattern), UInt32(col1.w.bitPattern),
-            UInt32(col2.x.bitPattern), UInt32(col2.y.bitPattern), UInt32(col2.z.bitPattern), UInt32(col2.w.bitPattern),
-            UInt32(col3.x.bitPattern), UInt32(col3.y.bitPattern), UInt32(col3.z.bitPattern), UInt32(col3.w.bitPattern),
-        ]
-    #endif
-
-    @unknown default:
-        logError("Unknown ShaderGraph.Literal case")
-        return nil
-    }
-
-    // Convert UInt32 array to NSNumber array
-    let nsData = data.map { NSNumber(value: $0) }
-
-    return WKBridgeLiteral(type: literalType, data: nsData)
-}
-
-private func fromSGGraphEdge(_ edge: (ShaderGraph.ModuleGraph.Node.ID, ShaderGraph.ModuleGraph.Node.ID, String)) -> WKBridgeGraphEdge? {
-    guard let source = fromSGNodeID(edge.0) else { return nil }
-    guard let destination = fromSGNodeID(edge.1) else { return nil }
-    return WKBridgeGraphEdge(source: source, destination: destination, argument: edge.2)
-}
-
-private func fromSGType(_ functionRef: ShaderGraph.FunctionReference?) -> WKBridgeFunctionReference? {
-    guard let functionRef else { return nil }
-    #if canImport(RealityCoreRenderer, _version: 9)
-    return WKBridgeFunctionReference(moduleName: functionRef.module, functionIndex: 0)
-    #else
-    return WKBridgeFunctionReference(moduleName: "functionRef.module", functionIndex: 0)
-    #endif
-}
-#endif
-
 extension MTLCaptureDescriptor {
-    fileprivate convenience init(from device: MTLDevice?) {
+    fileprivate convenience init(from device: (any MTLDevice)?) {
         self.init()
 
         captureObject = device
@@ -696,66 +74,13 @@ extension MTLCaptureDescriptor {
     }
 }
 
-private func mapSemantic(_ semantic: Int) -> _Proto_LowLevelMeshResource_v1.VertexSemantic {
-    switch semantic {
-    case 0: .position
-    case 1: .color
-    case 2: .normal
-    case 3: .tangent
-    case 4: .bitangent
-    case 5: .uv0
-    case 6: .uv1
-    case 7: .uv2
-    case 8: .uv3
-    case 9: .uv4
-    case 10: .uv5
-    case 11: .uv6
-    case 12: .uv7
-    case 13: .unspecified
-    default: .unspecified
-    }
-}
-
-extension _Proto_LowLevelMeshResource_v1.Descriptor {
-    nonisolated static func fromLlmDescriptor(_ llmDescriptor: WKBridgeMeshDescriptor) -> Self {
-        var descriptor = Self.init()
-        descriptor.vertexCapacity = Int(llmDescriptor.vertexCapacity)
-        descriptor.vertexAttributes = llmDescriptor.vertexAttributes.map { attribute in
-            .init(
-                semantic: mapSemantic(attribute.semantic),
-                format: MTLVertexFormat(rawValue: UInt(attribute.format)) ?? .invalid,
-                layoutIndex: attribute.layoutIndex,
-                offset: attribute.offset
-            )
-        }
-        descriptor.vertexLayouts = llmDescriptor.vertexLayouts.map { layout in
-            .init(bufferIndex: layout.bufferIndex, bufferOffset: layout.bufferOffset, bufferStride: layout.bufferStride)
-        }
-        descriptor.indexCapacity = llmDescriptor.indexCapacity
-        descriptor.indexType = llmDescriptor.indexType
-
-        return descriptor
-    }
-}
-
-private func isNonZero(value: Float) -> Bool {
-    abs(value) > Float.ulpOfOne
-}
-
-private func isNonZero(_ vector: simd_float4) -> Bool {
-    isNonZero(value: vector[0]) || isNonZero(value: vector[1]) || isNonZero(value: vector[2]) || isNonZero(value: vector[3])
-}
-
-private func isNonZero(matrix: simd_float4x4) -> Bool {
-    isNonZero(_: matrix.columns.0) || isNonZero(_: matrix.columns.1) || isNonZero(_: matrix.columns.2) || isNonZero(_: matrix.columns.3)
-}
-
 private func makeMTLTextureFromImageAsset(
     _ imageAsset: WKBridgeImageAsset,
-    device: MTLDevice,
+    device: any MTLDevice,
     generateMips: Bool,
+    memoryOwner: task_id_token_t,
     overridePixelFormat: Bool = false
-) -> MTLTexture? {
+) -> (any MTLTexture)? {
     guard let imageAssetData = imageAsset.data else {
         logError("no image data")
         return nil
@@ -806,11 +131,11 @@ private func makeMTLTextureFromImageAsset(
         logError("failed to device.makeTexture")
         return nil
     }
+    mtlTexture.__setOwnerWithIdentity(memoryOwner)
 
     let bytesPerRow = imageAsset.width * imageAsset.bytesPerPixel
     let bytesPerImage = bytesPerRow * imageAsset.height
 
-#if compiler(>=6.2)
     unsafe imageAssetData.bytes.withUnsafeBytes { textureBytes in
         guard let textureBytesBaseAddress = textureBytes.baseAddress else {
             return
@@ -829,36 +154,17 @@ private func makeMTLTextureFromImageAsset(
             )
         }
     }
-#else
-    imageAssetData.bytes.withUnsafeBytes { textureBytes in
-        guard let textureBytesBaseAddress = textureBytes.baseAddress else {
-            return
-        }
-        for face in 0..<sliceCount {
-            let offset = face * bytesPerImage
-            let facePointer = textureBytesBaseAddress.advanced(by: offset)
-
-            mtlTexture.replace(
-                region: MTLRegionMake2D(0, 0, imageAsset.width, imageAsset.height),
-                mipmapLevel: 0,
-                slice: face,
-                withBytes: facePointer,
-                bytesPerRow: bytesPerRow,
-                bytesPerImage: bytesPerImage
-            )
-        }
-    }
-#endif
 
     return mtlTexture
 }
 
 private func makeTextureFromImageAsset(
     _ imageAsset: WKBridgeImageAsset,
-    device: MTLDevice,
-    renderContext: _Proto_LowLevelRenderContext_v1,
-    commandQueue: MTLCommandQueue,
+    device: any MTLDevice,
+    renderContext: any _Proto_LowLevelRenderContext_v1,
+    commandQueue: any MTLCommandQueue,
     generateMips: Bool,
+    memoryOwner: task_id_token_t,
     overridePixelFormat: Bool,
     swizzle: MTLTextureSwizzleChannels = .init(red: .red, green: .green, blue: .blue, alpha: .alpha)
 ) -> _Proto_LowLevelTextureResource_v1? {
@@ -867,6 +173,7 @@ private func makeTextureFromImageAsset(
             imageAsset,
             device: device,
             generateMips: generateMips,
+            memoryOwner: memoryOwner,
             overridePixelFormat: overridePixelFormat
         )
     else {
@@ -899,8 +206,8 @@ private func makeTextureFromImageAsset(
 }
 
 private func makeParameters(
-    for function: _Proto_LowLevelMaterialResource_v1.Function?,
-    renderContext: _Proto_LowLevelRenderContext_v1,
+    for function: (any _Proto_LowLevelMaterialResource_v1.Function)?,
+    renderContext: any _Proto_LowLevelRenderContext_v1,
     textureResources: [String: _Proto_LowLevelTextureResource_v1]
 ) throws -> _Proto_LowLevelArgumentTable_v1? {
     guard let function else { return nil }
@@ -939,11 +246,11 @@ extension Logger {
     fileprivate static let modelGPU = Logger(subsystem: "com.apple.WebKit", category: "model")
 }
 
-private func logError(_ error: String) {
+internal func logError(_ error: String) {
     Logger.modelGPU.error("\(error)")
 }
 
-private func logInfo(_ info: String) {
+internal func logInfo(_ info: String) {
     Logger.modelGPU.info("\(info)")
 }
 
@@ -957,64 +264,44 @@ extension simd_float4x4 {
     }
 }
 
-private class RenderTargetWrapper {
-    var descriptor: _Proto_LowLevelRenderTarget_v1.Descriptor?
-}
-
 @objc
 @implementation
 extension WKBridgeUSDConfiguration {
     @nonobjc
-    fileprivate let device: MTLDevice
+    fileprivate let device: any MTLDevice
     @nonobjc
     fileprivate let appRenderer: Renderer
     @nonobjc
-    fileprivate final var commandQueue: MTLCommandQueue {
+    fileprivate final var commandQueue: any MTLCommandQueue {
         get { appRenderer.commandQueue }
     }
     @nonobjc
-    fileprivate final var renderer: _Proto_LowLevelRenderContext_v1 {
+    fileprivate final var renderer: _Proto_LowLevelRenderer_v1 {
+        get {
+            // FIXME: https://bugs.webkit.org/show_bug.cgi?id=305857
+            // swift-format-ignore: NeverForceUnwrap
+            appRenderer.renderer!
+        }
+    }
+    @nonobjc
+    fileprivate final var renderContext: any _Proto_LowLevelRenderContext_v1 {
         get {
             // FIXME: https://bugs.webkit.org/show_bug.cgi?id=305857
             // swift-format-ignore: NeverForceUnwrap
             appRenderer.renderContext!
         }
-    }
-    @nonobjc
-    fileprivate final var renderWorkload: _Proto_LowLevelCameraRenderWorkload_v1 {
-        get {
-            // FIXME: https://bugs.webkit.org/show_bug.cgi?id=305857
-            // swift-format-ignore: NeverForceUnwrap
-            appRenderer.renderWorkload!
-        }
-    }
-    @nonobjc
-    fileprivate final var renderContext: _Proto_LowLevelRenderContext_v1 {
-        get {
-            // FIXME: https://bugs.webkit.org/show_bug.cgi?id=305857
-            // swift-format-ignore: NeverForceUnwrap
-            appRenderer.renderContext!
-        }
-    }
-    @nonobjc
-    fileprivate let renderTargetWrapper = RenderTargetWrapper()
-    @nonobjc
-    fileprivate final var renderTarget: _Proto_LowLevelRenderTarget_v1.Descriptor {
-        get {
-            // FIXME: https://bugs.webkit.org/show_bug.cgi?id=305857
-            // swift-format-ignore: NeverForceUnwrap
-            renderTargetWrapper.descriptor!
-        }
-        set { renderTargetWrapper.descriptor = newValue }
     }
 
-    @objc(initWithDevice:)
-    init(device: MTLDevice) {
-        let renderTarget = _Proto_LowLevelRenderTarget_v1.Descriptor.texture(color: .bgra8Unorm_srgb, sampleCount: 4)
-        self.renderTargetWrapper.descriptor = renderTarget
+    @nonobjc
+    fileprivate final var renderTarget: _Proto_LowLevelRenderTarget_v1.Descriptor {
+        get { appRenderer.renderTargetDescriptor }
+    }
+
+    @objc
+    init(device: any MTLDevice, memoryOwner: task_id_token_t) {
         self.device = device
         do {
-            self.appRenderer = try Renderer(device: device)
+            self.appRenderer = try Renderer(device: device, memoryOwner: memoryOwner)
         } catch {
             fatalError("Exception creating renderer \(error)")
         }
@@ -1023,115 +310,10 @@ extension WKBridgeUSDConfiguration {
     @objc(createMaterialCompiler:)
     func createMaterialCompiler() async {
         do {
-            try await self.appRenderer.createMaterialCompiler(renderTargetDescriptor: .texture(color: .bgra8Unorm_srgb, sampleCount: 4))
+            try await self.appRenderer.createMaterialCompiler(colorPixelFormat: .bgra8Unorm_srgb, rasterSampleCount: 4)
         } catch {
             fatalError("Exception creating renderer \(error)")
         }
-    }
-}
-
-extension WKBridgeReceiver {
-    fileprivate func configureDeformation(
-        identifier: _Proto_ResourceId,
-        deformationData: WKBridgeDeformationData,
-        commandBuffer: MTLCommandBuffer
-    ) {
-        var deformers: [_Proto_LowLevelDeformerDescription_v1] = []
-
-        if let skinningData = deformationData.skinningData {
-            let skinningDeformer = skinningData.makeDeformerDescription(device: self.device)
-            deformers.append(skinningDeformer)
-        }
-
-        // FIXME: https://bugs.webkit.org/show_bug.cgi?id=305857
-        // swift-format-ignore: NeverForceUnwrap
-        let meshResource = meshResources[identifier]!
-
-        var inputMeshDescription: _Proto_LowLevelDeformationDescription_v1.MeshDescription?
-        if self.meshResourceToDeformationContext[identifier] == nil {
-            // FIXME: https://bugs.webkit.org/show_bug.cgi?id=305857
-            // swift-format-ignore: NeverForceUnwrap
-            let vertexPositionsBuffer = meshResource.readVertices(at: 1, using: commandBuffer)!
-            // FIXME: https://bugs.webkit.org/show_bug.cgi?id=305857
-            // swift-format-ignore: NeverForceUnwrap
-            let inputPositionsBuffer = device.makeBuffer(length: vertexPositionsBuffer.length, options: .storageModeShared)!
-
-            // Copy data from vertexPositionsBuffer to inputPositionsBuffer
-            // FIXME: https://bugs.webkit.org/show_bug.cgi?id=305857
-            // swift-format-ignore: NeverForceUnwrap
-            let blitEncoder = commandBuffer.makeBlitCommandEncoder()!
-            blitEncoder.copy(
-                from: vertexPositionsBuffer,
-                sourceOffset: 0,
-                to: inputPositionsBuffer,
-                destinationOffset: 0,
-                size: vertexPositionsBuffer.length
-            )
-            blitEncoder.endEncoding()
-
-            // FIXME: https://bugs.webkit.org/show_bug.cgi?id=305857
-            // swift-format-ignore: NeverForceUnwrap
-            let inputPositions = _Proto_LowLevelDeformationDescription_v1.Buffer.make(
-                inputPositionsBuffer,
-                offset: 0,
-                occupiedLength: inputPositionsBuffer.length,
-                elementType: .float3
-            )!
-            inputMeshDescription = _Proto_LowLevelDeformationDescription_v1.MeshDescription(descriptions: [
-                _Proto_LowLevelDeformationDescription_v1.SemanticBuffer(.position, inputPositions)
-            ])
-        } else {
-            // FIXME: https://bugs.webkit.org/show_bug.cgi?id=305857
-            // swift-format-ignore: NeverForceUnwrap
-            inputMeshDescription = self.meshResourceToDeformationContext[identifier]!.description.input
-        }
-
-        guard let inputMeshDescription else {
-            logError("inputMeshDescription is unexpectedly nil")
-            return
-        }
-
-        // FIXME: https://bugs.webkit.org/show_bug.cgi?id=305857
-        // swift-format-ignore: NeverForceUnwrap
-        let outputPositionsBuffer = meshResource.replaceVertices(at: 1, using: commandBuffer)!
-        // FIXME: https://bugs.webkit.org/show_bug.cgi?id=305857
-        // swift-format-ignore: NeverForceUnwrap
-        let outputPositions = _Proto_LowLevelDeformationDescription_v1.Buffer.make(
-            outputPositionsBuffer,
-            offset: 0,
-            occupiedLength: outputPositionsBuffer.length,
-            elementType: .float3
-        )!
-
-        let outputMeshDescription = _Proto_LowLevelDeformationDescription_v1.MeshDescription(descriptions: [
-            _Proto_LowLevelDeformationDescription_v1.SemanticBuffer(.position, outputPositions)
-        ])
-
-        guard
-            let deformationDescription =
-                try? _Proto_LowLevelDeformationDescription_v1.make(
-                    input: inputMeshDescription,
-                    deformers: deformers,
-                    output: outputMeshDescription
-                )
-                .get()
-        else {
-            logError("_Proto_LowLevelDeformationDescription_v1.make failed unexpectedly")
-            return
-        }
-
-        // FIXME: https://bugs.webkit.org/show_bug.cgi?id=305857
-        // swift-format-ignore: NeverForceUnwrap
-        guard let deformation = try? self.deformationSystem.make(description: deformationDescription).get() else {
-            logError("deformationSystem.make failed unexpectedly")
-            return
-        }
-
-        self.meshResourceToDeformationContext[identifier] = DeformationContext.init(
-            deformation: deformation,
-            description: deformationDescription,
-            dirty: true
-        )
     }
 }
 
@@ -1139,16 +321,16 @@ extension WKBridgeReceiver {
 @implementation
 extension WKBridgeReceiver {
     @nonobjc
-    fileprivate let device: MTLDevice
+    fileprivate let device: any MTLDevice
     @nonobjc
     fileprivate let textureProcessingContext: _Proto_LowLevelTextureProcessingContext_v1
     @nonobjc
-    fileprivate let commandQueue: MTLCommandQueue
+    fileprivate let commandQueue: any MTLCommandQueue
 
     @nonobjc
-    fileprivate let renderContext: _Proto_LowLevelRenderContext_v1
+    fileprivate let renderContext: any _Proto_LowLevelRenderContext_v1
     @nonobjc
-    fileprivate let renderWorkload: _Proto_LowLevelCameraRenderWorkload_v1
+    fileprivate let renderer: _Proto_LowLevelRenderer_v1
     @nonobjc
     fileprivate let appRenderer: Renderer
     @nonobjc
@@ -1159,15 +341,8 @@ extension WKBridgeReceiver {
     fileprivate var lightingArgumentBuffer: _Proto_LowLevelArgumentTable_v1?
 
     @nonobjc
-    private let renderTargetWrapper = RenderTargetWrapper()
-    @nonobjc
-    private final var renderTarget: _Proto_LowLevelRenderTarget_v1.Descriptor {
-        get {
-            // FIXME: https://bugs.webkit.org/show_bug.cgi?id=305857
-            // swift-format-ignore: NeverForceUnwrap
-            renderTargetWrapper.descriptor!
-        }
-        set { renderTargetWrapper.descriptor = newValue }
+    fileprivate final var renderTarget: _Proto_LowLevelRenderTarget_v1.Descriptor {
+        get { appRenderer.renderTargetDescriptor }
     }
     @nonobjc
     fileprivate var meshInstancePlainArray: [_Proto_LowLevelMeshInstance_v1?]
@@ -1200,6 +375,9 @@ extension WKBridgeReceiver {
         let resource: _Proto_LowLevelMaterialResource_v1
         let geometryArguments: _Proto_LowLevelArgumentTable_v1?
         let surfaceArguments: _Proto_LowLevelArgumentTable_v1?
+        #if canImport(RealityCoreRenderer, _version: 9999)
+        let blending: _Proto_LowLevelMaterialResource_v1.ShaderGraphOutput.Blending
+        #endif
     }
     @nonobjc
     fileprivate var materialsAndParams: [_Proto_ResourceId: Material] = [:]
@@ -1215,19 +393,23 @@ extension WKBridgeReceiver {
     @nonobjc
     fileprivate var dontCaptureAgain: Bool = false
 
+    @nonobjc
+    fileprivate final var memoryOwner: task_id_token_t {
+        appRenderer.memoryOwner
+    }
+
     init(
         configuration: WKBridgeUSDConfiguration,
         diffuseAsset: WKBridgeImageAsset,
         specularAsset: WKBridgeImageAsset
     ) throws {
         self.renderContext = configuration.renderContext
-        self.renderWorkload = configuration.renderWorkload
+        self.renderer = configuration.renderer
         self.appRenderer = configuration.appRenderer
         self.device = configuration.device
         self.textureProcessingContext = _Proto_LowLevelTextureProcessingContext_v1(device: configuration.device)
         self.commandQueue = configuration.commandQueue
         self.deformationSystem = try _Proto_LowLevelDeformationSystem_v1.make(configuration.device, configuration.commandQueue).get()
-        self.renderTargetWrapper.descriptor = configuration.renderTargetWrapper.descriptor
         modelTransform = matrix_identity_float4x4
         modelDistance = 1.0
         self.meshInstancePlainArray = []
@@ -1240,6 +422,7 @@ extension WKBridgeReceiver {
                 renderContext: renderContext,
                 commandQueue: configuration.commandQueue,
                 generateMips: true,
+                memoryOwner: configuration.appRenderer.memoryOwner,
                 overridePixelFormat: false,
                 swizzle: .init(red: .red, green: .red, blue: .red, alpha: .one)
             )
@@ -1253,6 +436,7 @@ extension WKBridgeReceiver {
                 renderContext: renderContext,
                 commandQueue: configuration.commandQueue,
                 generateMips: true,
+                memoryOwner: configuration.appRenderer.memoryOwner,
                 overridePixelFormat: false,
                 swizzle: .init(red: .red, green: .red, blue: .red, alpha: .one)
             )
@@ -1274,23 +458,16 @@ extension WKBridgeReceiver {
     }
 
     @objc(renderWithTexture:)
-    func render(with texture: MTLTexture) {
+    func render(with texture: any MTLTexture) {
         for (identifier, meshes) in meshToMeshInstances {
             let originalTransforms = meshTransforms[identifier]
             // FIXME: https://bugs.webkit.org/show_bug.cgi?id=305857
             // swift-format-ignore: NeverForceUnwrap
-            let angle: Float = 0.707
-            let rotationY90 = simd_float4x4(
-                simd_float4(angle, 0, angle, 0), // column 0
-                simd_float4(0, 1, 0, 0), // column 1
-                simd_float4(-angle, 0, angle, 0), // column 2
-                simd_float4(0, 0, 0, 1) // column 3
-            )
 
             for (index, meshInstance) in meshes.enumerated() {
                 // FIXME: https://bugs.webkit.org/show_bug.cgi?id=305857
                 // swift-format-ignore: NeverForceUnwrap
-                let computedTransform = modelTransform * rotationY90 * originalTransforms![index]
+                let computedTransform = modelTransform * originalTransforms![index]
                 meshInstance.setTransform(.single(computedTransform))
             }
         }
@@ -1359,6 +536,7 @@ extension WKBridgeReceiver {
             renderContext: renderContext,
             commandQueue: commandQueue,
             generateMips: true,
+            memoryOwner: self.memoryOwner,
             overridePixelFormat: false
         ) {
             textureResources[textureHash] = textureResource
@@ -1377,21 +555,21 @@ extension WKBridgeReceiver {
                 return
             }
 
-            let shaderGraphFunctions = try await renderContext.makeShaderGraphFunctions(data.materialGraph)
+            let shaderGraphOutput = try await renderContext.makeShaderGraphFunctions(data.materialGraph)
 
             let geometryArguments = try makeParameters(
-                for: shaderGraphFunctions.geometryModifier,
+                for: shaderGraphOutput.geometryModifier,
                 renderContext: renderContext,
                 textureResources: textureResources
             )
             let surfaceArguments = try makeParameters(
-                for: shaderGraphFunctions.surfaceShader,
+                for: shaderGraphOutput.surfaceShader,
                 renderContext: renderContext,
                 textureResources: textureResources
             )
 
-            let geometryModifier = shaderGraphFunctions.geometryModifier ?? renderContext.makeDefaultGeometryModifier()
-            let surfaceShader = shaderGraphFunctions.surfaceShader
+            let geometryModifier = shaderGraphOutput.geometryModifier ?? renderContext.makeDefaultGeometryModifier()
+            let surfaceShader = shaderGraphOutput.surfaceShader
             let materialResource = try await renderContext.makeMaterialResource(
                 descriptor: .init(
                     geometry: geometryModifier,
@@ -1399,11 +577,20 @@ extension WKBridgeReceiver {
                     lighting: lightingFunction
                 )
             )
+            #if canImport(RealityCoreRenderer, _version: 9999)
+            materialsAndParams[identifier] = .init(
+                resource: materialResource,
+                geometryArguments: geometryArguments,
+                surfaceArguments: surfaceArguments,
+                blending: shaderGraphOutput.blending
+            )
+            #else
             materialsAndParams[identifier] = .init(
                 resource: materialResource,
                 geometryArguments: geometryArguments,
                 surfaceArguments: surfaceArguments
             )
+            #endif
         } catch {
             logError("updateMaterial failed \(error)")
         }
@@ -1520,9 +707,6 @@ extension WKBridgeReceiver {
                         for partIndex in 0..<partCount {
                             // FIXME: https://bugs.webkit.org/show_bug.cgi?id=305857
                             // swift-format-ignore: NeverForceUnwrap
-                            let meshInstance = meshToMeshInstances[identifier]![instanceIndex * data.parts.count + partIndex]
-                            // FIXME: https://bugs.webkit.org/show_bug.cgi?id=305857
-                            // swift-format-ignore: NeverForceUnwrap
                             meshTransforms[identifier]![instanceIndex * data.parts.count + partIndex] = instanceTransform
                         }
                     }
@@ -1556,7 +740,14 @@ extension WKBridgeReceiver {
     @objc
     func setEnvironmentMap(_ imageAsset: WKBridgeImageAsset) {
         do {
-            guard let mtlTextureEquirectangular = makeMTLTextureFromImageAsset(imageAsset, device: device, generateMips: true) else {
+            guard
+                let mtlTextureEquirectangular = makeMTLTextureFromImageAsset(
+                    imageAsset,
+                    device: device,
+                    generateMips: true,
+                    memoryOwner: self.memoryOwner
+                )
+            else {
                 fatalError("Could not make metal texture from environment asset data")
             }
 
@@ -1566,6 +757,7 @@ extension WKBridgeReceiver {
             // FIXME: https://bugs.webkit.org/show_bug.cgi?id=305857
             // swift-format-ignore: NeverForceUnwrap
             let cubeMTLTexture = self.device.makeTexture(descriptor: cubeMTLTextureDescriptor)!
+            cubeMTLTexture.__setOwnerWithIdentity(self.memoryOwner)
 
             let diffuseMTLTextureDescriptor = try self.textureProcessingContext.createImageBasedLightDiffuseDescriptor(
                 fromCube: cubeMTLTexture
@@ -1668,7 +860,7 @@ private func webUpdateMeshRequestFromUpdateMeshRequest(
     )
 }
 
-nonisolated func webUpdateMaterialRequestFromUpdateMaterialRequest(
+func webUpdateMaterialRequestFromUpdateMaterialRequest(
     _ request: _Proto_MaterialDataUpdate_v1
 ) -> WKBridgeUpdateMaterial {
     WKBridgeUpdateMaterial(
@@ -1701,7 +893,7 @@ final class USDModelLoader: _Proto_UsdStageSession_v1.Delegate {
 
     init(objcInstance: WKBridgeModelLoader) {
         objcLoader = objcInstance
-        usdLoader = _Proto_UsdStageSession_v1.noMetalSession(gpuFamily: MTLGPUFamily.apple5)
+        usdLoader = _Proto_UsdStageSession_v1.noMetalSession(gpuFamily: MTLGPUFamily.apple7)
         dispatchSerialQueue = DispatchSerialQueue(label: "USDModelWebProcess", qos: .userInteractive)
         usdLoader.delegate = self
     }
@@ -1715,7 +907,6 @@ final class USDModelLoader: _Proto_UsdStageSession_v1.Delegate {
     }
 
     func meshUpdated(data: consuming sending _Proto_MeshDataUpdate_v1) {
-        let identifier = data.identifier
         self.dispatchSerialQueue.async {
             self.objcLoader.updateMesh(webRequest: webUpdateMeshRequestFromUpdateMeshRequest(data))
         }
@@ -1726,7 +917,6 @@ final class USDModelLoader: _Proto_UsdStageSession_v1.Delegate {
     }
 
     func materialUpdated(data: consuming sending _Proto_MaterialDataUpdate_v1) {
-        let identifier = data.identifier
         self.dispatchSerialQueue.async {
             self.objcLoader.updateMaterial(webRequest: webUpdateMaterialRequestFromUpdateMaterialRequest(data))
         }
@@ -1737,7 +927,6 @@ final class USDModelLoader: _Proto_UsdStageSession_v1.Delegate {
     }
 
     func textureUpdated(data: consuming sending _Proto_TextureDataUpdate_v1) {
-        let identifier = data.identifier
         self.dispatchSerialQueue.async {
             self.objcLoader.updateTexture(webRequest: webUpdateTextureRequestFromUpdateTextureRequest(data))
         }
@@ -1893,15 +1082,141 @@ extension WKBridgeModelLoader {
     }
 }
 
-extension WKBridgeSkinningData {
-    fileprivate func makeDeformerDescription(device: MTLDevice) -> _Proto_LowLevelDeformerDescription_v1 {
+extension WKBridgeReceiver {
+    internal func configureDeformation(
+        identifier: _Proto_ResourceId,
+        deformationData: WKBridgeDeformationData,
+        commandBuffer: any MTLCommandBuffer
+    ) {
+        var deformers: [any _Proto_LowLevelDeformerDescription_v1] = []
+
+        if let skinningData = deformationData.skinningData {
+            let skinningDeformer = skinningData.makeDeformerDescription(device: self.device, memoryOwner: self.memoryOwner)
+            deformers.append(skinningDeformer)
+        }
+
+        if let blendShapeData = deformationData.blendShapeData {
+            do {
+                let blendShapeDeformer = try blendShapeData.makeDeformerDescription(device: self.device, memoryOwner: self.memoryOwner)
+                deformers.append(blendShapeDeformer)
+            } catch {
+                logError("Error creating blend shape deformer for \(identifier): \(error.localizedDescription)")
+            }
+        }
+
+        // TODO: add tangent frame data to input
+        // if let renormalizationData = deformationData.renormalizationData {
+        //     do {
+        //         let renormalization = try renormalizationData.makeDeformerDescription(device: self.device, memoryOwner: self.memoryOwner)
+        //         deformers.append(renormalization)
+        //     } catch {
+        //         logError("Error creating renormalization deformer for \(identifier): \(error.localizedDescription)")
+        //     }
+        // }
+
         // FIXME: https://bugs.webkit.org/show_bug.cgi?id=305857
         // swift-format-ignore: NeverForceUnwrap
-        let jointTransformsBuffer = device.makeBuffer(
+        let meshResource = meshResources[identifier]!
+
+        var inputMeshDescription: _Proto_LowLevelDeformationDescription_v1.MeshDescription?
+        if self.meshResourceToDeformationContext[identifier] == nil {
+            // FIXME: https://bugs.webkit.org/show_bug.cgi?id=305857
+            // swift-format-ignore: NeverForceUnwrap
+            let vertexPositionsBuffer = meshResource.readVertices(at: 1, using: commandBuffer)!
+            // FIXME: https://bugs.webkit.org/show_bug.cgi?id=305857
+            // swift-format-ignore: NeverForceUnwrap
+            let inputPositionsBuffer = unsafe device.makeBuffer(length: vertexPositionsBuffer.length, options: .storageModeShared)!
+            inputPositionsBuffer.__setOwnerWithIdentity(self.memoryOwner)
+
+            // Copy data from vertexPositionsBuffer to inputPositionsBuffer
+            // FIXME: https://bugs.webkit.org/show_bug.cgi?id=305857
+            // swift-format-ignore: NeverForceUnwrap
+            let blitEncoder = commandBuffer.makeBlitCommandEncoder()!
+            blitEncoder.copy(
+                from: vertexPositionsBuffer,
+                sourceOffset: 0,
+                to: inputPositionsBuffer,
+                destinationOffset: 0,
+                size: vertexPositionsBuffer.length
+            )
+            blitEncoder.endEncoding()
+
+            // FIXME: https://bugs.webkit.org/show_bug.cgi?id=305857
+            // swift-format-ignore: NeverForceUnwrap
+            let inputPositions = _Proto_LowLevelDeformationDescription_v1.Buffer.make(
+                inputPositionsBuffer,
+                offset: 0,
+                occupiedLength: inputPositionsBuffer.length,
+                elementType: .float3
+            )!
+            inputMeshDescription = _Proto_LowLevelDeformationDescription_v1.MeshDescription(descriptions: [
+                _Proto_LowLevelDeformationDescription_v1.SemanticBuffer(.position, inputPositions)
+            ])
+        } else {
+            // FIXME: https://bugs.webkit.org/show_bug.cgi?id=305857
+            // swift-format-ignore: NeverForceUnwrap
+            inputMeshDescription = self.meshResourceToDeformationContext[identifier]!.description.input
+        }
+
+        guard let inputMeshDescription else {
+            logError("inputMeshDescription is unexpectedly nil")
+            return
+        }
+
+        // FIXME: https://bugs.webkit.org/show_bug.cgi?id=305857
+        // swift-format-ignore: NeverForceUnwrap
+        let outputPositionsBuffer = meshResource.replaceVertices(at: 1, using: commandBuffer)!
+        // FIXME: https://bugs.webkit.org/show_bug.cgi?id=305857
+        // swift-format-ignore: NeverForceUnwrap
+        let outputPositions = _Proto_LowLevelDeformationDescription_v1.Buffer.make(
+            outputPositionsBuffer,
+            offset: 0,
+            occupiedLength: outputPositionsBuffer.length,
+            elementType: .float3
+        )!
+
+        let outputMeshDescription = _Proto_LowLevelDeformationDescription_v1.MeshDescription(descriptions: [
+            _Proto_LowLevelDeformationDescription_v1.SemanticBuffer(.position, outputPositions)
+        ])
+
+        guard
+            let deformationDescription =
+                try? _Proto_LowLevelDeformationDescription_v1.make(
+                    input: inputMeshDescription,
+                    deformers: deformers,
+                    output: outputMeshDescription
+                )
+                .get()
+        else {
+            logError("_Proto_LowLevelDeformationDescription_v1.make failed unexpectedly")
+            return
+        }
+
+        // FIXME: https://bugs.webkit.org/show_bug.cgi?id=305857
+        // swift-format-ignore: NeverForceUnwrap
+        guard let deformation = try? self.deformationSystem.make(description: deformationDescription).get() else {
+            logError("deformationSystem.make failed unexpectedly")
+            return
+        }
+
+        self.meshResourceToDeformationContext[identifier] = .init(
+            deformation: deformation,
+            description: deformationDescription,
+            dirty: true
+        )
+    }
+}
+
+extension WKBridgeSkinningData {
+    fileprivate func makeDeformerDescription(device: any MTLDevice, memoryOwner: mach_port_t) -> any _Proto_LowLevelDeformerDescription_v1 {
+        // FIXME: https://bugs.webkit.org/show_bug.cgi?id=305857
+        // swift-format-ignore: NeverForceUnwrap
+        let jointTransformsBuffer = unsafe device.makeBuffer(
             bytes: self.jointTransforms,
             length: self.jointTransforms.count * MemoryLayout<simd_float4x4>.size,
             options: .storageModeShared
         )!
+        jointTransformsBuffer.__setOwnerWithIdentity(memoryOwner)
 
         // FIXME: https://bugs.webkit.org/show_bug.cgi?id=305857
         // swift-format-ignore: NeverForceUnwrap
@@ -1914,11 +1229,12 @@ extension WKBridgeSkinningData {
 
         // FIXME: https://bugs.webkit.org/show_bug.cgi?id=305857
         // swift-format-ignore: NeverForceUnwrap
-        let inverseBindPosesBuffer = device.makeBuffer(
+        let inverseBindPosesBuffer = unsafe device.makeBuffer(
             bytes: self.inverseBindPoses,
             length: self.inverseBindPoses.count * MemoryLayout<simd_float4x4>.size,
             options: .storageModeShared
         )!
+        inverseBindPosesBuffer.__setOwnerWithIdentity(memoryOwner)
 
         // FIXME: https://bugs.webkit.org/show_bug.cgi?id=305857
         // swift-format-ignore: NeverForceUnwrap
@@ -1931,11 +1247,13 @@ extension WKBridgeSkinningData {
 
         // FIXME: https://bugs.webkit.org/show_bug.cgi?id=305857
         // swift-format-ignore: NeverForceUnwrap
-        let jointIndicesBuffer = device.makeBuffer(
+        let jointIndicesBuffer = unsafe device.makeBuffer(
             bytes: self.influenceJointIndices,
             length: self.influenceJointIndices.count * MemoryLayout<UInt32>.size,
             options: .storageModeShared
         )!
+        jointIndicesBuffer.__setOwnerWithIdentity(memoryOwner)
+
         // FIXME: https://bugs.webkit.org/show_bug.cgi?id=305857
         // swift-format-ignore: NeverForceUnwrap
         let jointIndicesDescription = _Proto_LowLevelDeformationDescription_v1.Buffer.make(
@@ -1947,11 +1265,13 @@ extension WKBridgeSkinningData {
 
         // FIXME: https://bugs.webkit.org/show_bug.cgi?id=305857
         // swift-format-ignore: NeverForceUnwrap
-        let influenceWeightsBuffer = device.makeBuffer(
+        let influenceWeightsBuffer = unsafe device.makeBuffer(
             bytes: self.influenceWeights,
             length: self.influenceWeights.count * MemoryLayout<Float>.size,
             options: .storageModeShared
         )!
+        influenceWeightsBuffer.__setOwnerWithIdentity(memoryOwner)
+
         // FIXME: https://bugs.webkit.org/show_bug.cgi?id=305857
         // swift-format-ignore: NeverForceUnwrap
         let influenceWeightsDescription = _Proto_LowLevelDeformationDescription_v1.Buffer.make(
@@ -1974,11 +1294,126 @@ extension WKBridgeSkinningData {
     }
 }
 
+extension WKBridgeBlendShapeData {
+    func makeDeformerDescription(device: any MTLDevice, memoryOwner: task_id_token_t) throws -> any _Proto_LowLevelDeformerDescription_v1 {
+        var weights: [Float] = []
+
+        var debugWeights = self.weights
+        var debugPositionOffsets = self.positionOffsets
+
+        let blendTargetCount = self.weights.count
+        let positionCount = self.positionOffsets[0].count
+        for i in 0..<blendTargetCount {
+            weights += Array(repeating: debugWeights[i], count: positionCount)
+        }
+
+        // FIXME: https://bugs.webkit.org/show_bug.cgi?id=305857
+        // swift-format-ignore: NeverForceUnwrap
+        let blendWeightsBuffer = unsafe device.makeBuffer(
+            bytes: weights,
+            length: weights.count * MemoryLayout<Float>.size,
+            options: .storageModeShared
+        )!
+        blendWeightsBuffer.__setOwnerWithIdentity(memoryOwner)
+
+        // FIXME: https://bugs.webkit.org/show_bug.cgi?id=305857
+        // swift-format-ignore: NeverForceUnwrap
+        let blendWeightsDescription = _Proto_LowLevelDeformationDescription_v1.Buffer.make(
+            blendWeightsBuffer,
+            offset: 0,
+            occupiedLength: blendWeightsBuffer.length,
+            elementType: .float
+        )!
+
+        let positionOffsets = debugPositionOffsets.flatMap(\.self)
+        // FIXME: https://bugs.webkit.org/show_bug.cgi?id=305857
+        // swift-format-ignore: NeverForceUnwrap
+        let positionOffsetsBuffer = unsafe device.makeBuffer(
+            bytes: positionOffsets,
+            length: positionOffsets.count * MemoryLayout<SIMD3<Float>>.size,
+            options: .storageModeShared
+        )!
+        positionOffsetsBuffer.__setOwnerWithIdentity(memoryOwner)
+
+        // FIXME: https://bugs.webkit.org/show_bug.cgi?id=305857
+        // swift-format-ignore: NeverForceUnwrap
+        let positionOffsetsDescription = _Proto_LowLevelDeformationDescription_v1.Buffer.make(
+            positionOffsetsBuffer,
+            offset: 0,
+            occupiedLength: positionOffsetsBuffer.length,
+            elementType: .float3
+        )!
+
+        let deformerDescriptionResult = _Proto_LowLevelBlendShapeDescription_v1.make(
+            weights: blendWeightsDescription,
+            positionOffsets: positionOffsetsDescription,
+            sparseIndices: nil,
+            normalOffsets: nil,
+            tangentOffsets: nil,
+            blendBitangents: false
+        )
+
+        return try deformerDescriptionResult.get()
+    }
+}
+
+extension WKBridgeRenormalizationData {
+    func makeDeformerDescription(device: any MTLDevice, memoryOwner: task_id_token_t) throws -> any _Proto_LowLevelDeformerDescription_v1 {
+        // Create adjacency buffer
+        // FIXME: https://bugs.webkit.org/show_bug.cgi?id=305857
+        // swift-format-ignore: NeverForceUnwrap
+        let adjacenciesMetalBuffer = unsafe device.makeBuffer(
+            bytes: vertexAdjacencies,
+            length: vertexAdjacencies.count * MemoryLayout<UInt32>.size,
+            options: .storageModeShared
+        )!
+        adjacenciesMetalBuffer.__setOwnerWithIdentity(memoryOwner)
+
+        // FIXME: https://bugs.webkit.org/show_bug.cgi?id=305857
+        // swift-format-ignore: NeverForceUnwrap
+        let adjacenciesBuffer = _Proto_LowLevelDeformationDescription_v1.Buffer.make(
+            adjacenciesMetalBuffer,
+            offset: 0,
+            occupiedLength: adjacenciesMetalBuffer.length,
+            elementType: .uint
+        )!
+
+        // Create adjacency end indices buffer
+        // FIXME: https://bugs.webkit.org/show_bug.cgi?id=305857
+        // swift-format-ignore: NeverForceUnwrap
+        let adjacencyEndIndicesMetalBuffer = unsafe device.makeBuffer(
+            bytes: vertexAdjacencyEndIndices,
+            length: vertexAdjacencyEndIndices.count * MemoryLayout<UInt32>.size,
+            options: .storageModeShared
+        )!
+        adjacencyEndIndicesMetalBuffer.__setOwnerWithIdentity(memoryOwner)
+
+        // FIXME: https://bugs.webkit.org/show_bug.cgi?id=305857
+        // swift-format-ignore: NeverForceUnwrap
+        let adjacencyEndIndicesBuffer = _Proto_LowLevelDeformationDescription_v1.Buffer.make(
+            adjacencyEndIndicesMetalBuffer,
+            offset: 0,
+            occupiedLength: adjacencyEndIndicesMetalBuffer.length,
+            elementType: .uint
+        )!
+
+        let deformerDescription = _Proto_LowLevelRenormalizationDescription_v1.make(
+            recalculateNormals: true,
+            recalculateTangents: false,
+            recalculateBitangents: false,
+            adjacencies: adjacenciesBuffer,
+            adjacencyEndIndices: adjacencyEndIndicesBuffer
+        )
+
+        return deformerDescription
+    }
+}
+
 #else
 @objc
 @implementation
 extension WKBridgeUSDConfiguration {
-    init(device: MTLDevice) {
+    init(device: any MTLDevice, memoryOwner: task_id_token_t) {
     }
 
     @objc(createMaterialCompiler:)
@@ -1997,7 +1432,7 @@ extension WKBridgeReceiver {
     }
 
     @objc(renderWithTexture:)
-    func render(with texture: MTLTexture) {
+    func render(with texture: any MTLTexture) {
     }
 
     @objc(updateTexture:)

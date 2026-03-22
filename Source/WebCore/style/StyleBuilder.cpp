@@ -67,7 +67,7 @@ WTF_MAKE_TZONE_ALLOCATED_IMPL(Builder);
 
 static const CSSPropertyID firstLowPriorityProperty = static_cast<CSSPropertyID>(lastHighPriorityProperty + 1);
 
-inline bool isValidVisitedLinkProperty(CSSPropertyID id)
+inline bool NODELETE isValidVisitedLinkProperty(CSSPropertyID id)
 {
     switch (id) {
     case CSSPropertyBackgroundColor:
@@ -312,7 +312,7 @@ bool Builder::applyRollbackCascadeProperty(const PropertyCascade& rollbackCascad
     if (!rollbackProperty)
         return false;
 
-    if (RefPtr value = rollbackProperty->cssValue[linkMatchMask]) {
+    if (auto* value = rollbackProperty->cssValue[linkMatchMask]) {
         SetForScope levelScope(m_state->m_currentProperty, rollbackProperty);
         applyProperty(propertyID, *value, linkMatchMask, rollbackProperty->origin);
     }
@@ -326,7 +326,7 @@ bool Builder::applyRollbackCascadeCustomProperty(const PropertyCascade& rollback
         return false;
 
     auto& rollbackProperty = iterator->value;
-    if (RefPtr value = rollbackProperty.cssValue[SelectorChecker::MatchDefault]) {
+    if (auto* value = rollbackProperty.cssValue[SelectorChecker::MatchDefault]) {
         Ref customPropertyValue = downcast<CSSCustomPropertyValue>(*value);
 
         SetForScope levelScope(m_state->m_currentProperty, &rollbackProperty);
@@ -369,19 +369,29 @@ void Builder::applyProperty(CSSPropertyID id, CSSValue& value, SelectorChecker::
     bool isUnset = valueID == CSSValueUnset;
     bool isRevert = valueID == CSSValueRevert;
     bool isRevertLayer = valueID == CSSValueRevertLayer;
-    bool isRevertOrRevertLayer = isRevert || isRevertLayer;
+    bool isRevertRule = valueID == CSSValueRevertRule;
+    bool isAnyRevert = isRevert || isRevertLayer || isRevertRule;
 
-    if (isRevertOrRevertLayer) {
-        // In @keyframes, 'revert-layer' rolls back the cascaded value to the author level.
+    if (isAnyRevert) {
+        // In @keyframes, 'revert-layer' and 'revert-rule' roll back the cascaded value to the author level.
         // We can just not apply the property in order to keep the value from the base style.
-        if (isRevertLayer && m_state->m_isBuildingKeyframeStyle)
+        if ((isRevertLayer || isRevertRule) && m_state->m_isBuildingKeyframeStyle) {
+            m_state->m_hasRevertRuleOrLayerInKeyframeStyle = true;
             return;
+        }
 
-        auto* rollbackCascade = isRevert ? ensureRollbackCascadeForRevert() : ensureRollbackCascadeForRevertLayer();
+        auto* rollbackCascade = [&] -> const PropertyCascade* {
+            if (isRevert)
+                return ensureRollbackCascadeForRevert();
+            if (isRevertLayer)
+                return ensureRollbackCascadeForRevertLayer();
+            return ensureRollbackCascadeForRevertRule();
+        }();
 
         if (rollbackCascade) {
             // With the rollback cascade built, we need to obtain the property and apply it. If the property is
             // not present, then we behave like "unset." Otherwise we apply the property instead of our own.
+            SetForScope rollbackScope(m_state->m_currentRollbackCascade, rollbackCascade);
             if (applyRollbackCascadeProperty(*rollbackCascade, id, linkMatchMask))
                 return;
         }
@@ -397,7 +407,7 @@ void Builder::applyProperty(CSSPropertyID id, CSSValue& value, SelectorChecker::
         return isInheritedProperty() ? ApplyValueType::Inherit : ApplyValueType::Initial;
     };
 
-    if (isUnset || isRevertOrRevertLayer)
+    if (isUnset || isAnyRevert)
         valueType = unsetValueType();
 
     if (!m_state->applyPropertyToRegularStyle() && !isValidVisitedLinkProperty(id)) {
@@ -408,9 +418,9 @@ void Builder::applyProperty(CSSPropertyID id, CSSValue& value, SelectorChecker::
     if (valueType == ApplyValueType::Inherit && !isInheritedProperty())
         style.setHasExplicitlyInheritedProperties();
 
-    if (RefPtr paintImageValue = dynamicDowncast<CSSPaintImageValue>(valueToApply.get())) {
+    if (auto* paintImageValue = dynamicDowncast<CSSPaintImageValue>(valueToApply.get())) {
         auto& name = paintImageValue->name();
-        if (RefPtr paintWorklet = const_cast<Document&>(m_state->document()).paintWorkletGlobalScopeForName(name)) {
+        if (auto* paintWorklet = const_cast<Document&>(m_state->document()).paintWorkletGlobalScopeForName(name)) {
             Locker locker { paintWorklet->paintDefinitionLock() };
             if (auto* registration = paintWorklet->paintDefinitionMap().get(name)) {
                 for (auto& property : registration->inputProperties)
@@ -426,10 +436,10 @@ void Builder::applyProperty(CSSPropertyID id, CSSValue& value, SelectorChecker::
 
     BuilderGenerated::applyProperty(id, m_state, valueToApply.get(), valueType);
 
-    if (!isRevertOrRevertLayer)
+    if (!isAnyRevert)
         m_state->disableNativeAppearanceIfNeeded(id, cascadeOrigin);
 
-    if (!isUnset && !isRevertOrRevertLayer && m_state->isCurrentPropertyInvalidAtComputedValueTime()) {
+    if (!isUnset && !isAnyRevert && m_state->isCurrentPropertyInvalidAtComputedValueTime()) {
         // https://drafts.csswg.org/css-variables-2/#invalid-variables
         // A declaration can be invalid at computed-value time if...
         // When this happens, the computed value is one of the following...
@@ -459,12 +469,12 @@ void Builder::applyCustomProperty(const AtomString& name, Variant<Ref<const Styl
     };
 
     auto applyInherit = [&] {
-        RefPtr parentValue = state().parentStyle().inheritedCustomProperties().get(name);
+        auto* parentValue = state().parentStyle().inheritedCustomProperties().get(name);
         if (parentValue && !(registeredCustomProperty && !registeredCustomProperty->inherits)) {
             applyValue(*parentValue);
             return;
         }
-        if (RefPtr nonInheritedParentValue = state().parentStyle().nonInheritedCustomProperties().get(name)) {
+        if (auto* nonInheritedParentValue = state().parentStyle().nonInheritedCustomProperties().get(name)) {
             applyValue(*nonInheritedParentValue);
             return;
         }
@@ -476,6 +486,7 @@ void Builder::applyCustomProperty(const AtomString& name, Variant<Ref<const Styl
             ApplyValueType valueType = ApplyValueType::Value;
             bool isRevert = false;
             bool isRevertLayer = false;
+            bool isRevertRule = false;
 
             auto isInheritedProperty = [&] {
                 return registeredCustomProperty ? registeredCustomProperty->inherits : true;
@@ -505,19 +516,33 @@ void Builder::applyCustomProperty(const AtomString& name, Variant<Ref<const Styl
                 isRevertLayer = true;
                 valueType = unsetValueType();
                 break;
+            case CSSWideKeyword::RevertRule:
+                isRevertRule = true;
+                valueType = unsetValueType();
+                break;
             }
 
-            if (isRevert || isRevertLayer) {
-                // In @keyframes, 'revert-layer' rolls back the cascaded value to the author level.
+            bool isAnyRevert = isRevert || isRevertLayer || isRevertRule;
+            if (isAnyRevert) {
+                // In @keyframes, 'revert-layer' and 'revert-rule' roll back the cascaded value to the author level.
                 // We can just not apply the property in order to keep the value from the base style.
-                if (isRevertLayer && m_state->m_isBuildingKeyframeStyle)
+                if ((isRevertLayer || isRevertRule) && m_state->m_isBuildingKeyframeStyle) {
+                    m_state->m_hasRevertRuleOrLayerInKeyframeStyle = true;
                     return;
+                }
 
-                auto* rollbackCascade = isRevert ? ensureRollbackCascadeForRevert() : ensureRollbackCascadeForRevertLayer();
+                auto* rollbackCascade = [&] -> const PropertyCascade* {
+                    if (isRevert)
+                        return ensureRollbackCascadeForRevert();
+                    if (isRevertLayer)
+                        return ensureRollbackCascadeForRevertLayer();
+                    return ensureRollbackCascadeForRevertRule();
+                }();
 
                 if (rollbackCascade) {
                     // With the rollback cascade built, we need to obtain the property and apply it. If the property is
                     // not present, then we behave like "unset." Otherwise we apply the property instead of our own.
+                    SetForScope rollbackScope(m_state->m_currentRollbackCascade, rollbackCascade);
                     if (applyRollbackCascadeCustomProperty(*rollbackCascade, name))
                         return;
                 }
@@ -568,7 +593,7 @@ Ref<CSSValue> Builder::resolveInternalAutoBaseFunction(CSSValue& value)
             return true;
         if (m_state->style().appearance() != StyleAppearance::BaseSelect)
             return false;
-        return is<HTMLSelectElement>(m_state->element()) || is<SelectPopoverElement>(m_state->element());
+        return isAnyOf<HTMLSelectElement, SelectPopoverElement>(m_state->element());
     }();
     RefPtr result = const_cast<CSSValue*>(isAppearanceBase ? functionValue->item(1) : functionValue->item(0));
 
@@ -618,7 +643,7 @@ RefPtr<const CustomProperty> Builder::resolveCustomPropertyForContainerQueries(c
             };
 
             auto inherit = [&]() -> RefPtr<const CustomProperty> {
-                RefPtr parentValue = isInherited
+                auto parentValue = isInherited
                     ? m_state->parentStyle().inheritedCustomProperties().get(name)
                     : m_state->parentStyle().nonInheritedCustomProperties().get(name);
                 if (parentValue)
@@ -636,7 +661,8 @@ RefPtr<const CustomProperty> Builder::resolveCustomPropertyForContainerQueries(c
                 return isInherited ? inherit() : initial();
             case CSSWideKeyword::Revert:
             case CSSWideKeyword::RevertLayer:
-                // https://drafts.csswg.org/css-contain-3/#style-container
+            case CSSWideKeyword::RevertRule:
+                // https://drafts.csswg.org/css-conditional-5/#style-container
                 // "Cascade-dependent keywords, such as revert and revert-layer, are invalid as values in a style feature,
                 // and cause the container style query to be false."
                 return nullptr;
@@ -761,7 +787,8 @@ const PropertyCascade* Builder::ensureRollbackCascadeForRevert()
         return nullptr;
     }
 
-    auto key = makeRollbackCascadeKey(rollbackOrigin);
+    auto& parentCascade = parentCascadeForRollback();
+    auto key = makeRollbackCascadeKey(parentCascade, rollbackOrigin);
     return m_rollbackCascades.ensure(key, [&] {
         return makeUnique<const PropertyCascade>(m_cascade, rollbackOrigin);
     }).iterator->value.get();
@@ -780,16 +807,37 @@ const PropertyCascade* Builder::ensureRollbackCascadeForRevertLayer()
     if (property.fromStyleAttribute == FromStyleAttribute::No)
         --rollbackLayerPriority;
 
-    auto key = makeRollbackCascadeKey(property.origin, property.styleScopeOrdinal, rollbackLayerPriority);
+    auto& parentCascade = parentCascadeForRollback();
+    auto key = makeRollbackCascadeKey(parentCascade, property.origin, property.styleScopeOrdinal, rollbackLayerPriority);
+
     return m_rollbackCascades.ensure(key, [&] {
-        return makeUnique<const PropertyCascade>(m_cascade, property.origin, property.styleScopeOrdinal, rollbackLayerPriority);
+        return makeUnique<const PropertyCascade>(parentCascade, property.origin, property.styleScopeOrdinal, rollbackLayerPriority);
     }).iterator->value.get();
 }
 
-auto Builder::makeRollbackCascadeKey(PropertyCascade::Origin cascadeOrigin, ScopeOrdinal scopeOrdinal, CascadeLayerPriority cascadeLayerPriority) -> RollbackCascadeKey
+const PropertyCascade* Builder::ensureRollbackCascadeForRevertRule()
 {
-    static constexpr auto isNonEmptyValue = true;
-    return { static_cast<unsigned>(cascadeOrigin), static_cast<unsigned>(scopeOrdinal), static_cast<unsigned>(cascadeLayerPriority), isNonEmptyValue };
+    auto& parentCascade = parentCascadeForRollback();
+    auto key = makeRollbackCascadeKeyForRevertRule(parentCascade);
+
+    return m_rollbackCascades.ensure(key, [&] {
+        return makeUnique<const PropertyCascade>(parentCascade, PropertyCascade::RevertRule);
+    }).iterator->value.get();
+}
+
+const PropertyCascade& Builder::parentCascadeForRollback()
+{
+    return m_state->m_currentRollbackCascade ? *m_state->m_currentRollbackCascade : m_cascade;
+}
+
+auto Builder::makeRollbackCascadeKey(const PropertyCascade& parentCascade, PropertyCascade::Origin cascadeOrigin, ScopeOrdinal scopeOrdinal, CascadeLayerPriority cascadeLayerPriority) -> RollbackCascadeKey
+{
+    return { &parentCascade, static_cast<unsigned>(cascadeOrigin), static_cast<unsigned>(scopeOrdinal), static_cast<unsigned>(cascadeLayerPriority), false };
+}
+
+auto Builder::makeRollbackCascadeKeyForRevertRule(const PropertyCascade& parentCascade) -> RollbackCascadeKey
+{
+    return { &parentCascade, 0, 0, 0, true };
 }
 
 }

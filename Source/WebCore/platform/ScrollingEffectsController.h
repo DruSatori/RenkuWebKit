@@ -30,6 +30,7 @@
 
 #include <WebCore/KeyboardScroll.h>
 #include <WebCore/RectEdges.h>
+#include <WebCore/RubberbandingState.h>
 #include <WebCore/ScrollAnimation.h>
 #include <WebCore/ScrollSnapAnimatorState.h>
 #include <WebCore/ScrollSnapOffsetsInfo.h>
@@ -111,6 +112,7 @@ public:
 
     virtual FloatSize rubberBandTargetOffset() const { return { }; }
     virtual bool hasBannerViewOverlay() const { return false; }
+    virtual float bannerViewMaximumHeight() const { return 0; }
 #endif
 
     virtual void deferWheelEventTestCompletionForReason(ScrollingNodeID, WheelEventTestMonitor::DeferReason) const { /* Do nothing */ }
@@ -197,8 +199,13 @@ public:
 
     void stopRubberBanding();
     void startRubberBandSnapBack();
+    void rubberBandTargetOffsetDidChange();
     bool isRubberBandInProgress() const;
     RectEdges<bool> rubberBandingEdges() const { return m_rubberBandingEdges; }
+
+    std::optional<RubberbandingState> captureRubberbandingState() const;
+    bool restoreRubberbandingState(const RubberbandingState&);
+    bool shouldAttemptRubberbandingRestoration(const RubberbandingState&);
     FloatSize deltaWithAdditionalAdjustments(const FloatSize& adjustedDelta, bool);
 #endif
 
@@ -225,6 +232,7 @@ private:
     void startRubberBandAnimationIfNecessary();
 
     bool startRubberBandAnimation(const FloatSize& initialVelocity, const FloatSize& initialOverscroll);
+    bool startRubberBandAnimationWithElapsedTime(const FloatSize& initialVelocity, const FloatSize& initialOverscroll, Seconds alreadyElapsed, std::optional<FloatSize> targetOverscroll = std::nullopt);
     void stopRubberBandAnimation();
 
     void willStartRubberBandAnimation();

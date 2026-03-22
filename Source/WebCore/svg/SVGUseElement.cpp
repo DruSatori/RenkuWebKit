@@ -60,7 +60,6 @@ WTF_MAKE_TZONE_ALLOCATED_IMPL(SVGUseElement);
 inline SVGUseElement::SVGUseElement(const QualifiedName& tagName, Document& document)
     : SVGGraphicsElement(tagName, document, makeUniqueRef<PropertyRegistry>(*this))
     , SVGURIReference(this)
-    , m_loadEventTimer(*this, &SVGElement::loadEventTimerFired)
 {
     ASSERT(hasCustomStyleResolveCallbacks());
     ASSERT(hasTagName(SVGNames::useTag));
@@ -220,7 +219,7 @@ void SVGUseElement::svgAttributeChanged(const QualifiedName& attrName)
     SVGGraphicsElement::svgAttributeChanged(attrName);
 }
 
-static inline bool isDisallowedElement(const SVGElement& element)
+static inline bool NODELETE isDisallowedElement(const SVGElement& element)
 {
     using namespace ElementNames;
 
@@ -330,7 +329,7 @@ RenderPtr<RenderElement> SVGUseElement::createElementRenderer(RenderStyle&& styl
     return createRenderer<LegacyRenderSVGTransformableContainer>(*this, WTF::move(style));
 }
 
-static bool isDirectReference(const SVGElement& element)
+static bool NODELETE isDirectReference(const SVGElement& element)
 {
     using namespace SVGNames;
     return element.hasTagName(circleTag)
@@ -345,7 +344,7 @@ static bool isDirectReference(const SVGElement& element)
 SVGGraphicsElement* SVGUseElement::visibleTargetGraphicsElement() const
 {
     RefPtr clone = this->targetClone();
-    SUPPRESS_UNCOUNTED_LOCAL auto* targetElement = dynamicDowncast<SVGGraphicsElement>(clone.get());
+    auto* targetElement = dynamicDowncast<SVGGraphicsElement>(clone.get());
     if (!targetElement)
         return nullptr;
 

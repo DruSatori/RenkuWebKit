@@ -65,7 +65,7 @@ public:
     bool operator==(const T* a) const { return a == m_object; }
     bool operator==(const RefPtr<T>& a) const { return a == m_object; }
     explicit operator bool() const { return m_object; }
-    T* get() const { return m_object.get(); }
+    T* get() const LIFETIME_BOUND { return m_object.get(); }
     T* operator->() const { return m_object.get(); }
     T& operator*() const { return *m_object; }
     operator RefPtr<T>() const { return m_object; }
@@ -82,12 +82,26 @@ private:
     RefPtr<T> m_object;
 };
 
+} // namespace WebCore
+
+namespace WTF {
+
+template<typename T, unsigned target>
+ALWAYS_INLINE RefPtr<T> protect(const WebCore::WebGLBindingPoint<T, target>& bindingPoint)
+{
+    return bindingPoint.get();
+}
+
+} // namespace WTF
+
+namespace WebCore {
+
 class WebGLObject : public RefCounted<WebGLObject> {
 public:
     virtual ~WebGLObject();
 
-    RefPtr<WebGLRenderingContextBase> context() const;
-    RefPtr<GraphicsContextGL> graphicsContextGL() const;
+    WebGLRenderingContextBase* NODELETE context() const;
+    GraphicsContextGL* graphicsContextGL() const;
 
     PlatformGLObject object() const { return m_object; }
 
@@ -113,6 +127,7 @@ public:
 
 protected:
     WebGLObject(WebGLRenderingContextBase&, PlatformGLObject);
+    WebGLObject() = default;
 
     void runDestructor();
 
@@ -132,7 +147,7 @@ PlatformGLObject objectOrZero(const T& object)
     return object ? object->object() : 0;
 }
 
-WebCoreOpaqueRoot root(WebGLObject*);
+WebCoreOpaqueRoot NODELETE root(WebGLObject*);
 
 } // namespace WebCore
 

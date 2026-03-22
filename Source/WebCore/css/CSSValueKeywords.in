@@ -6,6 +6,7 @@ initial
 unset
 revert
 revert-layer
+revert-rule
 
 //
 // CSS_PROP_OUTLINE_STYLE
@@ -539,7 +540,6 @@ flow
 -webkit-inline-flex
 -webkit-flex
 // ruby
-block-ruby
 ruby-base
 ruby-text
 // none
@@ -1090,6 +1090,7 @@ entry
 exit
 entry-crossing
 exit-crossing
+// scroll
 
 //
 // CSS_PROP_ZOOM

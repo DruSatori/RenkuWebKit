@@ -66,6 +66,7 @@
 #include "ImageOverlay.h"
 #include "JSNode.h"
 #include "LocalFrame.h"
+#include "NodeList.h"
 #include "Page.h"
 #include "PlatformKeyboardEvent.h"
 #include "PlatformMouseEvent.h"
@@ -85,6 +86,7 @@
 #include "SimpleRange.h"
 #include "StaticRange.h"
 #include "StringEntropyHelpers.h"
+#include "StyleTextDecorationLine.h"
 #include "Text.h"
 #include "TextIterator.h"
 #include "TypedElementDescendantIteratorInlines.h"
@@ -119,7 +121,7 @@ static String normalizeText(const String& string, unsigned maxDescriptionLength 
     result = makeStringByReplacingAll(result, '"', "'"_s);
     result = makeStringByReplacingAll(result, '\r', ""_s);
     result = makeStringByReplacingAll(result, '\n', " "_s);
-    result = result.trim(isASCIIWhitespace<char16_t>);
+    result = result.simplifyWhiteSpace(isASCIIWhitespace);
     if (result.length() <= maxDescriptionLength)
         return result;
 
@@ -202,7 +204,7 @@ static String stringOnlyIfHumanReadable(const String& string)
     return { };
 }
 
-static void addBoxShadowIfNeeded(Node& node, String&& styleValue)
+static void addBoxShadowIfNeeded(Node& node, const String& colorAsString)
 {
     Ref document = node.document();
     if (!document->settings().textExtractionDebugUIEnabled())
@@ -215,7 +217,19 @@ static void addBoxShadowIfNeeded(Node& node, String&& styleValue)
     if (element == document->body())
         return;
 
-    element->setInlineStyleProperty(CSSPropertyBoxShadow, WTF::move(styleValue), IsImportant::Yes);
+    auto styleValue = makeString("0 0 20px "_s, colorAsString, ", inset 0 0 8px "_s, colorAsString);
+    element->setInlineStyleProperty(CSSPropertyBoxShadow, styleValue, IsImportant::Yes);
+
+    auto relatedElementAttributes = std::array {
+        HTMLNames::aria_labeledbyAttr.get(),
+        HTMLNames::aria_labelledbyAttr.get(),
+        HTMLNames::aria_describedbyAttr.get()
+    };
+
+    for (auto& attributeName : relatedElementAttributes) {
+        if (RefPtr otherElement = dynamicDowncast<HTMLElement>(element->elementForAttributeInternal(attributeName).get()))
+            otherElement->setInlineStyleProperty(CSSPropertyBoxShadow, styleValue, IsImportant::Yes);
+    }
 }
 
 using ClientNodeAttributesMap = WeakHashMap<Node, HashMap<String, String>, WeakPtrImplWithEventTargetData>;
@@ -258,7 +272,7 @@ struct TraversalContext {
         return enclosingBlockNumberMap.get(*enclosingBlocks.last());
     }
 
-    void popEnclosingBlock()
+    void NODELETE popEnclosingBlock()
     {
         enclosingBlocks.removeLast();
     }
@@ -341,6 +355,9 @@ static inline bool canMerge(const TraversalContext& context, const Item& destina
         return false;
 
     if (!std::holds_alternative<TextItemData>(destinationItem.data) || !std::holds_alternative<TextItemData>(sourceItem.data))
+        return false;
+
+    if (destinationItem.hasLineThrough != sourceItem.hasLineThrough)
         return false;
 
     // Don't merge adjacent text runs if they represent two different editable roots.
@@ -470,7 +487,7 @@ static inline Variant<SkipExtraction, ItemData, URL, Editable> extractItemData(N
         return { SkipExtraction::Self };
 
     if (RefPtr textNode = dynamicDowncast<Text>(node)) {
-        if (shouldTreatAsPasswordField(textNode->shadowHost()))
+        if (shouldTreatAsPasswordField(protect(textNode->shadowHost())))
             return { SkipExtraction::Self };
 
         if (auto iterator = context.visibleText.find(*textNode); iterator != context.visibleText.end()) {
@@ -793,7 +810,7 @@ static inline void extractRecursive(Node& node, Item& parentItem, TraversalConte
 
     OptionSet<EventListenerCategory> eventListeners;
     if (auto requestedCategories = context.originalRequest.eventListenerCategories) {
-        node.enumerateEventListenerTypes([&](auto& type, unsigned) {
+        node.enumerateEventListenerTypes([&](auto& type, uint16_t, uint16_t) {
             auto typeInfo = eventNames().typeInfoForEvent(type);
             if (typeInfo.isInCategory(EventCategory::Wheel) && requestedCategories.contains(EventListenerCategory::Wheel))
                 eventListeners.add(EventListenerCategory::Wheel);
@@ -959,6 +976,9 @@ static inline void extractRecursive(Node& node, Item& parentItem, TraversalConte
         }
         context.onlyCollectTextAndLinksCount++;
     }
+
+    if (CheckedPtr renderer = node.renderer(); renderer && item)
+        item->hasLineThrough = renderer->style().textDecorationLineInEffect().hasLineThrough();
 
     ASSERT_IMPLIES(isScrollable, item);
 
@@ -1160,7 +1180,7 @@ Result extractItem(Request&& request, LocalFrame& frame)
 #endif
 
     if (extractionRootNode)
-        addBoxShadowIfNeeded(*extractionRootNode, "0 0 10px #0088FF"_s);
+        addBoxShadowIfNeeded(*extractionRootNode, "#0088FF"_s);
 
     if (!extractionRootNode)
         return { root, 0 };
@@ -1215,7 +1235,7 @@ Result extractItem(Request&& request, LocalFrame& frame)
             for (Ref passwordField : passwordFields) {
                 static constexpr FloatSize minimumSize { 280, 200 };
                 if (RefPtr container = findLargeContainerAboveNode(passwordField, minimumSize)) {
-                    addBoxShadowIfNeeded(*container, "0 0 10px #cb30e0"_s);
+                    addBoxShadowIfNeeded(*container, "#cb30e0"_s);
                     additionalContainersToCollect.add(container.releaseNonNull());
                 }
             }
@@ -1486,6 +1506,69 @@ Vector<std::pair<String, FloatRect>> extractAllTextAndRects(Page& page)
     return extractAllTextAndRectsRecursive(*document);
 }
 
+static std::optional<SimpleRange> searchForClickTarget(Node& container, const String& searchText)
+{
+    if (searchText.isEmpty())
+        return std::nullopt;
+
+    Vector<SimpleRange> candidateRanges;
+    auto remainingRange = makeRangeSelectingNodeContents(container);
+    while (is_lt(treeOrder(remainingRange.start, remainingRange.end))) {
+        auto foundRange = findPlainText(remainingRange, searchText, {
+            FindOption::DoNotRevealSelection,
+            FindOption::DoNotSetSelection,
+            FindOption::CaseInsensitive,
+        });
+
+        if (foundRange.collapsed())
+            break;
+
+        remainingRange.start = foundRange.end;
+        candidateRanges.append(WTF::move(foundRange));
+
+        if (remainingRange.collapsed())
+            break;
+    }
+
+    if (candidateRanges.isEmpty())
+        return std::nullopt;
+
+    if (candidateRanges.size() == 1)
+        return candidateRanges.first();
+
+    bool bestRangeIsExactMatch = false;
+    bool bestRangeIsClickable = false;
+    std::optional<SimpleRange> bestRange;
+
+    for (auto& range : candidateRanges) {
+        RefPtr ancestor = commonInclusiveAncestor<ComposedTree>(range);
+        if (!ancestor)
+            continue;
+
+        RefPtr target = lineageOfType<Element>(*ancestor).first();
+        if (!target)
+            continue;
+
+        bool isClickable = target->willRespondToMouseClickEvents() || target->isLink() || target->isFormListedElement();
+        bool isExactMatch = normalizeText(plainText(makeRangeSelectingNodeContents(*ancestor))) == searchText;
+
+        if (!bestRangeIsClickable && isClickable) {
+            bestRangeIsClickable = true;
+            bestRangeIsExactMatch = isExactMatch;
+            bestRange = range;
+        } else if (!bestRangeIsExactMatch && isExactMatch) {
+            bestRangeIsExactMatch = true;
+            bestRangeIsClickable = isClickable;
+            bestRange = range;
+        }
+
+        if (isExactMatch && isClickable)
+            break;
+    }
+
+    return bestRange;
+}
+
 static std::optional<SimpleRange> searchForText(Node& node, const String& searchText)
 {
     if (searchText.isEmpty())
@@ -1495,6 +1578,7 @@ static std::optional<SimpleRange> searchForText(Node& node, const String& search
     auto foundRange = findPlainText(searchRange, searchText, {
         FindOption::DoNotRevealSelection,
         FindOption::DoNotSetSelection,
+        FindOption::CaseInsensitive,
     });
 
     if (foundRange.collapsed())
@@ -1522,15 +1606,15 @@ static constexpr auto interactedWithSelectElementDescription = "Successfully upd
 static void dispatchSimulatedClick(LocalFrame& frame, IntPoint location, CompletionHandler<void(bool, String&&)>&& completion)
 {
     frame.eventHandler().handleMouseMoveEvent({
-        location, location, MouseButton::Left, PlatformEvent::Type::MouseMoved, 0, { }, MonotonicTime::now(), ForceAtClick, SyntheticClickType::NoTap, MouseEventInputSource::Hardware
+        location, location, MouseButton::Left, PlatformEvent::Type::MouseMoved, 0, { }, MonotonicTime::now(), ForceAtClick, SyntheticClickType::NoTap, MouseEventInputSource::UserDriven
     });
 
     frame.eventHandler().handleMousePressEvent({
-        location, location, MouseButton::Left, PlatformEvent::Type::MousePressed, 1, { }, MonotonicTime::now(), ForceAtClick, SyntheticClickType::NoTap, MouseEventInputSource::Hardware
+        location, location, MouseButton::Left, PlatformEvent::Type::MousePressed, 1, { }, MonotonicTime::now(), ForceAtClick, SyntheticClickType::NoTap, MouseEventInputSource::UserDriven
     });
 
     frame.eventHandler().handleMouseReleaseEvent({
-        location, location, MouseButton::Left, PlatformEvent::Type::MouseReleased, 1, { }, MonotonicTime::now(), ForceAtClick, SyntheticClickType::NoTap, MouseEventInputSource::Hardware
+        location, location, MouseButton::Left, PlatformEvent::Type::MouseReleased, 1, { }, MonotonicTime::now(), ForceAtClick, SyntheticClickType::NoTap, MouseEventInputSource::UserDriven
     });
 
     completion(true, { });
@@ -1574,11 +1658,11 @@ static void dispatchSimulatedClick(Node& targetNode, const String& searchText, C
     if (!frame)
         return completion(false, nullFrameDescription);
 
-    addBoxShadowIfNeeded(targetNode, "0 0 16px #34c759"_s);
+    addBoxShadowIfNeeded(targetNode, "#34c759"_s);
 
     std::optional<FloatRect> targetRectInRootView;
     if (!searchText.isEmpty()) {
-        auto foundRange = searchForText(*element, searchText);
+        auto foundRange = searchForClickTarget(*element, searchText);
         if (!foundRange) {
             // Err on the side of failing, if the text has changed since the interaction was triggered.
             return completion(false, searchTextNotFoundDescription(searchText));
@@ -1607,9 +1691,9 @@ static void dispatchSimulatedClick(Node& targetNode, const String& searchText, C
 
     // Fall back to dispatching a programmatic click.
     if (element->dispatchSimulatedClick(nullptr, SendMouseUpDownEvents))
-        completion(false, "Failed to click (tried falling back to dispatching programmatic click since target could not be hit-tested)"_s);
-    else
         completion(true, { });
+    else
+        completion(false, "Failed to click (tried falling back to dispatching programmatic click since target could not be hit-tested)"_s);
 }
 
 static void dispatchSimulatedClick(NodeIdentifier identifier, const String& searchText, CompletionHandler<void(bool, String&&)>&& completion)
@@ -1639,7 +1723,7 @@ static SelectOptionResult selectOptionByValue(NodeIdentifier identifier, const S
         if (optionText.isEmpty())
             return { };
 
-        addBoxShadowIfNeeded(*select, "0 0 16px #34c759"_s);
+        addBoxShadowIfNeeded(*select, "#34c759"_s);
         select->setValue(optionText);
         return { select->selectedIndex() != -1, { } };
     }
@@ -1680,7 +1764,7 @@ static void selectText(LocalFrame& frame, std::optional<NodeIdentifier>&& identi
     if (RefPtr control = dynamicDowncast<HTMLTextFormControlElement>(*foundNode)) {
         // FIXME: This should probably honor `searchText`.
         control->select();
-        addBoxShadowIfNeeded(*control, "0 0 16px #34c759"_s);
+        addBoxShadowIfNeeded(*control, "#34c759"_s);
         return completion(true, { });
     }
 
@@ -1731,8 +1815,26 @@ static void scrollBy(LocalFrame& frame, std::optional<NodeIdentifier>&& identifi
     if (!scroller)
         return completion(false, "No scrollable area found"_s);
 
-    addBoxShadowIfNeeded(*foundNode, "0 0 16px #34c759"_s);
+    addBoxShadowIfNeeded(*foundNode, "#34c759"_s);
     scroller->scrollToOffsetWithoutAnimation(FloatPoint { scroller->scrollOffset() } + scrollDelta);
+    completion(true, { });
+}
+
+static void scrollToReveal(LocalFrame& frame, std::optional<NodeIdentifier>&& identifier, String&& searchText, CompletionHandler<void(bool, String&&)>&& completion)
+{
+    RefPtr searchScope = resolveNodeWithBodyAsFallback(frame, identifier);
+    if (!searchScope)
+        return completion(false, invalidNodeIdentifierDescription(WTF::move(identifier)));
+
+    auto foundRange = searchForText(*searchScope, searchText);
+    if (!foundRange)
+        return completion(false, searchTextNotFoundDescription(searchText));
+
+    RefPtr elementToReveal = lineageOfType<Element>(foundRange->startContainer()).first();
+    if (!elementToReveal)
+        return completion(false, searchTextNotFoundDescription(searchText));
+
+    elementToReveal->scrollIntoView();
     completion(true, { });
 }
 
@@ -1892,7 +1994,10 @@ void handleInteraction(Interaction&& interaction, LocalFrame& frame, CompletionH
 
         return highlightText(frame, WTF::move(interaction.nodeIdentifier), WTF::move(interaction.text), interaction.scrollToVisible, WTF::move(completion));
     }
-    case Action::ScrollBy:
+    case Action::Scroll:
+        if (!interaction.text.isEmpty())
+            return scrollToReveal(frame, WTF::move(interaction.nodeIdentifier), WTF::move(interaction.text), WTF::move(completion));
+
         if (interaction.scrollDelta.isZero())
             return completion(false, "Scroll delta is zero"_s);
 
@@ -1969,6 +2074,46 @@ static String textDescription(const Element& element, Vector<String>& stringsToV
         needsParentContext = false;
     }
 
+    static constexpr auto maximumNumberOfClasses = 3;
+    static constexpr auto minimumClassOrIdLength = 6;
+    static constexpr auto maximumClassOrIdLength = 20;
+
+    auto isCandidateClassOrId = [](StringView text) {
+        if (text.length() < minimumClassOrIdLength)
+            return false;
+
+        if (text.length() > maximumClassOrIdLength)
+            return false;
+
+        if (!StringEntropyHelpers::isProbablyHumanReadable(text))
+            return false;
+
+        return true;
+    };
+
+    if (auto text = element.attributeWithoutSynchronization(HTMLNames::idAttr); isCandidateClassOrId(text)) {
+        description.append(makeString(" with id "_s, wrapWithDoubleQuotes(text)));
+        needsParentContext = false;
+    }
+
+    if (auto classValue = element.attributeWithoutSynchronization(HTMLNames::classAttr); !classValue.isEmpty()) {
+        Vector<String, maximumNumberOfClasses> humanReadableClassNames;
+        for (auto className : StringView { classValue }.split(' ')) {
+            if (!isCandidateClassOrId(className))
+                continue;
+
+            humanReadableClassNames.append(className.toString());
+            if (humanReadableClassNames.size() >= maximumNumberOfClasses)
+                break;
+        }
+
+        if (!humanReadableClassNames.isEmpty()) {
+            auto classOrClasses = humanReadableClassNames.size() > 1 ? " with classes "_s : " with class "_s;
+            description.append(makeString(classOrClasses, wrapWithDoubleQuotes(makeStringByJoining(humanReadableClassNames, " "_s))));
+            needsParentContext = false;
+        }
+    }
+
     auto elementDescription = description.toString();
     if (!needsParentContext)
         return elementDescription;
@@ -1992,7 +2137,7 @@ static String textDescription(Node* node, Vector<String>& stringsToValidate)
     if (!node)
         return { };
 
-    addBoxShadowIfNeeded(*node, "0 0 16px #ff383c"_s);
+    addBoxShadowIfNeeded(*node, "#ff383c"_s);
 
     auto addRenderedTextOrLabeledChild = [&](const String& description) {
         StringBuilder extendedDescription;
@@ -2038,7 +2183,7 @@ static String textDescription(std::optional<NodeIdentifier> identifier, Vector<S
     return textDescription(RefPtr { Node::fromIdentifier(*identifier) }.get(), stringsToValidate);
 }
 
-static String textDescription(LocalFrame& frame, std::optional<NodeIdentifier> identifier, const String& searchText, Vector<String>& stringsToValidate)
+static String textDescription(LocalFrame& frame, std::optional<NodeIdentifier> identifier, const String& searchText, Action action, Vector<String>& stringsToValidate)
 {
     if (!identifier && searchText.isEmpty())
         return { };
@@ -2046,7 +2191,7 @@ static String textDescription(LocalFrame& frame, std::optional<NodeIdentifier> i
     RefPtr target = resolveNodeWithBodyAsFallback(frame, identifier);
     auto searchTextPrefix = emptyString();
     if (!searchText.isEmpty()) {
-        auto range = searchForText(*target, searchText);
+        auto range = action == Action::Click ? searchForClickTarget(*target, searchText) : searchForText(*target, searchText);
         if (!range)
             return { };
 
@@ -2102,7 +2247,7 @@ InteractionDescription interactionDescription(const Interaction& interaction, Lo
             return "Enter text"_s;
         case Action::HighlightText:
             return "Highlight text"_s;
-        case Action::ScrollBy:
+        case Action::Scroll:
             return "Scroll"_s;
         }
         ASSERT_NOT_REACHED();
@@ -2114,11 +2259,11 @@ InteractionDescription interactionDescription(const Interaction& interaction, Lo
         case Action::SelectText:
         case Action::Click:
         case Action::HighlightText:
+        case Action::Scroll:
             return true;
         case Action::SelectMenuItem:
         case Action::TextInput:
         case Action::KeyPress:
-        case Action::ScrollBy:
             return false;
         }
         ASSERT_NOT_REACHED();
@@ -2133,7 +2278,7 @@ InteractionDescription interactionDescription(const Interaction& interaction, Lo
         }
     }
 
-    if (action == Action::ScrollBy) {
+    if (action == Action::Scroll && interaction.text.isEmpty()) {
         auto delta = roundedIntSize(interaction.scrollDelta);
         description.append(makeString(" by ("_s, delta.width(), ", "_s, delta.height(), ')'));
     }
@@ -2143,8 +2288,8 @@ InteractionDescription interactionDescription(const Interaction& interaction, Lo
         if (elementString.isEmpty())
             return;
 
-        auto elementPrefix = [action] -> String {
-            switch (action) {
+        auto elementPrefix = [&interaction] -> String {
+            switch (interaction.action) {
             case Action::Click:
                 return " on "_s;
             case Action::SelectText:
@@ -2152,8 +2297,9 @@ InteractionDescription interactionDescription(const Interaction& interaction, Lo
             case Action::SelectMenuItem:
             case Action::KeyPress:
             case Action::HighlightText:
-            case Action::ScrollBy:
                 return " in "_s;
+            case Action::Scroll:
+                return interaction.text.isEmpty() ? " in "_s : " to reveal "_s;
             case Action::TextInput:
                 return " into "_s;
             }
@@ -2169,7 +2315,7 @@ InteractionDescription interactionDescription(const Interaction& interaction, Lo
         description.append(" at coordinates ("_s, roundedLocation.x(), ", "_s, roundedLocation.y(), ')');
         appendElementString(frame, *location, stringsToValidate);
     } else if (usesSearchText)
-        appendElementString(frame, interaction.nodeIdentifier, interaction.text, stringsToValidate);
+        appendElementString(frame, interaction.nodeIdentifier, interaction.text, interaction.action, stringsToValidate);
     else
         appendElementString(interaction.nodeIdentifier, stringsToValidate);
 

@@ -46,6 +46,7 @@
 #import "UserMediaCaptureManager.h"
 #import "ViewGestureGeometryCollector.h"
 #import "WKAccessibilityWebPageObjectBase.h"
+#import "WebEventConversion.h"
 #import "WebFrame.h"
 #import "WebImage.h"
 #import "WebPageInternals.h"
@@ -55,7 +56,12 @@
 #import "WebPreferencesKeys.h"
 #import "WebProcess.h"
 #import "WebRemoteObjectRegistry.h"
+#import <WebCore/AXCrossProcessSearch.h>
 #import <WebCore/AXObjectCache.h>
+#import <WebCore/AXRemoteFrame.h>
+#import <WebCore/AXSearchManager.h>
+#import <WebCore/AccessibilityObject.h>
+#import <WebCore/AccessibilityScrollView.h>
 #import <WebCore/AnimationTimelinesController.h>
 #import <WebCore/Chrome.h>
 #import <WebCore/ChromeClient.h>
@@ -66,10 +72,11 @@
 #import <WebCore/DictionaryLookup.h>
 #import <WebCore/DocumentMarkerController.h>
 #import <WebCore/DocumentMarkers.h>
+#import <WebCore/DocumentQuirks.h>
 #import <WebCore/DocumentView.h>
 #import <WebCore/DragImage.h>
-#import <WebCore/Editing.h>
 #import <WebCore/EditingHTMLConverter.h>
+#import <WebCore/EditingInlines.h>
 #import <WebCore/Editor.h>
 #import <WebCore/ElementAncestorIteratorInlines.h>
 #import <WebCore/EventHandler.h>
@@ -86,12 +93,15 @@
 #import <WebCore/HTMLFrameOwnerElement.h>
 #import <WebCore/HTMLIFrameElement.h>
 #import <WebCore/HTMLImageElement.h>
+#import <WebCore/HTMLLabelElement.h>
 #import <WebCore/HTMLOListElement.h>
 #import <WebCore/HTMLPlugInElement.h>
 #import <WebCore/HTMLSelectElement.h>
+#import <WebCore/HTMLSummaryElement.h>
 #import <WebCore/HTMLTextAreaElement.h>
 #import <WebCore/HTMLTextFormControlElement.h>
 #import <WebCore/HTMLUListElement.h>
+#import <WebCore/HandleUserInputEventResult.h>
 #import <WebCore/HitTestResult.h>
 #import <WebCore/ImageOverlay.h>
 #import <WebCore/ImageUtilities.h>
@@ -108,6 +118,7 @@
 #import <WebCore/NowPlayingInfo.h>
 #import <WebCore/PaymentCoordinator.h>
 #import <WebCore/PlatformMediaSessionManager.h>
+#import <WebCore/PlatformMouseEvent.h>
 #import <WebCore/PrintContext.h>
 #import <WebCore/Range.h>
 #import <WebCore/RemoteFrame.h>
@@ -118,6 +129,7 @@
 #import <WebCore/RenderElement.h>
 #import <WebCore/RenderLayer.h>
 #import <WebCore/RenderObjectInlines.h>
+#import <WebCore/RenderTheme.h>
 #import <WebCore/RenderedDocumentMarker.h>
 #import <WebCore/SVGImage.h>
 #import <WebCore/Settings.h>
@@ -127,11 +139,13 @@
 #import <WebCore/UTIRegistry.h>
 #import <WebCore/UTIUtilities.h>
 #import <WebCore/UserTypingGestureIndicator.h>
+#import <WebCore/WebAccessibilityObjectWrapperMac.h>
 #import <WebCore/markup.h>
 #import <pal/spi/cocoa/LaunchServicesSPI.h>
 #import <pal/spi/cocoa/NSAccessibilitySPI.h>
 #import <pal/spi/cocoa/QuartzCoreSPI.h>
 #import <wtf/CoroutineUtilities.h>
+#import <wtf/MonotonicTime.h>
 #import <wtf/TZoneMallocInlines.h>
 #import <wtf/cf/VectorCF.h>
 #import <wtf/cocoa/SpanCocoa.h>
@@ -460,7 +474,7 @@ void WebPage::addDictationAlternative(const String& text, DictationContext conte
         return;
     }
 
-    auto firstEditablePosition = firstPositionInNode(editableRoot.get());
+    auto firstEditablePosition = firstPositionInNode(*editableRoot);
     auto selectionEnd = selection.end();
     auto searchRange = makeSimpleRange(firstEditablePosition, selectionEnd);
     if (!searchRange) {
@@ -598,6 +612,100 @@ void WebPage::resolveAccessibilityHitTestForTesting(WebCore::FrameIdentifier fra
 }
 
 #if PLATFORM(MAC)
+// Creates an AccessibilityRemoteToken from an accessibility wrapper.
+// Returns std::nullopt if the wrapper is nil or token creation fails.
+static std::optional<WebCore::AccessibilityRemoteToken> tokenFromWrapper(id wrapper)
+{
+    if (!wrapper)
+        return std::nullopt;
+    if (RetainPtr tokenData = [NSAccessibilityRemoteUIElement remoteTokenForLocalUIElement:wrapper])
+        return WebCore::AccessibilityRemoteToken { makeVector(tokenData.get()) };
+    return std::nullopt;
+}
+
+static Vector<WebCore::AccessibilityRemoteToken> convertSearchResultsToRemoteTokens(WebCore::AccessibilitySearchResults&& searchResults)
+{
+    Vector<WebCore::AccessibilityRemoteToken> results;
+    for (auto& result : searchResults) {
+        if (RefPtr object = result.objectIfLocalResult()) {
+            if (auto token = tokenFromWrapper(protect(object->wrapper())))
+                results.append(WTF::move(*token));
+        } else if (result.isRemote())
+            results.append(*result.remoteToken());
+    }
+    return results;
+}
+
+void WebPage::performAccessibilitySearchInRemoteFrame(WebCore::FrameIdentifier frameID, WebCore::AccessibilitySearchCriteriaIPC criteria, CompletionHandler<void(Vector<WebCore::AccessibilityRemoteToken>&&)>&& completionHandler)
+{
+    AX_ASSERT(isMainRunLoop());
+
+    RefPtr webFrame = WebProcess::singleton().webFrame(frameID);
+    RefPtr coreFrame = webFrame ? webFrame->coreLocalFrame() : nullptr;
+    RefPtr document = coreFrame ? coreFrame->document() : nullptr;
+    CheckedPtr cache = document ? document->axObjectCache() : nullptr;
+    // Get the web area for this frame as the anchor object.
+    RefPtr webArea = cache ? cache->rootObjectForFrame(*coreFrame) : nullptr;
+    if (!webArea) {
+        completionHandler({ });
+        return;
+    }
+
+    // Convert IPC criteria to local criteria with this frame's web area as anchor.
+    auto localCriteria = criteria.toSearchCriteria(webArea.get());
+
+    // Since this frame is being searched by a parent frame (via performAccessibilitySearchInRemoteFrame),
+    // only search this frame and its nested child frames - do NOT coordinate with the parent.
+    // The parent already handles its own elements and will merge our results appropriately.
+    auto searchResults = WebCore::performSearchWithCrossProcessCoordination(*webArea, WTF::move(localCriteria));
+
+    completionHandler(convertSearchResultsToRemoteTokens(WTF::move(searchResults)));
+}
+
+void WebPage::continueAccessibilitySearchInParentFrame(WebCore::FrameIdentifier childFrameID, WebCore::AccessibilitySearchCriteriaIPC criteria, CompletionHandler<void(Vector<WebCore::AccessibilityRemoteToken>&&)>&& completionHandler)
+{
+    // Get the main frame's document and AXObjectCache for this (parent) process.
+    RefPtr coreFrame = m_mainFrame->coreLocalFrame();
+    RefPtr document = coreFrame ? coreFrame->document() : nullptr;
+    CheckedPtr cache = document ? document->axObjectCache() : nullptr;
+    if (!cache) {
+        completionHandler({ });
+        return;
+    }
+
+    // Find the AXRemoteFrame via the frame tree and AccessibilityScrollView.
+    RefPtr remoteFrame = dynamicDowncast<WebCore::RemoteFrame>(coreFrame->tree().descendantByFrameID(childFrameID));
+    RefPtr remoteFrameView = remoteFrame ? remoteFrame->view() : nullptr;
+    RefPtr scrollView = dynamicDowncast<WebCore::AccessibilityScrollView>(cache->get(remoteFrameView.get()));
+    RefPtr childRemoteFrame = scrollView ? scrollView->remoteFrame() : nullptr;
+
+    if (!childRemoteFrame) {
+        completionHandler({ });
+        return;
+    }
+
+    unsigned originalLimit = criteria.resultsLimit;
+    // Get the web area as the anchor and use the child remote frame as the start object.
+    RefPtr webArea = cache->rootObjectForFrame(*coreFrame);
+    if (!webArea) {
+        completionHandler({ });
+        return;
+    }
+
+    // Create local criteria with webArea as anchor and AXRemoteFrame as start object.
+    auto localCriteria = criteria.toSearchCriteria(webArea.get());
+    localCriteria.startObject = childRemoteFrame.get();
+
+    auto stream = WebCore::AXSearchManager().findMatchingObjectsAsStream(WTF::move(localCriteria));
+    // Perform cross-process search coordination if there are nested remote frames in this process.
+    // Pass childFrameID as the excluded frame to prevent re-searching the frame that requested continuation.
+    auto searchResults = WebCore::performCrossProcessSearch(WTF::move(stream), criteria, webArea->treeID(), originalLimit, childFrameID);
+
+    completionHandler(convertSearchResultsToRemoteTokens(WTF::move(searchResults)));
+}
+#endif // PLATFORM(MAC)
+
+#if PLATFORM(MAC)
 void WebPage::getAccessibilityWebProcessDebugInfo(CompletionHandler<void(WebCore::AXDebugInfo)>&& completionHandler)
 {
     if (!AXObjectCache::isAppleInternalInstall()) {
@@ -669,7 +777,7 @@ void WebPage::updateMockAccessibilityElementAfterCommittingLoad()
 {
     RefPtr mainFrame = dynamicDowncast<WebCore::LocalFrame>(this->mainFrame());
     RefPtr document = mainFrame ? mainFrame->document() : nullptr;
-    [m_mockAccessibilityElement setHasMainFramePlugin:document ? document->isPluginDocument() : false];
+    [m_mockAccessibilityElement setHasMainFramePlugin:document && document->isPluginDocument()];
 }
 
 void WebPage::getProcessDisplayName(CompletionHandler<void(String&&)>&& completionHandler)
@@ -819,7 +927,7 @@ void WebPage::getPlatformEditorStateCommon(LocalFrame& frame, EditorState& resul
 #if PLATFORM(IOS_FAMILY)
         result.visualData->editableRootBounds = rootViewInteractionBounds(Ref { *editableRootOrFormControl });
 #endif
-    } else if (result.selectionIsRange)
+    } else if (result.selectionType == WebCore::SelectionType::Range)
         postLayoutData.selectionIsTransparentOrFullyClipped = selectionIsTransparentOrFullyClipped(selection);
 
 #if PLATFORM(IOS_FAMILY)
@@ -1455,7 +1563,7 @@ void WebPage::drawPagesToPDFFromPDFDocument(GraphicsContext& context, PDFDocumen
             break;
 
         context.beginPage(mediaBox);
-        drawPDFPage(pdfDocument, page, context.protectedPlatformContext().get(), printInfo.pageSetupScaleFactor, CGSizeMake(printInfo.availablePaperWidth, printInfo.availablePaperHeight));
+        drawPDFPage(pdfDocument, page, protect(context.platformContext()).get(), printInfo.pageSetupScaleFactor, CGSizeMake(printInfo.availablePaperWidth, printInfo.availablePaperHeight));
         context.endPage();
     }
 }
@@ -1639,7 +1747,7 @@ void WebPage::drawRectToImage(FrameIdentifier frameID, const PrintInfo& printInf
             ASSERT(!m_printContext);
             graphicsContext.scale(FloatSize(1, -1));
             graphicsContext.translate(0, -rect.height());
-            drawPDFDocument(graphicsContext.protectedPlatformContext().get(), pdfDocument.get(), printInfo, rect);
+            drawPDFDocument(protect(graphicsContext.platformContext()).get(), pdfDocument.get(), printInfo, rect);
         } else
             Ref { *m_printContext }->spoolRect(graphicsContext, rect);
     }
@@ -2168,7 +2276,7 @@ bool WebPage::isSpeaking() const
     return result;
 }
 
-bool WebPage::shouldAllowSingleClickToChangeSelection(WebCore::Node& targetNode, const WebCore::VisibleSelection& newSelection)
+bool WebPage::shouldAllowSingleClickToChangeSelection(WebCore::Node& targetNode, const WebCore::VisibleSelection& newSelection, WebCore::MouseEventInputSource inputSource)
 {
 #if !PLATFORM(MAC) || HAVE(APPKIT_GESTURES_SUPPORT)
 #if HAVE(APPKIT_GESTURES_SUPPORT)
@@ -2179,7 +2287,7 @@ bool WebPage::shouldAllowSingleClickToChangeSelection(WebCore::Node& targetNode,
     if (RefPtr editableRoot = newSelection.rootEditableElement(); editableRoot && editableRoot == targetNode.rootEditableElement()) {
         // FIXME: This logic should be made consistent for both macOS and iOS.
 #if PLATFORM(MAC)
-        return false;
+        return inputSource != WebCore::MouseEventInputSource::Automation;
 #else
         // Text interaction gestures will handle selection in the case where we are already editing the node. In the case where we're
         // just starting to focus an editable element by tapping on it, only change the selection if we weren't already showing an
@@ -2445,13 +2553,6 @@ VisiblePosition WebPage::visiblePositionInFocusedNodeForPoint(const LocalFrame& 
     return frame.visiblePositionForPoint(constrainedPoint);
 }
 
-#if ENABLE(CONTENT_CHANGE_OBSERVER) && !PLATFORM(IOS_FAMILY)
-void WebPage::didFinishContentChangeObserving(WebCore::FrameIdentifier, WebCore::ContentChange)
-{
-    notImplemented();
-}
-#endif
-
 InteractionInformationAtPosition WebPage::positionInformation(const InteractionInformationRequest& request)
 {
     return WebKit::positionInformationForWebPage(*this, request);
@@ -2544,13 +2645,12 @@ void WebPage::setSelectionRange(WebCore::IntPoint point, WebCore::TextGranularit
     if (!frame)
         return;
 
-#if ENABLE(PDF_PLUGIN) && PLATFORM(IOS_FAMILY)
-    // FIXME: Support text selection in embedded PDFs.
+#if ENABLE(PDF_PLUGIN) && ENABLE(TWO_PHASE_CLICKS)
     if (RefPtr pluginView = focusedPluginViewForFrame(*frame)) {
         pluginView->setSelectionRange(point, granularity);
         return;
     }
-#endif // ENABLE(PDF_PLUGIN) && PLATFORM(IOS_FAMILY)
+#endif // ENABLE(PDF_PLUGIN) && ENABLE(TWO_PHASE_CLICKS)
 
     auto range = rangeForGranularityAtPoint(*frame, point, granularity, isInteractingWithFocusedElement);
     if (range)
@@ -2565,12 +2665,12 @@ void WebPage::updateSelectionWithExtentPointAndBoundary(WebCore::IntPoint point,
     if (!frame)
         return callback(false);
 
-#if ENABLE(PDF_PLUGIN) && PLATFORM(IOS_FAMILY)
+#if ENABLE(PDF_PLUGIN) && ENABLE(TWO_PHASE_CLICKS)
     if (RefPtr pluginView = focusedPluginViewForFrame(*frame)) {
         auto movedEndpoint = pluginView->extendInitialSelection(point, granularity);
         return callback(movedEndpoint == SelectionEndpoint::End);
     }
-#endif // ENABLE(PDF_PLUGIN) && PLATFORM(IOS_FAMILY)
+#endif // ENABLE(PDF_PLUGIN) && ENABLE(TWO_PHASE_CLICKS)
 
     auto position = visiblePositionInFocusedNodeForPoint(*frame, point, isInteractingWithFocusedElement);
     auto newRange = rangeForGranularityAtPoint(*frame, point, granularity, isInteractingWithFocusedElement);
@@ -2692,8 +2792,100 @@ void WebPage::selectTextWithGranularityAtPoint(WebCore::IntPoint point, WebCore:
 
 #if ENABLE(TWO_PHASE_CLICKS)
 
-Awaitable<std::optional<WebCore::RemoteUserInputEventData>> WebPage::potentialTapAtPosition(std::optional<WebCore::FrameIdentifier> frameID, WebKit::TapIdentifier requestID, WebCore::FloatPoint position, bool shouldRequestMagnificationInformation)
+static void dispatchSyntheticMouseMove(LocalFrame& localFrame, const WebCore::FloatPoint& location, OptionSet<WebEventModifier> modifiers, WebCore::PointerID pointerId, WebCore::MouseEventInputSource inputSource)
 {
+    auto roundedAdjustedPoint = roundedIntPoint(location);
+    auto mouseEvent = PlatformMouseEvent(
+        roundedAdjustedPoint, roundedAdjustedPoint,
+        MouseButton::None, PlatformEvent::Type::MouseMoved, 0,
+        platform(modifiers), MonotonicTime::now(),
+        WebCore::ForceAtClick, WebCore::SyntheticClickType::OneFingerTap,
+        inputSource,
+        pointerId
+    );
+    localFrame.eventHandler().dispatchSyntheticMouseMove(mouseEvent);
+}
+
+void WebPage::handleSyntheticClick(std::optional<WebCore::FrameIdentifier> frameID, Node& nodeRespondingToClick, const WebCore::FloatPoint& location, OptionSet<WebEventModifier> modifiers, WebCore::PointerID pointerId)
+{
+    Ref respondingDocument = nodeRespondingToClick.document();
+    m_hasHandledSyntheticClick = true;
+
+    if (!respondingDocument->settings().contentChangeObserverEnabled() || respondingDocument->quirks().shouldIgnoreContentObservationForClick(nodeRespondingToClick)) {
+        completeSyntheticClick(frameID, nodeRespondingToClick, location, modifiers, WebCore::SyntheticClickType::OneFingerTap, pointerId);
+        return;
+    }
+
+    Ref contentChangeObserver = respondingDocument->contentChangeObserver();
+    contentChangeObserver->setClickTarget(nodeRespondingToClick);
+    auto targetNodeWentFromHiddenToVisible = contentChangeObserver->hiddenTouchTarget() == &nodeRespondingToClick && ContentChangeObserver::isConsideredVisible(nodeRespondingToClick);
+    {
+        LOG_WITH_STREAM(ContentObservation, stream << "handleSyntheticClick: node(" << &nodeRespondingToClick << ") " << location);
+        ContentChangeObserver::MouseMovedScope observingScope(respondingDocument);
+        RefPtr localRootFrame = this->localRootFrame(frameID);
+        if (!localRootFrame)
+            return;
+        dispatchSyntheticMouseMove(*localRootFrame, location, modifiers, pointerId, m_potentialTapInputSource);
+        protect(localRootFrame->document())->updateStyleIfNeeded();
+        if (m_isClosed)
+            return;
+    }
+
+    if (targetNodeWentFromHiddenToVisible) {
+        LOG(ContentObservation, "handleSyntheticClick: target node was hidden and now is visible -> hover.");
+        didHandleTapAsHover();
+        return;
+    }
+
+    auto nodeTriggersFastPath = [&](auto& targetNode) {
+        RefPtr element = dynamicDowncast<Element>(targetNode);
+        if (!element)
+            return false;
+        if (is<HTMLFormControlElement>(*element))
+            return true;
+        if (element->document().quirks().shouldIgnoreAriaForFastPathContentObservationCheck())
+            return false;
+        auto ariaRole = AccessibilityObject::ariaRoleToWebCoreRole(element->getAttribute(HTMLNames::roleAttr));
+        return AccessibilityObject::isARIAControl(ariaRole);
+    };
+    auto targetNodeTriggersFastPath = nodeTriggersFastPath(nodeRespondingToClick);
+
+    auto observedContentChange = contentChangeObserver->observedContentChange();
+    auto continueContentObservation = !(observedContentChange == WebCore::ContentChange::Visibility || targetNodeTriggersFastPath);
+    if (continueContentObservation) {
+        // Wait for callback to didFinishContentChangeObserving() to decide whether to send the click event.
+        const Seconds observationDuration = 32_ms;
+        contentChangeObserver->startContentObservationForDuration(observationDuration);
+        LOG(ContentObservation, "handleSyntheticClick: Can't decide it yet -> wait.");
+        m_pendingSyntheticClickNode = nodeRespondingToClick;
+        m_pendingSyntheticClickLocation = location;
+        m_pendingSyntheticClickModifiers = modifiers;
+        m_pendingSyntheticClickPointerId = pointerId;
+        return;
+    }
+    contentChangeObserver->stopContentObservation();
+    callOnMainRunLoop([protectedThis = Ref { *this }, targetNode = Ref<Node>(nodeRespondingToClick), location, modifiers, observedContentChange, pointerId, frameID] {
+        if (protectedThis->m_isClosed || !protectedThis->corePage())
+            return;
+
+        auto shouldStayAtHoverState = observedContentChange == WebCore::ContentChange::Visibility;
+        if (shouldStayAtHoverState) {
+            // The move event caused new contents to appear. Don't send synthetic click event, but just ensure that the mouse is on the most recent content.
+            if (RefPtr localRootFrame = protectedThis->localRootFrame(frameID))
+                dispatchSyntheticMouseMove(*localRootFrame, location, modifiers, pointerId, protectedThis->m_potentialTapInputSource);
+            LOG(ContentObservation, "handleSyntheticClick: Observed meaningful visible change -> hover.");
+            protectedThis->didHandleTapAsHover();
+            return;
+        }
+        LOG(ContentObservation, "handleSyntheticClick: calling completeSyntheticClick -> click.");
+        protectedThis->completeSyntheticClick(frameID, targetNode, location, modifiers, WebCore::SyntheticClickType::OneFingerTap, pointerId);
+    });
+}
+
+Awaitable<std::optional<WebCore::RemoteUserInputEventData>> WebPage::potentialTapAtPosition(std::optional<WebCore::FrameIdentifier> frameID, WebKit::TapIdentifier requestID, WebCore::FloatPoint position, bool shouldRequestMagnificationInformation, WebKit::WebMouseEventInputSource inputSource)
+{
+    m_potentialTapInputSource = platform(inputSource);
+
     RefPtr localMainFrame = protect(*m_page)->localMainFrame();
 
     if (RefPtr localRootFrame = this->localRootFrame(frameID))
@@ -2759,8 +2951,8 @@ Awaitable<std::optional<WebCore::RemoteUserInputEventData>> WebPage::potentialTa
     }
 
     sendTapHighlightForNodeIfNecessary(requestID, m_potentialTapNode.get(), position);
-#if ENABLE(TOUCH_EVENTS)
-    if (m_potentialTapNode && !m_potentialTapNode->allowsDoubleTapGesture())
+#if ENABLE(TWO_PHASE_CLICKS)
+    if (RefPtr potentialTapNode = m_potentialTapNode; potentialTapNode && !potentialTapNode->allowsDoubleTapGesture())
         send(Messages::WebPageProxy::DisableDoubleTapGesturesDuringTapIfNecessary(requestID));
 #endif
 #endif // PLATFORM(IOS_FAMILY)
@@ -2775,7 +2967,7 @@ Awaitable<std::optional<WebCore::FrameIdentifier>> WebPage::commitPotentialTap(s
     if (remoteFrame)
         co_return remoteFrame->frameID();
 
-#if PLATFORM(IOS_FAMILY)
+#if ENABLE(TWO_PHASE_CLICKS)
     auto invalidTargetForSingleClick = !m_potentialTapNode;
     if (!invalidTargetForSingleClick) {
         bool targetRenders = m_potentialTapNode->renderer();
@@ -2789,19 +2981,23 @@ Awaitable<std::optional<WebCore::FrameIdentifier>> WebPage::commitPotentialTap(s
     RefPtr localRootFrame = this->localRootFrame(frameID);
 
     if (invalidTargetForSingleClick) {
+#if PLATFORM(IOS_FAMILY)
         if (localRootFrame) {
             constexpr OptionSet hitType { HitTestRequest::Type::ReadOnly, HitTestRequest::Type::Active, HitTestRequest::Type::AllowVisibleChildFrameContentOnly };
             auto roundedPoint = IntPoint { m_potentialTapLocation };
             auto result = localRootFrame->eventHandler().hitTestResultAtPoint(roundedPoint, hitType);
-            localRootFrame->eventHandler().setLastTouchedNode(result.innerNode());
+            localRootFrame->eventHandler().setLastTouchedNode(protect(result.innerNode()));
         }
+#endif
 
         commitPotentialTapFailed();
         co_return std::nullopt;
     }
 
+#if PLATFORM(IOS_FAMILY)
     if (localRootFrame)
         localRootFrame->eventHandler().setLastTouchedNode(nullptr);
+#endif
 
     FloatPoint adjustedPoint;
     RefPtr nodeRespondingToClick = localRootFrame ? localRootFrame->nodeRespondingToClickEvents(m_potentialTapLocation, adjustedPoint, m_potentialTapSecurityOrigin.get()) : nullptr;
@@ -2824,7 +3020,7 @@ Awaitable<std::optional<WebCore::FrameIdentifier>> WebPage::commitPotentialTap(s
         handleSyntheticClick(frameID, *nodeRespondingToClick, adjustedPoint, modifiers, pointerId);
     else
         commitPotentialTapFailed();
-#endif // PLATFORM(IOS_FAMILY)
+#endif // ENABLE(TWO_PHASE_CLICKS)
 
     m_potentialTapNode = nullptr;
     m_potentialTapLocation = FloatPoint();
@@ -2833,18 +3029,253 @@ Awaitable<std::optional<WebCore::FrameIdentifier>> WebPage::commitPotentialTap(s
     co_return std::nullopt;
 }
 
+void WebPage::cancelPotentialTapInFrame(WebFrame& frame)
+{
+    if (auto selectionChangedHandler = std::exchange(m_selectionChangedHandler, { }))
+        selectionChangedHandler();
+
+    if (m_potentialTapNode) {
+        RefPtr potentialTapFrame = m_potentialTapNode->document().frame();
+        if (potentialTapFrame && !potentialTapFrame->tree().isDescendantOf(protect(frame.coreLocalFrame())))
+            return;
+    }
+
+    m_potentialTapNode = nullptr;
+    m_potentialTapLocation = FloatPoint();
+    m_potentialTapSecurityOrigin = nullptr;
+}
+
 void WebPage::cancelPotentialTap()
 {
 #if ENABLE(CONTENT_CHANGE_OBSERVER)
     if (RefPtr localMainFrame = protect(*m_page)->localMainFrame())
         ContentChangeObserver::didCancelPotentialTap(*localMainFrame);
 #endif
-#if PLATFORM(IOS_FAMILY)
     cancelPotentialTapInFrame(m_mainFrame);
+}
+
+void WebPage::didHandleTapAsHover()
+{
+    invokePendingSyntheticClickCallback(SyntheticClickResult::Hover);
+    send(Messages::WebPageProxy::DidHandleTapAsHover());
+}
+
+void WebPage::sendTapHighlightForNodeIfNecessary(WebKit::TapIdentifier requestID, Node* node, FloatPoint point)
+{
+#if ENABLE(TWO_PHASE_CLICKS)
+    if (!node)
+        return;
+
+    RefPtr localMainFrame = m_page->localMainFrame();
+    if (!localMainFrame)
+        return;
+
+    if (m_page->isEditable() && node == protect(localMainFrame->document())->body())
+        return;
+
+    if (RefPtr element = dynamicDowncast<Element>(*node)) {
+        ASSERT(m_page);
+        localMainFrame->loader().prefetchDNSIfNeeded(element->absoluteLinkURL());
+    }
+
+    RefPtr updatedNode = node;
+    if (RefPtr area = dynamicDowncast<HTMLAreaElement>(*node)) {
+        updatedNode = area->imageElement();
+        if (!updatedNode)
+            return;
+    }
+
+#if ENABLE(PDF_PLUGIN)
+    if (RefPtr pluginView = pluginViewForFrame(protect(updatedNode->document().frame()))) {
+        if (auto rect = pluginView->highlightRectForTapAtPoint(point)) {
+#if ENABLE(CSS_TAP_HIGHLIGHT_COLOR)
+            auto highlightColor = RenderTheme::singleton().platformTapHighlightColor();
 #else
-    m_potentialTapNode = nullptr;
-    m_potentialTapLocation = FloatPoint();
-    m_potentialTapSecurityOrigin = nullptr;
+            auto highlightColor = Color::transparentBlack;
+#endif
+            auto highlightQuads = Vector { FloatQuad { WTF::move(*rect) } };
+            send(Messages::WebPageProxy::DidGetTapHighlightGeometries(requestID, WTF::move(highlightColor), WTF::move(highlightQuads), { }, { }, { }, { }, true));
+            return;
+        }
+    }
+#endif // ENABLE(PDF_PLUGIN)
+
+    Vector<FloatQuad> quads;
+    if (CheckedPtr renderer = updatedNode->renderer()) {
+        renderer->absoluteQuads(quads);
+#if ENABLE(CSS_TAP_HIGHLIGHT_COLOR)
+        auto highlightColor = renderer->style().tapHighlightColorResolvingCurrentColor();
+#else
+        auto highlightColor = Color::transparentBlack;
+#endif
+        if (!updatedNode->document().frame()->isMainFrame()) {
+            RefPtr view = updatedNode->document().frame()->view();
+            for (auto& quad : quads)
+                quad = view->contentsToRootView(quad);
+        }
+
+        LayoutRoundedRect::Radii borderRadii;
+        if (CheckedPtr renderBox = dynamicDowncast<RenderBox>(*renderer))
+            borderRadii = renderBox->borderRadii();
+
+        RefPtr element = dynamicDowncast<Element>(*updatedNode);
+        bool nodeHasBuiltInClickHandling = element && (is<HTMLFormControlElement>(*element) || is<HTMLAnchorElement>(*element) || is<HTMLLabelElement>(*element) || is<HTMLSummaryElement>(*element) || element->isLink());
+        send(Messages::WebPageProxy::DidGetTapHighlightGeometries(requestID, highlightColor, quads, roundedIntSize(borderRadii.topLeft()), roundedIntSize(borderRadii.topRight()), roundedIntSize(borderRadii.bottomLeft()), roundedIntSize(borderRadii.bottomRight()), nodeHasBuiltInClickHandling));
+    }
+#else
+    UNUSED_PARAM(requestID);
+    UNUSED_PARAM(node);
+    UNUSED_PARAM(point);
+#endif
+}
+
+#if ENABLE(CONTENT_CHANGE_OBSERVER)
+void WebPage::didFinishContentChangeObserving(WebCore::FrameIdentifier frameID, WebCore::ContentChange observedContentChange)
+{
+    LOG_WITH_STREAM(ContentObservation, stream << "didFinishContentChangeObserving: pending target node(" << m_pendingSyntheticClickNode << ")");
+    if (!m_pendingSyntheticClickNode)
+        return;
+    callOnMainRunLoop([
+        protectedThis = Ref { *this },
+        targetNode = Ref<Node>(*m_pendingSyntheticClickNode),
+        originalDocument = WeakPtr<Document, WeakPtrImplWithEventTargetData> { m_pendingSyntheticClickNode->document() },
+        observedContentChange,
+        location = m_pendingSyntheticClickLocation,
+        modifiers = m_pendingSyntheticClickModifiers,
+        pointerId = m_pendingSyntheticClickPointerId,
+        inputSource = m_potentialTapInputSource,
+        frameID
+    ] {
+        if (protectedThis->m_isClosed || !protectedThis->corePage())
+            return;
+        if (!originalDocument || &targetNode->document() != originalDocument)
+            return;
+
+        // Only dispatch the click if the document didn't get changed by any timers started by the move event.
+        if (observedContentChange == WebCore::ContentChange::None) {
+            LOG(ContentObservation, "No change was observed -> click.");
+            protectedThis->completeSyntheticClick(frameID, targetNode, location, modifiers, WebCore::SyntheticClickType::OneFingerTap, pointerId);
+            return;
+        }
+        // Ensure that the mouse is on the most recent content.
+        LOG(ContentObservation, "Observed meaningful visible change -> hover.");
+        if (RefPtr localRootFrame = protectedThis->localRootFrame(frameID))
+            dispatchSyntheticMouseMove(*localRootFrame, location, modifiers, pointerId, inputSource);
+
+        protectedThis->didHandleTapAsHover();
+    });
+    m_pendingSyntheticClickNode = nullptr;
+    m_pendingSyntheticClickLocation = { };
+    m_pendingSyntheticClickModifiers = { };
+    m_pendingSyntheticClickPointerId = 0;
+}
+#endif // ENABLE(CONTENT_CHANGE_OBSERVER)
+
+void WebPage::invokePendingSyntheticClickCallback(SyntheticClickResult result)
+{
+    if (auto callback = std::exchange(m_pendingSyntheticClickCallback, { }))
+        callback(result);
+}
+
+void WebPage::commitPotentialTapFailed()
+{
+    if (auto selectionChangedHandler = std::exchange(m_selectionChangedHandler, { }))
+        selectionChangedHandler();
+
+#if ENABLE(CONTENT_CHANGE_OBSERVER)
+    if (RefPtr localMainFrame = protect(*m_page)->localMainFrame())
+        ContentChangeObserver::didCancelPotentialTap(*localMainFrame);
+#endif
+#if PLATFORM(IOS_FAMILY)
+    clearSelectionAfterTapIfNeeded();
+#endif
+    invokePendingSyntheticClickCallback(SyntheticClickResult::Failed);
+
+    send(Messages::WebPageProxy::CommitPotentialTapFailed());
+    send(Messages::WebPageProxy::DidNotHandleTapAsClick(roundedIntPoint(m_potentialTapLocation)));
+}
+
+void WebPage::completeSyntheticClick(std::optional<WebCore::FrameIdentifier> frameID, Node& nodeRespondingToClick, const WebCore::FloatPoint& location, OptionSet<WebEventModifier> modifiers, SyntheticClickType syntheticClickType, WebCore::PointerID pointerId)
+{
+    SetForScope completeSyntheticClickScope { m_completingSyntheticClick, true };
+    IntPoint roundedAdjustedPoint = roundedIntPoint(location);
+
+    // FIXME: Make this function take a root frame's ID instead of taking a frame ID of a non-root frame and replacing it with the root frame.
+    auto rootFrameID = frameID;
+    if (RefPtr webFrame = WebProcess::singleton().webFrame(frameID)) {
+        if (RefPtr frame = webFrame->coreLocalFrame(); frame && !frame->isRootFrame())
+            rootFrameID = WebFrame::fromCoreFrame(protect(frame->rootFrame()))->frameID();
+    }
+
+    RefPtr localRootFrame = this->localRootFrame(rootFrameID);
+    if (!localRootFrame) {
+        invokePendingSyntheticClickCallback(SyntheticClickResult::PageInvalid);
+        return;
+    }
+
+    RefPtr oldFocusedFrame = m_page->focusController().focusedLocalFrame();
+    RefPtr<Element> oldFocusedElement = oldFocusedFrame ? oldFocusedFrame->document()->focusedElement() : nullptr;
+
+    SetForScope userIsInteractingChange { m_userIsInteracting, true };
+
+#if PLATFORM(IOS_FAMILY)
+    m_lastInteractionLocation = roundedAdjustedPoint;
+#endif
+
+    // FIXME: Pass caps lock state.
+    auto platformModifiers = platform(modifiers);
+
+    bool handledPress = localRootFrame->eventHandler().handleMousePressEvent(PlatformMouseEvent(roundedAdjustedPoint, roundedAdjustedPoint, MouseButton::Left, PlatformEvent::Type::MousePressed, 1, platformModifiers, MonotonicTime::now(), WebCore::ForceAtClick, syntheticClickType, m_potentialTapInputSource, pointerId)).wasHandled();
+    if (m_isClosed)
+        return;
+
+    if (auto selectionChangedHandler = std::exchange(m_selectionChangedHandler, { }))
+        selectionChangedHandler();
+#if PLATFORM(IOS_FAMILY)
+    else if (!handledPress)
+        clearSelectionAfterTapIfNeeded();
+#endif
+
+    auto releaseEvent = PlatformMouseEvent { roundedAdjustedPoint, roundedAdjustedPoint, MouseButton::Left, PlatformEvent::Type::MouseReleased, 1, platformModifiers, MonotonicTime::now(), ForceAtClick, syntheticClickType, m_potentialTapInputSource, pointerId };
+    bool handledRelease = localRootFrame->eventHandler().handleMouseReleaseEvent(releaseEvent).wasHandled();
+    if (m_isClosed)
+        return;
+
+    RefPtr newFocusedFrame = m_page->focusController().focusedLocalFrame();
+    RefPtr<Element> newFocusedElement = newFocusedFrame ? newFocusedFrame->document()->focusedElement() : nullptr;
+
+    if (nodeRespondingToClick.document().settings().contentChangeObserverEnabled()) {
+        Ref document = nodeRespondingToClick.document();
+        // Dispatch mouseOut to dismiss tooltip content when tapping on the control bar buttons (cc, settings).
+        if (document->quirks().needsYouTubeMouseOutQuirk()) {
+            if (RefPtr frame = document->frame()) {
+                PlatformMouseEvent event { roundedAdjustedPoint, roundedAdjustedPoint, MouseButton::Left, PlatformEvent::Type::NoType, 0, platformModifiers, MonotonicTime::now(), 0, WebCore::SyntheticClickType::NoTap, m_potentialTapInputSource, pointerId };
+                if (!nodeRespondingToClick.isConnected())
+                    frame->eventHandler().dispatchSyntheticMouseMove(event);
+                frame->eventHandler().dispatchSyntheticMouseOut(event);
+            }
+        }
+    }
+
+    if (m_isClosed)
+        return;
+
+#if ENABLE(PDF_PLUGIN)
+    if (RefPtr pluginElement = dynamicDowncast<HTMLPlugInElement>(nodeRespondingToClick)) {
+        if (RefPtr pluginWidget = downcast<PluginView>(pluginElement->pluginWidget()))
+            pluginWidget->handleSyntheticClick(WTF::move(releaseEvent));
+    }
+#endif
+
+    invokePendingSyntheticClickCallback(SyntheticClickResult::Click);
+
+    if ((!handledPress && !handledRelease) || !nodeRespondingToClick.isElementNode())
+        send(Messages::WebPageProxy::DidNotHandleTapAsClick(roundedIntPoint(location)));
+
+    send(Messages::WebPageProxy::DidCompleteSyntheticClick());
+
+#if PLATFORM(IOS_FAMILY)
+    scheduleLayoutViewportHeightExpansionUpdate();
 #endif
 }
 

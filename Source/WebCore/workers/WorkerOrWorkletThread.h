@@ -60,10 +60,9 @@ public:
 
     virtual WorkerDebuggerProxy* workerDebuggerProxy() const = 0;
     virtual WorkerLoaderProxy* workerLoaderProxy() const = 0;
-    virtual CheckedPtr<WorkerLoaderProxy> checkedWorkerLoaderProxy() const;
 
     WorkerOrWorkletGlobalScope* globalScope() const { return m_globalScope.get(); }
-    WorkerRunLoop& runLoop() { return m_runLoop; }
+    WorkerRunLoop& runLoop() LIFETIME_BOUND { return m_runLoop; }
 
     void start(Function<void(const String&)>&& evaluateCallback = { });
     void stop(Function<void()>&& terminatedCallback = { });
@@ -74,7 +73,7 @@ public:
     void suspend();
     void resume();
 
-    const String& inspectorIdentifier() const { return m_inspectorIdentifier; }
+    const String& inspectorIdentifier() const LIFETIME_BOUND { return m_inspectorIdentifier; }
 
     static ThreadSafeWeakHashSet<WorkerOrWorkletThread>& workerOrWorkletThreads();
     static void releaseFastMallocFreeMemoryInAllThreads();

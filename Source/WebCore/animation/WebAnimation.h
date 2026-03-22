@@ -74,7 +74,7 @@ public:
     void deref() const final { RefCounted::deref(); }
     USING_CAN_MAKE_WEAKPTR(EventTarget);
 
-    WEBCORE_EXPORT static HashSet<CheckedRef<WebAnimation>>& instances();
+    WEBCORE_EXPORT static HashSet<CheckedRef<WebAnimation>>& NODELETE instances();
 
     virtual bool isStyleOriginatedAnimation() const { return false; }
     virtual bool isCSSAnimation() const { return false; }
@@ -82,14 +82,14 @@ public:
 
     bool isSkippedContentAnimation() const;
 
-    const String& id() const { return m_id; }
+    const String& id() const LIFETIME_BOUND { return m_id; }
     void setId(String&&);
 
     AnimationEffect* bindingsEffect() const { return effect(); }
     virtual void setBindingsEffect(RefPtr<AnimationEffect>&&);
     AnimationEffect* effect() const { return m_effect.get(); }
     void setEffect(RefPtr<AnimationEffect>&&);
-    KeyframeEffect* keyframeEffect() const;
+    KeyframeEffect* NODELETE keyframeEffect() const;
 
     virtual AnimationTimeline* bindingsTimeline() const { return timeline(); }
     virtual void setBindingsTimeline(RefPtr<AnimationTimeline>&&);
@@ -112,10 +112,10 @@ public:
     bool pending() const { return hasPendingPauseTask() || hasPendingPlayTask(); }
 
     using ReadyPromise = DOMPromiseProxyWithResolveCallback<IDLInterface<WebAnimation>>;
-    ReadyPromise& ready() { return m_readyPromise.get(); }
+    ReadyPromise& ready() LIFETIME_BOUND { return m_readyPromise.get(); }
 
     using FinishedPromise = DOMPromiseProxyWithResolveCallback<IDLInterface<WebAnimation>>;
-    FinishedPromise& finished() { return m_finishedPromise.get(); }
+    FinishedPromise& finished() LIFETIME_BOUND { return m_finishedPromise.get(); }
 
     enum class Silently : bool { No, Yes };
     virtual void cancel(Silently = Silently::No);
@@ -138,8 +138,8 @@ public:
     virtual PlayState bindingsPlayState() const { return playState(); }
     virtual ReplaceState bindingsReplaceState() const { return replaceState(); }
     virtual bool bindingsPending() const { return pending(); }
-    virtual ReadyPromise& bindingsReady() { return ready(); }
-    virtual FinishedPromise& bindingsFinished() { return finished(); }
+    virtual ReadyPromise& bindingsReady() LIFETIME_BOUND { return ready(); }
+    virtual FinishedPromise& bindingsFinished() LIFETIME_BOUND { return finished(); }
     virtual ExceptionOr<void> bindingsPlay() { return play(); }
     virtual ExceptionOr<void> bindingsPause() { return pause(); }
     std::optional<WebAnimationTime> holdTime() const { return m_holdTime; }
@@ -156,7 +156,7 @@ public:
     virtual void setBindingsRangeEnd(TimelineRangeValue&&);
     void setRangeStart(Style::SingleAnimationRangeStart&&);
     void setRangeEnd(Style::SingleAnimationRangeEnd&&);
-    const Style::SingleAnimationRange& range();
+    const Style::SingleAnimationRange& range() LIFETIME_BOUND;
 
     bool needsTick() const;
     virtual void tick();
@@ -170,8 +170,8 @@ public:
     bool hasPendingFinishNotification() const { return m_finishNotificationStepsMicrotaskPending; }
     void updateRelevance();
     void effectTimingDidChange();
-    void suspendEffectInvalidation();
-    void unsuspendEffectInvalidation();
+    void NODELETE suspendEffectInvalidation();
+    void NODELETE unsuspendEffectInvalidation();
     bool isEffectInvalidationSuspended() const { return m_suspendCount; }
     void setSuspended(bool);
     bool isSuspended() const { return m_isSuspended; }
@@ -200,24 +200,25 @@ protected:
     virtual void animationDidFinish();
     WebAnimationTime zeroTime() const;
 
+    enum class AutoRewind : bool { No, Yes };
+    ExceptionOr<void> play(AutoRewind);
+
 private:
     enum class DidSeek : bool { No, Yes };
     enum class SynchronouslyNotify : bool { No, Yes };
     enum class RespectHoldTime : bool { No, Yes };
-    enum class AutoRewind : bool { No, Yes };
     enum class TimeToRunPendingTask : uint8_t { NotScheduled, ASAP, WhenReady };
 
     void timingDidChange(DidSeek, SynchronouslyNotify, Silently = Silently::No);
     void updateFinishedState(DidSeek, SynchronouslyNotify);
     WebAnimationTime effectEndTime() const;
-    WebAnimation& readyPromiseResolve();
-    WebAnimation& finishedPromiseResolve();
+    WebAnimation& NODELETE readyPromiseResolve();
+    WebAnimation& NODELETE finishedPromiseResolve();
     std::optional<WebAnimationTime> currentTime(RespectHoldTime, UseCachedCurrentTime = UseCachedCurrentTime::Yes) const;
     ExceptionOr<void> silentlySetCurrentTime(std::optional<WebAnimationTime>);
     void finishNotificationSteps();
     bool hasPendingPauseTask() const { return m_timeToRunPendingPauseTask != TimeToRunPendingTask::NotScheduled; }
     bool hasPendingPlayTask() const { return m_timeToRunPendingPlayTask != TimeToRunPendingTask::NotScheduled; }
-    ExceptionOr<void> play(AutoRewind);
     void runPendingPauseTask();
     void runPendingPlayTask();
     void resetPendingTasks();

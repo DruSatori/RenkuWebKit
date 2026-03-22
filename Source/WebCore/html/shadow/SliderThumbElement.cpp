@@ -79,7 +79,7 @@ inline static Decimal sliderPosition(HTMLInputElement& element)
     return stepRange.proportionFromValue(stepRange.clampValue(oldValue));
 }
 
-inline static bool hasVerticalAppearance(HTMLInputElement& input)
+inline static bool NODELETE hasVerticalAppearance(HTMLInputElement& input)
 {
     ASSERT(input.renderer());
     return !input.renderer()->isHorizontalWritingMode() || input.renderer()->style().usedAppearance() == StyleAppearance::SliderVertical;
@@ -103,7 +103,7 @@ public:
 
 private:
     void layout() override;
-    bool isFlexibleBoxImpl() const override { return true; }
+    bool NODELETE isFlexibleBoxImpl() const override { return true; }
 };
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(RenderSliderContainer);
@@ -580,10 +580,10 @@ std::optional<Style::UnadjustedStyle> SliderThumbElement::resolveCustomStyle(con
     auto elementStyle = resolveStyle(resolutionContext);
     switch (hostStyle->usedAppearance()) {
     case StyleAppearance::SliderVertical:
-        elementStyle.style->setUsedAppearance(StyleAppearance::SliderThumbVertical);
+        protect(elementStyle.style)->setUsedAppearance(StyleAppearance::SliderThumbVertical);
         break;
     case StyleAppearance::SliderHorizontal:
-        elementStyle.style->setUsedAppearance(StyleAppearance::SliderThumbHorizontal);
+        protect(elementStyle.style)->setUsedAppearance(StyleAppearance::SliderThumbHorizontal);
         break;
     default:
         break;

@@ -93,7 +93,7 @@ std::optional<WebCore::ScrollbarOverlayStyle> toCoreScrollbarStyle(_WKOverlayScr
     return std::nullopt;
 }
 
-static WebCore::FloatBoxExtent coreBoxExtentsFromEdgeInsets(NSEdgeInsets insets)
+static WebCore::FloatBoxExtent NODELETE coreBoxExtentsFromEdgeInsets(NSEdgeInsets insets)
 {
     return {
         static_cast<float>(insets.top),
@@ -233,7 +233,7 @@ static WebCore::FloatBoxExtent coreBoxExtentsFromEdgeInsets(NSEdgeInsets insets)
 
 - (void)_setSemanticContext:(NSViewSemanticContext)semanticContext
 {
-    auto wasUsingFormSemanticContext = _impl ? _impl->useFormSemanticContext() : false;
+    auto wasUsingFormSemanticContext = _impl && _impl->useFormSemanticContext();
 
     [super _setSemanticContext:semanticContext];
 
@@ -557,12 +557,12 @@ ALLOW_DEPRECATED_IMPLEMENTATIONS_BEGIN
 
 - (void)mouseDown:(NSEvent *)event
 {
-    _impl->mouseDown(event, WebKit::WebMouseEventInputSource::Hardware);
+    _impl->mouseDown(event, WebKit::WebMouseEventInputSource::UserDriven);
 }
 
 - (void)mouseUp:(NSEvent *)event
 {
-    _impl->mouseUp(event, WebKit::WebMouseEventInputSource::Hardware);
+    _impl->mouseUp(event, WebKit::WebMouseEventInputSource::UserDriven);
 }
 
 - (void)mouseDragged:(NSEvent *)event
@@ -1046,24 +1046,20 @@ ALLOW_DEPRECATED_IMPLEMENTATIONS_END
     return _textFinderClient.get();
 }
 
-- (RetainPtr<WKTextFinderClient>)_protectedTextFinderClient
-{
-    return [self _ensureTextFinderClient];
-}
 
 - (void)findMatchesForString:(NSString *)targetString relativeToMatch:(id <NSTextFinderAsynchronousDocumentFindMatch>)relativeMatch findOptions:(NSTextFinderAsynchronousDocumentFindOptions)findOptions maxResults:(NSUInteger)maxResults resultCollector:(void (^)(NSArray *matches, BOOL didWrap))resultCollector
 {
-    [[self _protectedTextFinderClient] findMatchesForString:targetString relativeToMatch:relativeMatch findOptions:findOptions maxResults:maxResults resultCollector:resultCollector];
+    [protect([self _ensureTextFinderClient]) findMatchesForString:targetString relativeToMatch:relativeMatch findOptions:findOptions maxResults:maxResults resultCollector:resultCollector];
 }
 
 - (void)replaceMatches:(NSArray *)matches withString:(NSString *)replacementString inSelectionOnly:(BOOL)selectionOnly resultCollector:(void (^)(NSUInteger replacementCount))resultCollector
 {
-    [[self _protectedTextFinderClient] replaceMatches:matches withString:replacementString inSelectionOnly:selectionOnly resultCollector:resultCollector];
+    [protect([self _ensureTextFinderClient]) replaceMatches:matches withString:replacementString inSelectionOnly:selectionOnly resultCollector:resultCollector];
 }
 
 - (void)scrollFindMatchToVisible:(id<NSTextFinderAsynchronousDocumentFindMatch>)match
 {
-    [[self _protectedTextFinderClient] scrollFindMatchToVisible:match];
+    [protect([self _ensureTextFinderClient]) scrollFindMatchToVisible:match];
 }
 
 - (NSView *)documentContainerView
@@ -1073,12 +1069,12 @@ ALLOW_DEPRECATED_IMPLEMENTATIONS_END
 
 - (void)getSelectedText:(void (^)(NSString *selectedTextString))completionHandler
 {
-    [[self _protectedTextFinderClient] getSelectedText:completionHandler];
+    [protect([self _ensureTextFinderClient]) getSelectedText:completionHandler];
 }
 
 - (void)selectFindMatch:(id <NSTextFinderAsynchronousDocumentFindMatch>)findMatch completionHandler:(void (^)(void))completionHandler
 {
-    [[self _protectedTextFinderClient] selectFindMatch:findMatch completionHandler:completionHandler];
+    [protect([self _ensureTextFinderClient]) selectFindMatch:findMatch completionHandler:completionHandler];
 }
 
 #if ENABLE(DRAG_SUPPORT)
@@ -1239,11 +1235,11 @@ ALLOW_DEPRECATED_IMPLEMENTATIONS_END
     _impl->effectiveAppearanceDidChange();
 }
 
+@end
+
 #if USE(APPLE_INTERNAL_SDK) && __has_include(<WebKitAdditions/WKWebViewMacAdditionsAfter.mm>)
 #import <WebKitAdditions/WKWebViewMacAdditionsAfter.mm>
 #endif
-
-@end
 
 #pragma mark -
 
@@ -1363,7 +1359,7 @@ ALLOW_DEPRECATED_DECLARATIONS_END
 - (id)_web_immediateActionAnimationControllerForHitTestResultInternal:(API::HitTestResult*)hitTestResult withType:(uint32_t)type userData:(API::Object*)userData
 {
     RetainPtr data = userData ? static_cast<id<NSSecureCoding>>(userData->wrapper()) : nil;
-    return [self _immediateActionAnimationControllerForHitTestResult:protectedWrapper(*hitTestResult).get() withType:(_WKImmediateActionType)type userData:data.get()];
+    return [self _immediateActionAnimationControllerForHitTestResult:protect(wrapper(*hitTestResult)).get() withType:(_WKImmediateActionType)type userData:data.get()];
 }
 
 - (void)_web_prepareForImmediateActionAnimation
@@ -1395,6 +1391,7 @@ ALLOW_DEPRECATED_DECLARATIONS_END
 
 - (void)_web_didChangeContentSize:(NSSize)newSize
 {
+    _lastContentSize = newSize;
 }
 
 - (BOOL)_web_hasActiveIntelligenceTextEffects

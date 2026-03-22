@@ -194,7 +194,7 @@ Ref<WebProcessPool> WebProcessPool::create(API::ProcessPoolConfiguration& config
     return adoptRef(*new WebProcessPool(configuration));
 }
 
-static Vector<WeakRef<WebProcessPool>>& processPools()
+static Vector<WeakRef<WebProcessPool>>& NODELETE processPools()
 {
     static NeverDestroyed<Vector<WeakRef<WebProcessPool>>> processPools;
     return processPools;
@@ -207,7 +207,7 @@ Vector<Ref<WebProcessPool>> WebProcessPool::allProcessPools()
     });
 }
 
-static HashSet<String, ASCIICaseInsensitiveHash>& globalURLSchemesWithCustomProtocolHandlers()
+static HashSet<String, ASCIICaseInsensitiveHash>& NODELETE globalURLSchemesWithCustomProtocolHandlers()
 {
     static NeverDestroyed<HashSet<String, ASCIICaseInsensitiveHash>> set;
     return set;
@@ -470,7 +470,7 @@ void WebProcessPool::setApplicationIsActive(bool isActive)
     m_webProcessCache->setApplicationIsActive(isActive);
 }
 
-static bool shouldReportNetworkOrGPUProcessCrash(ProcessTerminationReason reason)
+static bool NODELETE shouldReportNetworkOrGPUProcessCrash(ProcessTerminationReason reason)
 {
     switch (reason) {
     case ProcessTerminationReason::ExceededMemoryLimit:
@@ -528,11 +528,6 @@ GPUProcessProxy& WebProcessPool::ensureGPUProcess()
     return *m_gpuProcess;
 }
 
-Ref<GPUProcessProxy> WebProcessPool::ensureProtectedGPUProcess()
-{
-    return ensureGPUProcess();
-}
-
 void WebProcessPool::gpuProcessDidFinishLaunching(ProcessID)
 {
     auto processes = m_processes;
@@ -568,26 +563,16 @@ void WebProcessPool::createGPUProcessConnection(WebProcessProxy& webProcessProxy
 #if PLATFORM(COCOA)
     parameters.applicationBundleIdentifier = applicationBundleIdentifier();
 #endif
-    ensureProtectedGPUProcess()->createGPUProcessConnection(webProcessProxy, WTF::move(connectionIdentifier), WTF::move(parameters));
+    protect(ensureGPUProcess())->createGPUProcessConnection(webProcessProxy, WTF::move(connectionIdentifier), WTF::move(parameters));
 }
 #endif // ENABLE(GPU_PROCESS)
 
 #if ENABLE(MODEL_PROCESS)
 ModelProcessProxy& WebProcessPool::ensureModelProcess()
 {
-    if (!m_modelProcess) {
-        Ref modelProcess = ModelProcessProxy::getOrCreate();
-        m_modelProcess = modelProcess.copyRef();
-    }
+    if (!m_modelProcess)
+        m_modelProcess = ModelProcessProxy::getOrCreate();
     return *m_modelProcess;
-}
-
-Ref<ModelProcessProxy> WebProcessPool::ensureProtectedModelProcess(WebProcessProxy& requestingWebProcess)
-{
-    RELEASE_ASSERT(requestingWebProcess.sharedPreferencesForWebProcessValue().modelElementEnabled);
-    RELEASE_ASSERT(requestingWebProcess.sharedPreferencesForWebProcessValue().modelProcessEnabled);
-
-    return ensureModelProcess();
 }
 
 void WebProcessPool::modelProcessDidFinishLaunching(ProcessID)
@@ -631,7 +616,9 @@ void WebProcessPool::createModelProcessConnection(WebProcessProxy& webProcessPro
     parameters.presentingApplicationAuditToken = configuration().presentingApplicationProcessToken();
 #endif
 
-    ensureProtectedModelProcess(webProcessProxy)->createModelProcessConnection(webProcessProxy, WTF::move(connectionIdentifier), WTF::move(parameters));
+    RELEASE_ASSERT(webProcessProxy.sharedPreferencesForWebProcessValue().modelElementEnabled);
+    RELEASE_ASSERT(webProcessProxy.sharedPreferencesForWebProcessValue().modelProcessEnabled);
+    protect(ensureModelProcess())->createModelProcessConnection(webProcessProxy, WTF::move(connectionIdentifier), WTF::move(parameters));
 }
 
 void WebProcessPool::startedPlayingModels(IPC::Connection& connection)
@@ -715,22 +702,19 @@ void WebProcessPool::establishRemoteWorkerContextConnectionToNetworkProcess(Remo
     auto useProcessForRemoteWorkers = [&](WebProcessProxy& process) {
         remoteWorkerProcessProxy = process;
         process.enableRemoteWorkers(workerType, processPool->userContentControllerForRemoteWorkers());
-        if (process.isInProcessCache()) {
-            processPool->webProcessCache().removeProcess(process, WebProcessCache::ShouldShutDownProcess::No);
-            ASSERT(!process.isInProcessCache());
-        }
+        RELEASE_ASSERT(!process.isInProcessCache());
     };
 
     if (serviceWorkerPageIdentifier) {
         ASSERT(workerType == RemoteWorkerType::ServiceWorker);
         // This is a service worker for a service worker page so we need to make sure we use use the page's WebProcess for the service worker.
-        if (RefPtr process = WebProcessProxy::processForIdentifier(serviceWorkerPageIdentifier->processIdentifier()))
+        if (RefPtr process = WebProcessProxy::processForIdentifier(serviceWorkerPageIdentifier->processIdentifier()); process && !process->isInProcessCache())
             useProcessForRemoteWorkers(*process);
     }
 
     // Prioritize the requesting WebProcess for running the service worker.
     if (!remoteWorkerProcessProxy && !s_useSeparateServiceWorkerProcess && requestingProcess && requestingProcess->state() != WebProcessProxy::State::Terminated) {
-        if (requestingProcess->websiteDataStore() == websiteDataStore && requestingProcess->site() == site)
+        if (requestingProcess->websiteDataStore() == websiteDataStore && requestingProcess->site() == site && !requestingProcess->isInProcessCache())
             useProcessForRemoteWorkers(*requestingProcess);
     }
 
@@ -743,6 +727,8 @@ void WebProcessPool::establishRemoteWorkerContextConnectionToNetworkProcess(Remo
             if (process->site() != site)
                 continue;
             if (process->lockdownMode() != lockdownMode)
+                continue;
+            if (process->isInProcessCache())
                 continue;
 
             useProcessForRemoteWorkers(process);
@@ -1285,7 +1271,7 @@ Ref<WebProcessProxy> WebProcessPool::processForSite(WebsiteDataStore& websiteDat
         }
     } else if (site && !site->isEmpty() && processSwapDisposition != ProcessSwapDisposition::COOP) {
         // We don't reuse cached processess because the process cache is per site, whereas COOP swaps are based on origin.
-        if (RefPtr process = webProcessCache().takeProcess(*site, isolatedProcessType, websiteDataStore, lockdownMode, enhancedSecurity, pageConfiguration)) {
+        if (RefPtr process = webProcessCache().takeProcess(*site, isolatedProcessType, mainFrameSite, websiteDataStore, lockdownMode, enhancedSecurity, pageConfiguration)) {
             WEBPROCESSPOOL_RELEASE_LOG(ProcessSwapping, "processForSite: Using WebProcess from WebProcess cache (process=%p, PID=%i)", process.get(), process->processID());
             ASSERT(m_processes.containsIf([&](auto& item) { return item.ptr() == process; }));
             return process.releaseNonNull();
@@ -1304,7 +1290,9 @@ Ref<WebProcessProxy> WebProcessPool::processForSite(WebsiteDataStore& websiteDat
         if (site && !site->isEmpty())
             tryPrewarmWithDomainInformation(*process, site->domain());
         ASSERT(m_processes.containsIf([&](auto& item) { return item.ptr() == process; }));
-        process->setIsolatedProcessType(isolatedProcessType);
+        process->setIsolatedProcessType(isolatedProcessType, mainFrameSite);
+        if (processSwapDisposition == ProcessSwapDisposition::COOP)
+            process->setIneligbleForWebProcessCache();
         return process.releaseNonNull();
     }
 
@@ -1327,7 +1315,9 @@ Ref<WebProcessProxy> WebProcessPool::processForSite(WebsiteDataStore& websiteDat
     }
     auto enableWebAssemblyDebugger = protect(pageConfiguration.preferences())->webAssemblyDebuggerEnabled() ? WebProcessProxy::EnableWebAssemblyDebugger::Yes : WebProcessProxy::EnableWebAssemblyDebugger::No;
     Ref process = createNewWebProcess(&websiteDataStore, lockdownMode, enhancedSecurity, enableWebAssemblyDebugger);
-    process->setIsolatedProcessType(isolatedProcessType);
+    process->setIsolatedProcessType(isolatedProcessType, mainFrameSite);
+    if (processSwapDisposition == ProcessSwapDisposition::COOP)
+        process->setIneligbleForWebProcessCache();
     return process;
 }
 
@@ -1565,7 +1555,7 @@ void WebProcessPool::countWebPagesInAllProcessesForTesting(CompletionHandler<voi
     class ResultAggregator : public RefCounted<ResultAggregator> {
     public:
         static Ref<ResultAggregator> create(CompletionHandler<void(size_t)>&& completionHandler) { return adoptRef(*new ResultAggregator(WTF::move(completionHandler))); }
-        void addWebPageCount(unsigned count) { m_count += count; }
+        void NODELETE addWebPageCount(unsigned count) { m_count += count; }
         ~ResultAggregator()
         {
             m_completionHandler(m_count);
@@ -2437,7 +2427,7 @@ void WebProcessPool::addMockMediaDevice(const MockMediaDevice& device)
     MockRealtimeMediaSourceCenter::addDevice(device);
     sendToAllProcesses(Messages::WebProcess::AddMockMediaDevice { device });
 #if ENABLE(GPU_PROCESS) && !USE(GSTREAMER)
-    ensureProtectedGPUProcess()->addMockMediaDevice(device);
+    protect(ensureGPUProcess())->addMockMediaDevice(device);
 #endif
 #endif
 }
@@ -2448,7 +2438,7 @@ void WebProcessPool::clearMockMediaDevices()
     MockRealtimeMediaSourceCenter::setDevices({ });
     sendToAllProcesses(Messages::WebProcess::ClearMockMediaDevices { });
 #if ENABLE(GPU_PROCESS) && !USE(GSTREAMER)
-    ensureProtectedGPUProcess()->clearMockMediaDevices();
+    protect(ensureGPUProcess())->clearMockMediaDevices();
 #endif
 #endif
 }
@@ -2459,7 +2449,7 @@ void WebProcessPool::removeMockMediaDevice(const String& persistentId)
     MockRealtimeMediaSourceCenter::removeDevice(persistentId);
     sendToAllProcesses(Messages::WebProcess::RemoveMockMediaDevice { persistentId });
 #if ENABLE(GPU_PROCESS) && !USE(GSTREAMER)
-    ensureProtectedGPUProcess()->removeMockMediaDevice(persistentId);
+    protect(ensureGPUProcess())->removeMockMediaDevice(persistentId);
 #endif
 #endif
 }
@@ -2471,7 +2461,7 @@ void WebProcessPool::setMockMediaDeviceIsEphemeral(const String& persistentId, b
     MockRealtimeMediaSourceCenter::setDeviceIsEphemeral(persistentId, isEphemeral);
     sendToAllProcesses(Messages::WebProcess::SetMockMediaDeviceIsEphemeral { persistentId, isEphemeral });
 #if ENABLE(GPU_PROCESS) && !USE(GSTREAMER)
-    ensureProtectedGPUProcess()->setMockMediaDeviceIsEphemeral(persistentId, isEphemeral);
+    protect(ensureGPUProcess())->setMockMediaDeviceIsEphemeral(persistentId, isEphemeral);
 #endif
 #endif
 }
@@ -2482,7 +2472,7 @@ void WebProcessPool::resetMockMediaDevices()
     MockRealtimeMediaSourceCenter::resetDevices();
     sendToAllProcesses(Messages::WebProcess::ResetMockMediaDevices { });
 #if ENABLE(GPU_PROCESS) && !USE(GSTREAMER)
-    ensureProtectedGPUProcess()->resetMockMediaDevices();
+    protect(ensureGPUProcess())->resetMockMediaDevices();
 #endif
 #endif
 }
@@ -2671,7 +2661,7 @@ void WebProcessPool::isJITDisabledInAllRemoteWorkerProcesses(CompletionHandler<v
                 m_callback(m_isJITDisabled);
         }
 
-        void setJITEnabled(bool isJITEnabled) { m_isJITDisabled &= !isJITEnabled; }
+        void NODELETE setJITEnabled(bool isJITEnabled) { m_isJITDisabled &= !isJITEnabled; }
 
     private:
         explicit JITDisabledCallbackAggregator(CompletionHandler<void(bool)>&& callback)

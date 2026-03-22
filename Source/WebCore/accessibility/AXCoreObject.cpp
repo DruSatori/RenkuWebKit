@@ -31,6 +31,7 @@
 
 #include "AXLoggerBase.h"
 #include "AXObjectCache.h"
+#include "AXSearchManager.h"
 #include "AXTreeStoreInlines.h"
 #include "AXUtilities.h"
 #include "DocumentView.h"
@@ -108,13 +109,16 @@ bool AXCoreObject::isControl() const
     case AccessibilityRole::SearchField:
     case AccessibilityRole::Slider:
     case AccessibilityRole::SliderThumb:
+    case AccessibilityRole::SpinButton:
     case AccessibilityRole::Switch:
     case AccessibilityRole::TextArea:
     case AccessibilityRole::TextField:
     case AccessibilityRole::ToggleButton:
         return true;
     default:
-        return isFieldset();
+        // A focusable splitter (separator with tabindex) is considered a control,
+        // since it can be interacted with to adjust the value.
+        return isFieldset() || isFocusableSplitter();
     }
 }
 
@@ -292,7 +296,7 @@ AXCoreObject::AccessibilityChildrenVector AXCoreObject::tabChildren()
 }
 
 #if ENABLE(INCLUDE_IGNORED_IN_CORE_AX_TREE)
-static bool isValidChildForTable(AXCoreObject& object)
+static bool NODELETE isValidChildForTable(AXCoreObject& object)
 {
     auto role = object.role();
     // Tables can only have these roles as exposed-to-AT children.
@@ -445,8 +449,8 @@ AXCoreObject::AccessibilityChildrenVector AXCoreObject::crossFrameUnignoredChild
             result.append(*crossFrameChild);
     } else {
         for (size_t i = 0; i < result.size(); i++) {
-            if (auto* crossFrameChild = result[i]->crossFrameChildObject())
-                result[i] = *crossFrameChild;
+            if (RefPtr crossFrameChild = protect(result[i])->crossFrameChildObject())
+                result[i] = crossFrameChild.releaseNonNull();
         }
     }
 #endif
@@ -468,13 +472,12 @@ AXCoreObject::AccessibilityChildrenVector AXCoreObject::crossFrameChildrenInclud
 {
     AXCoreObject::AccessibilityChildrenVector result = childrenIncludingIgnored(updateChildrenIfNeeded);
 
-#if ENABLE_ACCESSIBILITY_LOCAL_FRAME
+#if ENABLE(ACCESSIBILITY_LOCAL_FRAME)
     if (result.isEmpty()) {
-        AXCoreObject* crossFrameChild = crossFrameChildObject();
-        if (crossFrameChild)
-            result.append(*crossFrameChild);
+        if (RefPtr crossFrameChild = crossFrameChildObject())
+            result.append(crossFrameChild.releaseNonNull());
     }
-#endif
+#endif // ENABLE(ACCESSIBILITY_LOCAL_FRAME)
 
     return result;
 }
@@ -621,7 +624,7 @@ AXCoreObject* AXCoreObject::nextSiblingIncludingIgnored(bool updateChildrenIfNee
     return indexOfThis + 1 < siblings.size() ? siblings[indexOfThis + 1].unsafePtr() : nullptr;
 }
 
-AXCoreObject* AXCoreObject::previousSiblingIncludingIgnored(bool updateChildrenIfNeeded)
+RefPtr<AXCoreObject> AXCoreObject::previousSiblingIncludingIgnored(bool updateChildrenIfNeeded)
 {
     RefPtr parent = parentObject();
     if (!parent)
@@ -629,10 +632,10 @@ AXCoreObject* AXCoreObject::previousSiblingIncludingIgnored(bool updateChildrenI
 
     const auto& siblings = parent->childrenIncludingIgnored(updateChildrenIfNeeded);
     size_t indexOfThis = indexInSiblings(siblings);
-    if (indexOfThis == notFound)
+    if (indexOfThis == notFound || indexOfThis < 1)
         return nullptr;
 
-    return indexOfThis >= 1 ? siblings[indexOfThis - 1].ptr() : nullptr;
+    return siblings[indexOfThis - 1].copyRef();
 }
 
 AXCoreObject* AXCoreObject::nextUnignoredSibling(bool updateChildrenIfNeeded, AXCoreObject* unignoredParent) const
@@ -1015,7 +1018,7 @@ bool AXCoreObject::supportsRangeValue() const
         || isSlider()
         || isScrollbar()
         || isSpinButton()
-        || (isSplitter() && canSetFocusAttribute())
+        || isFocusableSplitter()
         || hasAttachmentTag();
 }
 
@@ -1613,7 +1616,7 @@ String AXCoreObject::languageIncludingAncestors() const
 }
 
 #if PLATFORM(COCOA)
-static bool isVisibleText(AccessibilityTextSource textSource)
+static bool NODELETE isVisibleText(AccessibilityTextSource textSource)
 {
     switch (textSource) {
     case AccessibilityTextSource::Visible:
@@ -1633,7 +1636,7 @@ static bool isVisibleText(AccessibilityTextSource textSource)
     }
 }
 
-static bool isDescriptiveText(AccessibilityTextSource textSource)
+static bool NODELETE isDescriptiveText(AccessibilityTextSource textSource)
 {
     switch (textSource) {
     case AccessibilityTextSource::Alternative:
@@ -1919,6 +1922,12 @@ std::partial_ordering AXCoreObject::partialOrder(const AXCoreObject& other)
     if (objectID() == other.objectID())
         return std::partial_ordering::equivalent;
 
+    if (treeID() != other.treeID()) {
+        // With ENABLE(ACCESSIBILITY_LOCAL_FRAME), each frame has its own accessibility tree
+        // root, so cross-frame objects will never share a common ancestor.
+        return std::partial_ordering::unordered;
+    }
+
     RefPtr current = this;
     RefPtr otherCurrent = other;
 
@@ -1974,6 +1983,9 @@ std::partial_ordering AXCoreObject::partialOrder(const AXCoreObject& other)
             current = parent.ptr();
             AX_ASSERT(!ourAncestors.contains(parent));
             ourAncestors.appendOrMoveToLast(WTF::move(parent));
+        } else {
+            // We've reached the top of this frame's accessibility tree without finding a shared ancestor.
+            current = nullptr;
         }
 
         if (RefPtr maybeParent = otherCurrent ? otherCurrent->parentObject() : nullptr) {
@@ -1995,12 +2007,15 @@ std::partial_ordering AXCoreObject::partialOrder(const AXCoreObject& other)
             otherCurrent = parent.ptr();
             AX_ASSERT(!otherAncestors.contains(parent));
             otherAncestors.appendOrMoveToLast(WTF::move(parent));
+        } else {
+            // We've reached the top of this frame's accessibility tree without finding a shared ancestor.
+            otherCurrent = nullptr;
         }
     }
 
     AX_ASSERT(failsafeCounter < maxIterations);
-    // If we pass the above ASSERT but hit this one, it means we didn't loop infinitely,
-    // but also did not find a shared ancestor between the two objects, which shouldn't ever happen.
+    // We already early-returned for cross-tree objects above, so reaching here means
+    // same-tree objects failed to find a common ancestor, which shouldn't happen.
     AX_ASSERT_NOT_REACHED();
     return std::partial_ordering::unordered;
 }
@@ -2042,6 +2057,21 @@ String AXCoreObject::infoStringForTesting()
     return makeString("Role: "_s, rolePlatformString(), ", Value: "_s, stringValue());
 }
 
+AXCoreObject::AccessibilityChildrenVector AXCoreObject::findMatchingObjectsWithin(AccessibilitySearchCriteria&& criteria)
+{
+    criteria.anchorObject = this;
+    auto stream = AXSearchManager().findMatchingObjectsAsStream(WTF::move(criteria));
+
+    // Extract local objects from the stream. Remote frame entries are ignored since
+    // callers of this function expect AccessibilityChildrenVector.
+    AccessibilityChildrenVector results;
+    for (const auto& entry : stream.entries()) {
+        if (RefPtr object = entry.objectIfLocalResult())
+            results.append(object.releaseNonNull());
+    }
+    return results;
+}
+
 namespace Accessibility {
 
 #if !PLATFORM(MAC) && !USE(ATSPI)
@@ -2061,7 +2091,7 @@ String roleToPlatformString(AccessibilityRole role)
     // The only thing we need to make thread-safe is its initialization, accomplished
     // by expliciting initializing the map before the accessibility thread is started.
     static NeverDestroyed<PlatformRoleMap> roleMap = createPlatformRoleMap();
-    return roleMap->get(enumToUnderlyingType(role));
+    return roleMap->get(std::to_underlying(role));
 }
 
 bool inRenderTreeOrStyleUpdate(const Document& document)

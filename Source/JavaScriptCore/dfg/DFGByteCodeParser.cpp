@@ -65,7 +65,6 @@
 #include "JSArrayIterator.h"
 #include "JSAsyncFromSyncIterator.h"
 #include "JSBoundFunctionInlines.h"
-#include "JSRegExpStringIterator.h"
 #include "JSCInlines.h"
 #include "JSCellButterfly.h"
 #include "JSInternalPromise.h"
@@ -77,6 +76,7 @@
 #include "JSPromiseConstructor.h"
 #include "JSPromisePrototype.h"
 #include "JSPromiseReaction.h"
+#include "JSRegExpStringIterator.h"
 #include "JSSetIterator.h"
 #include "JSStringIterator.h"
 #include "JSWrapForValidIterator.h"
@@ -87,6 +87,7 @@
 #include "OpcodeInlines.h"
 #include "PreciseJumpTargets.h"
 #include "PrivateFieldPutKind.h"
+#include "PropertyInlineCache.h"
 #include "PutByIdFlags.h"
 #include "PutByStatus.h"
 #include "RegExpConstructor.h"
@@ -96,7 +97,6 @@
 #include "StackAlignment.h"
 #include "StringConstructor.h"
 #include "StructureID.h"
-#include "StructureStubInfo.h"
 #include "SymbolConstructor.h"
 #include <wtf/CommaPrinter.h>
 #include <wtf/HashMap.h>
@@ -994,8 +994,7 @@ private:
 
         switch (opcodeID) {
         case op_tail_call:
-        case op_tail_call_varargs:
-        case op_tail_call_forward_arguments: {
+        case op_tail_call_varargs: {
             // Things should be more permissive to us returning BOTTOM instead of TOP here.
             // Currently, this will cause us to Force OSR exit. This is bad because returning
             // TOP will cause anything that transitively touches this speculated type to
@@ -8146,7 +8145,7 @@ void ByteCodeParser::parseBlock(unsigned limit)
             Node* getByVal = addToGraph(Node::VarArg, getByStatus.isMegamorphic() ? GetByValMegamorphic : GetByVal, OpInfo(arrayMode.asWord()), OpInfo(prediction));
             m_exitOK = false; // GetByVal must be treated as if it clobbers exit state, since FixupPhase may make it generic.
             set(bytecode.m_dst, getByVal);
-            if (!getByStatus.isMegamorphic() && getByStatus.observedStructureStubInfoSlowPath())
+            if (!getByStatus.isMegamorphic() && getByStatus.observedPropertyInlineCacheSlowPath())
                 m_graph.m_slowGetByVal.add(getByVal);
 
             NEXT_OPCODE(op_get_by_val);
@@ -8333,7 +8332,7 @@ void ByteCodeParser::parseBlock(unsigned limit)
 
             if (!compiledAsPutPrivateNameById) {
                 Node* putPrivateName = addToGraph(PutPrivateName, OpInfo(), OpInfo(bytecode.m_putKind), base, property, value);
-                if (status.observedStructureStubInfoSlowPath())
+                if (status.observedPropertyInlineCacheSlowPath())
                     m_graph.m_slowPutByVal.add(putPrivateName);
             }
 
@@ -9112,22 +9111,6 @@ void ByteCodeParser::parseBlock(unsigned limit)
                 LAST_OPCODE(op_tail_call_varargs);
         }
 
-        case op_tail_call_forward_arguments: {
-            // We need to make sure that we don't unbox our arguments here since that won't be
-            // done by the arguments object creation node as that node may not exist.
-            noticeArgumentsUse();
-            flushForReturn();
-            Terminality terminality = handleVarargsCall<OpTailCallForwardArguments>(currentInstruction, TailCallForwardVarargs, CallMode::Tail);
-            ASSERT_WITH_MESSAGE(m_currentInstruction == currentInstruction, "handleVarargsCall, which may have inlined the callee, trashed m_currentInstruction");
-            // If the call is terminal then we should not parse any further bytecodes as the TailCall will exit the function.
-            // If the call is not terminal, however, then we want the subsequent op_ret/op_jmp to update metadata and clean
-            // things up.
-            if (terminality == NonTerminal)
-                NEXT_OPCODE(op_tail_call_forward_arguments);
-            else
-                LAST_OPCODE(op_tail_call_forward_arguments);
-        }
-
         case op_construct_varargs: {
             handleVarargsCall<OpConstructVarargs>(currentInstruction, ConstructVarargs, CallMode::Construct);
             ASSERT_WITH_MESSAGE(m_currentInstruction == currentInstruction, "handleVarargsCall, which may have inlined the callee, trashed m_currentInstruction");
@@ -9303,6 +9286,8 @@ void ByteCodeParser::parseBlock(unsigned limit)
             if (!generatedCase) {
                 Node* result = jsConstant(JSValue());
                 addToGraph(ForceOSRExit);
+                addToGraph(Phantom, get(bytecode.m_symbolIterator));
+                addToGraph(Phantom, get(bytecode.m_iterable));
                 set(bytecode.m_iterator, result);
                 set(bytecode.m_next, result);
 
@@ -9550,6 +9535,9 @@ void ByteCodeParser::parseBlock(unsigned limit)
             if (!generatedCase) {
                 Node* result = jsConstant(JSValue());
                 addToGraph(ForceOSRExit);
+                addToGraph(Phantom, get(bytecode.m_next));
+                addToGraph(Phantom, get(bytecode.m_iterator));
+                addToGraph(Phantom, get(bytecode.m_iterable));
                 set(bytecode.m_value, result);
                 set(bytecode.m_done, result);
 
@@ -10460,7 +10448,7 @@ void ByteCodeParser::parseBlock(unsigned limit)
                 addVarArgChild(enumerator);
                 Node* getByVal = addToGraph(Node::VarArg, EnumeratorGetByVal, OpInfo(arrayMode.asWord()), OpInfo(speculation));
                 set(bytecode.m_dst, getByVal);
-                if (getByStatus.observedStructureStubInfoSlowPath())
+                if (getByStatus.observedPropertyInlineCacheSlowPath())
                     m_graph.m_slowGetByVal.add(getByVal);
 
                 addToGraph(Phantom, propertyName);
@@ -10475,7 +10463,7 @@ void ByteCodeParser::parseBlock(unsigned limit)
             addVarArgChild(enumerator);
             Node* getByVal = addToGraph(Node::VarArg, EnumeratorGetByVal, OpInfo(arrayMode.asWord()), OpInfo(speculation));
             set(bytecode.m_dst, getByVal);
-            if (getByStatus.observedStructureStubInfoSlowPath())
+            if (getByStatus.observedPropertyInlineCacheSlowPath())
                 m_graph.m_slowGetByVal.add(getByVal);
 
             NEXT_OPCODE(op_enumerator_get_by_val);
@@ -10722,7 +10710,7 @@ ByteCodeParser::InlineStackEntry::InlineStackEntry(
         m_lazyOperands.initialize(m_profiledBlock->lazyValueProfiles());
         m_specFailValueProfileBuckets = m_profiledBlock->lazyValueProfiles().speculationFailureValueProfileBucketsMap();
 
-        // We do this while holding the lock because we want to encourage StructureStubInfo's
+        // We do this while holding the lock because we want to encourage PropertyInlineCache's
         // to be potentially added to operations and because the profiled block could be in the
         // middle of LLInt->JIT tier-up in which case we would be adding the info's right now.
         if (m_profiledBlock->hasBaselineJITProfiling()) {
@@ -10977,7 +10965,7 @@ void ByteCodeParser::handlePutByVal(Bytecode bytecode, BytecodeIndex osrExitInde
     addVarArgChild(nullptr); // Leave room for length.
     Node* putByVal = addToGraph(Node::VarArg, isDirect ? PutByValDirect : status.isMegamorphic() ? PutByValMegamorphic : PutByVal, OpInfo(arrayMode.asWord()), OpInfo(bytecode.m_ecmaMode));
     m_exitOK = false; // PutByVal and PutByValDirect must be treated as if they clobber exit state, since FixupPhase may make them generic.
-    if (!status.isMegamorphic() && status.observedStructureStubInfoSlowPath())
+    if (!status.isMegamorphic() && status.observedPropertyInlineCacheSlowPath())
         m_graph.m_slowPutByVal.add(putByVal);
 }
 

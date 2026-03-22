@@ -99,7 +99,7 @@ public:
     bool isNull() const { return std::holds_alternative<std::nullptr_t>(m_value); }
     bool isValid() const;
     WEBCORE_EXPORT static bool isValidValue(const ValueVariant&);
-    IndexedDB::KeyType type() const;
+    IndexedDB::KeyType NODELETE type() const;
 
     WEBCORE_EXPORT friend std::weak_ordering operator<=>(const IDBKeyData&, const IDBKeyData&);
 
@@ -132,7 +132,7 @@ public:
 
     size_t size() const;
 
-    const ValueVariant& value() const { return m_value; };
+    const ValueVariant& value() const LIFETIME_BOUND { return m_value; };
 
 private:
     friend struct IDBKeyDataHashTraits;

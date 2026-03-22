@@ -93,7 +93,7 @@ public:
     double m44() const { return m_matrix.m44(); }
 
     bool is2D() const { return m_is2D; }
-    bool isIdentity() const;
+    bool NODELETE isIdentity() const;
 
     ExceptionOr<void> setMatrixValue(const String&);
     ExceptionOr<void> setMatrixValue(const Vector<double>&);
@@ -119,9 +119,9 @@ public:
 
     ExceptionOr<String> toString() const;
 
-    const TransformationMatrix& transformationMatrix() const { return m_matrix; }
+    const TransformationMatrix& transformationMatrix() const LIFETIME_BOUND { return m_matrix; }
     
-    Ref<DOMMatrix> cloneAsDOMMatrix() const;
+    Ref<DOMMatrix> NODELETE cloneAsDOMMatrix() const;
 
 protected:
     DOMMatrixReadOnly() = default;

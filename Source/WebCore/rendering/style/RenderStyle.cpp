@@ -211,95 +211,7 @@ bool RenderStyle::outOfFlowPositionStyleDidChange(const RenderStyle* other) cons
     return other && hasOutOfFlowPosition() != other->hasOutOfFlowPosition();
 }
 
-#if ENABLE(TEXT_AUTOSIZING)
-
-// MARK: - Text Autosizing
-
-bool RenderStyle::isIdempotentTextAutosizingCandidate() const
-{
-    return isIdempotentTextAutosizingCandidate(OptionSet<AutosizeStatus::Fields>::fromRaw(m_computedStyle.m_inheritedFlags.autosizeStatus));
-}
-
-bool RenderStyle::isIdempotentTextAutosizingCandidate(AutosizeStatus status) const
-{
-    // Refer to <rdar://problem/51826266> for more information regarding how this function was generated.
-    auto fields = status.fields();
-
-    if (fields.contains(AutosizeStatus::Fields::AvoidSubtree))
-        return false;
-
-    constexpr float smallMinimumDifferenceThresholdBetweenLineHeightAndSpecifiedFontSizeForBoostingText = 5;
-    constexpr float largeMinimumDifferenceThresholdBetweenLineHeightAndSpecifiedFontSizeForBoostingText = 25;
-
-    if (fields.contains(AutosizeStatus::Fields::FixedHeight)) {
-        if (fields.contains(AutosizeStatus::Fields::FixedWidth)) {
-            if (whiteSpaceCollapse() == WhiteSpaceCollapse::Collapse && textWrapMode() == TextWrapMode::NoWrap) {
-                if (width().isFixed())
-                    return false;
-                if (auto fixedHeight = height().tryFixed(); fixedHeight && specifiedLineHeight().isFixed()) {
-                    if (auto fixedSpecifiedLineHeight = specifiedLineHeight().tryFixed()) {
-                        float specifiedSize = specifiedFontSize();
-                        if (fixedHeight->resolveZoom(usedZoomForLength()) == specifiedSize && fixedSpecifiedLineHeight->resolveZoom(usedZoomForLength()) == specifiedSize)
-                            return false;
-                    }
-                }
-                return true;
-            }
-            if (fields.contains(AutosizeStatus::Fields::Floating)) {
-                if (auto fixedHeight = height().tryFixed(); specifiedLineHeight().isFixed() && fixedHeight) {
-                    if (auto fixedSpecifiedLineHeight = specifiedLineHeight().tryFixed()) {
-                        float specifiedSize = specifiedFontSize();
-                        if (fixedSpecifiedLineHeight->resolveZoom(Style::ZoomFactor { 1.0f }) - specifiedSize > smallMinimumDifferenceThresholdBetweenLineHeightAndSpecifiedFontSizeForBoostingText
-                            && fixedHeight->resolveZoom(usedZoomForLength()) - specifiedSize > smallMinimumDifferenceThresholdBetweenLineHeightAndSpecifiedFontSizeForBoostingText)
-                            return true;
-                    }
-                }
-                return false;
-            }
-            if (fields.contains(AutosizeStatus::Fields::OverflowXHidden))
-                return false;
-            return true;
-        }
-        if (fields.contains(AutosizeStatus::Fields::OverflowXHidden)) {
-            if (fields.contains(AutosizeStatus::Fields::Floating))
-                return false;
-            return true;
-        }
-        return true;
-    }
-
-    if (width().isFixed()) {
-        if (breakWords())
-            return true;
-        return false;
-    }
-
-    if (textSizeAdjust().isPercentage() && textSizeAdjust().percentage() == 100) {
-        if (fields.contains(AutosizeStatus::Fields::Floating))
-            return true;
-        if (fields.contains(AutosizeStatus::Fields::FixedWidth))
-            return true;
-        if (auto fixedSpecifiedLineHeight = specifiedLineHeight().tryFixed(); fixedSpecifiedLineHeight && fixedSpecifiedLineHeight->resolveZoom(usedZoomForLength()) - specifiedFontSize() > largeMinimumDifferenceThresholdBetweenLineHeightAndSpecifiedFontSizeForBoostingText)
-            return true;
-        return false;
-    }
-
-    if (auto& backgroundLayers = this->backgroundLayers(); Style::hasImageInAnyLayer(backgroundLayers) && backgroundLayers.usedFirst().repeat() == FillRepeat::NoRepeat)
-        return false;
-
-    return true;
-}
-
-#endif // ENABLE(TEXT_AUTOSIZING)
-
 // MARK: - Used Values
-
-String RenderStyle::altFromContent() const
-{
-    if (auto* contentData = content().tryData())
-        return contentData->altText.value_or(nullString());
-    return { };
-}
 
 const AtomString& RenderStyle::hyphenString() const
 {
@@ -311,7 +223,7 @@ const AtomString& RenderStyle::hyphenString() const
             static MainThreadNeverDestroyed<const AtomString> hyphenMinusString(span(hyphenMinus));
             static MainThreadNeverDestroyed<const AtomString> hyphenString(span(hyphen));
 
-            return fontCascade().primaryFont()->glyphForCharacter(hyphen) ? hyphenString : hyphenMinusString;
+            return protect(fontCascade().primaryFont())->glyphForCharacter(hyphen) ? hyphenString : hyphenMinusString;
         },
         [](const AtomString& string) -> const AtomString& {
             return string;
