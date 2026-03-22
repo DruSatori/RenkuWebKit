@@ -26,6 +26,7 @@
 #include "ComplexTextController.h"
 
 #include "FontCascade.h"
+#include "TextRun.h"
 
 #include <unicode/ubidi.h>
 

@@ -113,6 +113,7 @@ class FrameLoaderClientHaiku : public LocalFrameLoaderClient {
     void dispatchDidFailLoad(const ResourceError&) override;
     void dispatchDidFinishDocumentLoad() override;
     void dispatchDidFinishLoad() override;
+    void dispatchGoToBackForwardItemAtIndex(int steps, FrameLoadType) override {}
 
     LocalFrame* dispatchCreatePage(const NavigationAction&, NewFrameOpenerPolicy, const WTF::String&) override;
     void dispatchShow() override;

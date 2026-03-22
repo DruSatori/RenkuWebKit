@@ -39,6 +39,7 @@
 #include "NotImplemented.h"
 #include "Pasteboard.h"
 #include "RenderImage.h"
+#include "SimpleRange.h"
 #include "SVGElementTypeHelpers.h"
 #include "SVGImageElement.h"
 #include "XLinkNames.h"

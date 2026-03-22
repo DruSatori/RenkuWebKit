@@ -196,7 +196,7 @@ inline float FontCascade::widthOfSpaceString() const
 
 #elif USE(HAIKU)
 
-#include "FontCascadeHaikuInlines.h"
+#include <WebCore/FontCascadeHaikuInlines.h>
 
 #endif
 

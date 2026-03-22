@@ -33,6 +33,7 @@
 #include <WebCore/ExceptionOr.h>
 #include <WebCore/FloatRoundedRect.h>
 #include <WebCore/FontCascade.h>
+#include <WebCore/FontCascadeInlines.h>
 #include <WebCore/FontSelector.h>
 #include <WebCore/GraphicsContext.h>
 #include <WebCore/ImageAdapter.h>
