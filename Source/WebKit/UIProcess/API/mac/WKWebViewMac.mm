@@ -173,7 +173,7 @@ static WebCore::FloatBoxExtent NODELETE coreBoxExtentsFromEdgeInsets(NSEdgeInset
     if (!page)
         return NO;
 
-    if (!protect(page->legacyMainFrameProcess())->isResponsive())
+    if (!page->legacyMainFrameProcess().isResponsive())
         return NO;
 
     if (page->isSuspended())
@@ -567,7 +567,7 @@ ALLOW_DEPRECATED_IMPLEMENTATIONS_BEGIN
 
 - (void)mouseDragged:(NSEvent *)event
 {
-    _impl->mouseDragged(event);
+    _impl->mouseDragged(event, WebKit::WebMouseEventInputSource::UserDriven);
 }
 
 - (void)otherMouseDown:(NSEvent *)event

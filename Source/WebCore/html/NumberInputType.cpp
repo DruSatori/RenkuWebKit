@@ -54,6 +54,7 @@
 #include <wtf/ASCIICType.h>
 #include <wtf/MathExtras.h>
 #include <wtf/TZoneMallocInlines.h>
+#include <wtf/unicode/CharacterNames.h>
 
 namespace WebCore {
 
@@ -379,7 +380,7 @@ static bool NODELETE hasTwoSignChars(const String& string)
     return false;
 }
 
-static bool hasDecimalSeparator(const String& string)
+static bool NODELETE hasDecimalSeparator(const String& string)
 {
     return string.find('.') != notFound;
 }

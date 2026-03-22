@@ -231,12 +231,12 @@ private:
 
     void initializeMarginTrimState(); 
     // Start margin parallel with the cross axis
-    bool shouldTrimMainAxisMarginStart() const;
+    bool NODELETE shouldTrimMainAxisMarginStart() const;
     // End margin parallel with the cross axis
-    bool shouldTrimMainAxisMarginEnd() const;
+    bool NODELETE shouldTrimMainAxisMarginEnd() const;
     // Margins parallel with the main axis
-    bool shouldTrimCrossAxisMarginStart() const;
-    bool shouldTrimCrossAxisMarginEnd() const;
+    bool NODELETE shouldTrimCrossAxisMarginStart() const;
+    bool NODELETE shouldTrimCrossAxisMarginEnd() const;
     void trimMainAxisMarginStart(const FlexLayoutItem&);
     void trimMainAxisMarginEnd(const FlexLayoutItem&);
     void trimCrossAxisMarginStart(const FlexLayoutItem&);
@@ -265,7 +265,7 @@ private:
     void resetAutoMarginsAndLogicalTopInCrossAxis(RenderBox& flexItem);
     void setOverridingMainSizeForFlexItem(RenderBox&, LayoutUnit);
     void prepareFlexItemForPositionedLayout(RenderBox& flexItem);
-    void layoutAndPlaceFlexItems(LayoutUnit& crossAxisOffset, FlexLayoutItems&, LayoutUnit availableFreeSpace, RelayoutChildren, FlexLineStates&, LayoutUnit gapBetweenItems);
+    void layoutAndPlaceFlexItems(LayoutUnit& crossAxisOffset, FlexLayoutItems&, LayoutUnit availableFreeSpace, RelayoutChildren, FlexLineStates&, LayoutUnit gapBetweenItems, LayoutUnit mainAxisContentExtent);
     void layoutColumnReverse(const FlexLayoutItems&, LayoutUnit crossAxisOffset, LayoutUnit availableFreeSpace, LayoutUnit gapBetweenItems);
     void alignFlexLines(FlexLineStates&, LayoutUnit gapBetweenLines);
     void alignFlexItems(FlexLineStates&);
@@ -315,6 +315,8 @@ private:
 
     LayoutUnit m_alignContentStartOverflow { 0 };
     LayoutUnit m_justifyContentStartOverflow { 0 };
+    // Updated at the end of performFlexLayout.
+    LayoutUnit m_mainAxisContentExtentAtLastLayout;
 
     // This is SizeIsUnknown outside of layoutBlock()
     SizeDefiniteness m_hasDefiniteHeight { SizeDefiniteness::Unknown };

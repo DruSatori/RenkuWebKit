@@ -61,7 +61,7 @@ static const ASCIILiteral originCannotRequestGeolocationErrorMessage { "Origin d
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(Geolocation);
 
-static RefPtr<GeolocationPosition> createGeolocationPosition(std::optional<GeolocationPositionData>&& position)
+static RefPtr<GeolocationPosition> NODELETE createGeolocationPosition(std::optional<GeolocationPositionData>&& position)
 {
     if (!position)
         return nullptr;
@@ -162,7 +162,7 @@ SecurityOrigin* Geolocation::securityOrigin() const
 
 Page* Geolocation::page() const
 {
-    RefPtr document = this->document();
+    auto* document = this->document();
     return document ? document->page() : nullptr;
 }
     
@@ -341,7 +341,7 @@ int Geolocation::watchPosition(Ref<PositionCallback>&& successCallback, RefPtr<P
     int watchID;
     // Keep asking for the next id until we're given one that we don't already have.
     do {
-        watchID = protect(scriptExecutionContext())->circularSequentialID();
+        watchID = scriptExecutionContext()->circularSequentialID();
     } while (!m_watchers.add(watchID, notifier.copyRef()));
     return watchID;
 }

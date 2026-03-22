@@ -42,7 +42,8 @@
 #include "CSSPropertyParserState.h"
 #include "CSSToLengthConversionData.h"
 #include "CSSTokenizer.h"
-#include "FontCascade.h"
+#include "FontCascadeInlines.h"
+#include "FontSelector.h"
 #include "MediaQueryEvaluator.h"
 #include "MediaQueryParser.h"
 #include "MediaQueryParserContext.h"
@@ -57,7 +58,8 @@ namespace WebCore {
 SizesAttributeParser::SizesAttributeParser(const String& attribute, const Document& document)
     : m_document(document)
 {
-    m_result = parse(CSSTokenizer(attribute).tokenRange(), CSSParserContext(document));
+    if (!attribute.isEmpty())
+        m_result = parse(CSSTokenizer(attribute).tokenRange(), CSSParserContext(document));
 }
 
 float SizesAttributeParser::effectiveSize()
@@ -236,7 +238,7 @@ bool SizesAttributeParser::mediaConditionMatches(const MQ::MediaQuery& mediaCond
 
 std::optional<CSSToLengthConversionData> SizesAttributeParser::conversionData() const
 {
-    CheckedPtr renderer = protect(document())->renderView();
+    CheckedPtr renderer = document().renderView();
     if (!renderer)
         return std::nullopt;
     CheckedRef style = renderer->style();

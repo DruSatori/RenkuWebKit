@@ -47,6 +47,7 @@
 #include "DocumentResourceLoader.h"
 #include "DocumentView.h"
 #include "ElementRuleCollector.h"
+#include "FontCascadeInlines.h"
 #include "FrameSelection.h"
 #include "InspectorInstrumentation.h"
 #include "LocalFrame.h"
@@ -208,7 +209,7 @@ void Resolver::initialize()
         document().fontSelector().incrementIsComputingRootStyleFont();
         m_rootDefaultStyle->fontCascade().update(&document().fontSelector());
         m_rootDefaultStyle->fontCascade().primaryFont();
-        protect(document().fontSelector())->decrementIsComputingRootStyleFont();
+        document().fontSelector().decrementIsComputingRootStyleFont();
     }
 
     if (m_rootDefaultStyle && view)

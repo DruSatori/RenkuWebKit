@@ -34,6 +34,7 @@
 #include "DocumentView.h"
 #include "EventLoop.h"
 #include "FrameLoader.h"
+#include "JSDOMConvertBoolean.h"
 #include "JSDOMPromiseDeferred.h"
 #include "LocalFrame.h"
 #include "LocalFrameLoaderClient.h"
@@ -106,7 +107,7 @@ std::optional<bool> DocumentStorageAccess::hasStorageAccessQuickCheck()
     if (frame && hasFrameSpecificStorageAccess())
         return true;
 
-    if (!frame || protect(document->securityOrigin())->isOpaque())
+    if (!frame || document->securityOrigin().isOpaque())
         return false;
 
     if (hasSameOriginAsAllAncestors(document))

@@ -32,6 +32,7 @@
 #include "Document.h"
 #include "EventNames.h"
 #include "HTMLVideoElement.h"
+#include "JSDOMConvertInterface.h"
 #include "JSDOMPromiseDeferred.h"
 #include "JSPictureInPictureWindow.h"
 #include "Logging.h"
@@ -62,7 +63,7 @@ HTMLVideoElementPictureInPicture::HTMLVideoElementPictureInPicture(HTMLVideoElem
 HTMLVideoElementPictureInPicture::~HTMLVideoElementPictureInPicture()
 {
     ALWAYS_LOG(LOGIDENTIFIER);
-    if (RefPtr videoElement = m_videoElement.ptr())
+    if (auto* videoElement = m_videoElement.ptr())
         videoElement->setPictureInPictureObserver(nullptr);
 }
 

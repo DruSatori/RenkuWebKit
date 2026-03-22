@@ -187,11 +187,11 @@ private:
     const RenderStyle* beforeResolutionStyle(const Element&, std::optional<PseudoElementIdentifier>);
     void saveBeforeResolutionStyleForInterleaving(const Element&, const RenderStyle*);
 
-    bool hasUnresolvedAnchorPosition(const Styleable&) const;
-    bool hasResolvedAnchorPosition(const Styleable&) const;
+    bool NODELETE hasUnresolvedAnchorPosition(const Styleable&) const;
+    bool NODELETE hasResolvedAnchorPosition(const Styleable&) const;
     // Returns true if (1) the styleable specifies position fallbacks and
     // (2) we're in the middle of trying position options.
-    bool isTryingPositionOption(const Styleable&) const;
+    bool NODELETE isTryingPositionOption(const Styleable&) const;
 
     void collectChangedAnchorNames(const RenderStyle&, const RenderStyle* currentStyle);
 
@@ -258,17 +258,6 @@ private:
 // Integrate with the HTML5 event loop instead, see EventLoop.cpp and consumers.
 void deprecatedQueuePostResolutionCallback(Function<void()>&&);
 bool NODELETE postResolutionCallbacksAreSuspended();
-
-inline bool supportsFirstLineAndLetterPseudoElement(const RenderStyle& style)
-{
-    auto display = style.display();
-    return display == DisplayType::BlockFlow
-        || display == DisplayType::BlockFlowRoot
-        || display == DisplayType::BlockFlowListItem
-        || display == DisplayType::InlineFlowRoot
-        || display == DisplayType::TableCell
-        || display == DisplayType::TableCaption;
-}
 
 class PostResolutionCallbackDisabler {
 public:

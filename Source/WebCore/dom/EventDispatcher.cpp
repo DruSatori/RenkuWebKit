@@ -192,10 +192,10 @@ void EventDispatcher::dispatchEvent(Node& node, Event& event)
     RefPtr window = document->window();
     std::optional<PerformanceEventTimingCandidate> pendingEventTiming;
     if (typeInfo.isInCategory(EventCategory::EventTimingEligible) && window && document->settings().eventTimingEnabled() && event.isTrusted())
-        pendingEventTiming = window->initializeEventTimingEntry(event, typeInfo.type());
+        pendingEventTiming = window->initializeEventTiming(event, typeInfo.type());
     auto finalizeEntry(WTF::makeScopeExit([&, event = Ref(event)] {
         if (pendingEventTiming)
-            window->finalizeEventTimingEntry(*pendingEventTiming, event, typeInfo.type());
+            window->markEndOfProcessingForEventTiming(*pendingEventTiming, event, typeInfo.type());
     }));
 
     bool targetOrRelatedTargetIsInShadowTree = node.isInShadowTree() || isInShadowTree(event.relatedTarget());
@@ -220,7 +220,7 @@ void EventDispatcher::dispatchEvent(Node& node, Event& event)
         // FIXME: We should also set shouldClearTargetsAfterDispatch to true if an EventTarget object in eventContext's touch target list
         // is a node and its root is a shadow root.
         if (eventContext.target()) {
-            shouldClearTargetsAfterDispatch = isInShadowTree(protect(eventContext.target()).get()) || isInShadowTree(protect(eventContext.relatedTarget()).get());
+            shouldClearTargetsAfterDispatch = isInShadowTree(eventContext.target()) || isInShadowTree(eventContext.relatedTarget());
             break;
         }
     }

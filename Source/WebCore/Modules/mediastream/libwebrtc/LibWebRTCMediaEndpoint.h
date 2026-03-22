@@ -116,7 +116,7 @@ public:
     std::unique_ptr<LibWebRTCRtpTransceiverBackend> transceiverBackendFromSender(LibWebRTCRtpSenderBackend&);
 
     void setSenderSourceFromTrack(LibWebRTCRtpSenderBackend&, MediaStreamTrack&);
-    void collectTransceivers();
+    void collectTransceivers(Vector<Ref<RTCRtpTransceiver>>&&);
 
     std::optional<bool> canTrickleIceCandidates() const;
 
@@ -129,7 +129,7 @@ public:
     void startRTCLogs();
     void NODELETE stopRTCLogs();
 
-    void setPeerConnectionBackend(LibWebRTCPeerConnectionBackend&);
+    void NODELETE setPeerConnectionBackend(LibWebRTCPeerConnectionBackend&);
 
     bool shouldEnableServiceClass() const { return m_rtcSocketFactory && m_rtcSocketFactory->shouldEnableServiceClass(); }
 

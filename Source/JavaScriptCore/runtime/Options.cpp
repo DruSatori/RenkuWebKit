@@ -866,6 +866,7 @@ void Options::notifyOptionsChanged()
             || Options::dumpBaselineDisassembly()
             || Options::dumpDFGDisassembly()
             || Options::dumpFTLDisassembly()
+            || Options::dumpCSSJITDisassembly()
             || Options::dumpRegExpDisassembly()
             || Options::dumpWasmDisassembly()
             || Options::dumpBBQDisassembly()
@@ -875,6 +876,11 @@ void Options::notifyOptionsChanged()
 
         if (Options::useIRDump() && !Options::useJITDump())
             Options::useIRDump() = false;
+
+        if (Options::useSourceCodeDump() && !Options::useJITDump())
+            Options::useSourceCodeDump() = false;
+        if (Options::useSourceCodeDump() && Options::useIRDump())
+            Options::useSourceCodeDump() = false;
 
         if (OptionsHelper::wasOverridden(jitPolicyScaleID))
             scaleJITPolicy();

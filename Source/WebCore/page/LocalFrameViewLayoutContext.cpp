@@ -39,6 +39,7 @@
 #include "LocalFrameView.h"
 #include "Logging.h"
 #include "Quirks.h"
+#include "RenderBlockFlowInlines.h"
 #include "RenderBoxInlines.h"
 #include "RenderDescendantIterator.h"
 #include "RenderElement.h"
@@ -916,7 +917,7 @@ LocalFrameView& LocalFrameViewLayoutContext::view() const
 
 RenderView* LocalFrameViewLayoutContext::renderView() const
 {
-    return protect(view())->renderView();
+    return view().renderView();
 }
 
 Document* LocalFrameViewLayoutContext::document() const

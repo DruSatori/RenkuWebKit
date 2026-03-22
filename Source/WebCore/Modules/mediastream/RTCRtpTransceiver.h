@@ -55,7 +55,7 @@ public:
 
     RTCRtpTransceiverDirection direction() const;
     std::optional<RTCRtpTransceiverDirection> currentDirection() const;
-    void setDirection(RTCRtpTransceiverDirection);
+    ExceptionOr<void> setDirection(RTCRtpTransceiverDirection);
     String mid() const;
 
     RTCRtpSender& sender() { return m_sender.get(); }
@@ -74,7 +74,7 @@ public:
 private:
     RTCRtpTransceiver(Ref<RTCRtpSender>&&, Ref<RTCRtpReceiver>&&, UniqueRef<RTCRtpTransceiverBackend>&&);
 
-    bool m_stopped { false };
+    bool m_isStopping { false };
     std::optional<RTCRtpTransceiverDirection> m_firedDirection;
 
     const Ref<RTCRtpSender> m_sender;
@@ -87,6 +87,7 @@ class RtpTransceiverSet {
 public:
     const Vector<Ref<RTCRtpTransceiver>>& list() const LIFETIME_BOUND { return m_transceivers; }
     void append(Ref<RTCRtpTransceiver>&&);
+    void remove(const RTCRtpTransceiver&);
 
     Vector<std::reference_wrapper<RTCRtpSender>> senders() const;
     Vector<std::reference_wrapper<RTCRtpReceiver>> receivers() const;

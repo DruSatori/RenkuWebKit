@@ -29,6 +29,7 @@
 #include "HTMLLinkElement.h"
 #include "HTMLStyleElement.h"
 #include "JSCSSStyleSheet.h"
+#include "JSDOMConvertInterface.h"
 #include "JSDOMPromiseDeferred.h"
 #include "Logging.h"
 #include "MediaList.h"
@@ -467,7 +468,7 @@ MediaList* CSSStyleSheet::media() const
 
 CSSStyleSheet* CSSStyleSheet::parentStyleSheet() const 
 { 
-    RefPtr ownerRule = m_ownerRule.get();
+    auto* ownerRule = m_ownerRule.get();
     return ownerRule ? ownerRule->parentStyleSheet() : nullptr;
 }
 

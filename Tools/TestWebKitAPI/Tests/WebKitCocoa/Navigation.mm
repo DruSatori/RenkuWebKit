@@ -440,8 +440,6 @@ TEST(WKNavigation, FramesWithHTTPSNavigation)
 
     // Three navigation completions: main-frame finish, frame.com/navigate finish, and frame2.com/frame finish.
     [delegate waitForNavigations:3];
-    // FIXME: Site Isolation has a bug that initial document security origin will be set to null instead of inheriting from parent.
-    const char* initialIframeDocumentSecurityOrigin = isSiteIsolationEnabled(webView.get()) ? "" : "example.com";
     [delegate validateCallbacks: {
         {
             "start provisional",
@@ -456,7 +454,7 @@ TEST(WKNavigation, FramesWithHTTPSNavigation)
         }, {
             "start provisional",
             "",
-            initialIframeDocumentSecurityOrigin,
+            "example.com",
             "https://frame.com/navigate"
         }, {
             "commit",
@@ -509,10 +507,8 @@ TEST(WKNavigation, FramesWithLoadingError)
     [webView setNavigationDelegate:delegate.get()];
     [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://example.com/main"]]];
 
-    // Three navigation completions: main-frame finish, frame.com/frame finish.
+    // Two navigation completions: main-frame finish, frame.com/frame finish.
     [delegate waitForNavigations:2];
-    // FIXME: Site Isolation has a bug that initial document security origin will be set to null instead of inheriting from parent.
-    const char* initialIframeDocumentSecurityOrigin = isSiteIsolationEnabled(webView.get()) ? "" : "example.com";
     [delegate validateCallbacks: {
         {
             "start provisional",
@@ -527,12 +523,12 @@ TEST(WKNavigation, FramesWithLoadingError)
         }, {
             "start provisional",
             "",
-            initialIframeDocumentSecurityOrigin,
+            "example.com",
             "frameswitherror://frame"
         }, {
             "fail provisional",
             "",
-            initialIframeDocumentSecurityOrigin,
+            "example.com",
             "frameswitherror://frame"
         }, {
             "finish",
@@ -853,7 +849,8 @@ static bool navigationComplete;
     EXPECT_STREQ(item.URL.absoluteString.UTF8String, expectedURL);
     EXPECT_TRUE(item.title == nil);
     EXPECT_STREQ(item.initialURL.absoluteString.UTF8String, expectedURL);
-    EXPECT_TRUE(inPageCache);
+    // FIXME: Remove once the back-forward cache is enabled for site isolation: rdar://161762363.
+    EXPECT_EQ(inPageCache, isUsingBackForwardCache(webView));
     isDone = true;
 }
 - (void)webView:(WKWebView *)webView didFinishNavigation:(WKNavigation *)navigation
@@ -865,10 +862,6 @@ static bool navigationComplete;
 TEST(WKNavigation, WillGoToBackForwardListItem)
 {
     auto webView = adoptNS([[WKWebView alloc] init]);
-    // FIXME: Page cache is currently disabled under site isolation; see rdar://161762363.
-    if (isSiteIsolationEnabled(webView.get()))
-        return;
-
     auto delegate = adoptNS([[BackForwardDelegate alloc] init]);
     [webView setNavigationDelegate:delegate.get()];
     [webView loadRequest:[NSURLRequest requestWithURL:[NSBundle.test_resourcesBundle URLForResource:@"simple" withExtension:@"html"]]];
@@ -896,7 +889,8 @@ static bool didRejectNavigation = false;
 {
     EXPECT_EQ(item, _targetItem);
     EXPECT_TRUE(item.title == nil);
-    EXPECT_TRUE(willUseInstantBack);
+    // FIXME: Remove once the back-forward cache is enabled for site isolation: rdar://161762363.
+    EXPECT_EQ(willUseInstantBack, isUsingBackForwardCache(webView));
 
     completionHandler(_allowNavigation);
     if (!_allowNavigation)
@@ -929,7 +923,8 @@ static bool didRejectNavigation = false;
 {
     EXPECT_EQ(item, _targetItem);
     EXPECT_TRUE(item.title == nil);
-    EXPECT_TRUE(inPageCache);
+    // FIXME: Remove once the back-forward cache is enabled for site isolation: rdar://161762363.
+    EXPECT_EQ(inPageCache, isUsingBackForwardCache(webView));
 
     completionHandler(_allowNavigation);
     if (!_allowNavigation)
@@ -945,12 +940,6 @@ static bool didRejectNavigation = false;
 TEST(WKNavigation, ShouldGoToBackForwardListItem)
 {
     auto webView = adoptNS([[WKWebView alloc] init]);
-
-    // FIXME: Page cache is currently disabled under site isolation; see rdar://161762363.
-    // This test relies on the back forward cache. Once it is enabled, remove this early return.
-    if (isSiteIsolationEnabled(webView.get()))
-        return;
-
     navigationComplete = false;
     auto delegate = adoptNS([[BackForwardDelegateWithShouldGo alloc] init]);
     [webView setNavigationDelegate:delegate.get()];

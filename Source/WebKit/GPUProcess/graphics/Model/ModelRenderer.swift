@@ -23,9 +23,9 @@
 
 #if ENABLE_GPU_PROCESS_MODEL && canImport(RealityCoreRenderer, _version: 11) && compiler(>=6.2)
 
-internal import QuartzCore
-@_weakLinked internal import USDKit
-@_weakLinked @_spi(UsdLoaderAPI) internal import _USDKit_RealityKit
+import QuartzCore
+@_weakLinked import USDKit
+@_weakLinked @_spi(UsdLoaderAPI) import _USDKit_RealityKit
 @_spi(RealityCoreRendererAPI) @_spi(Private) import RealityKit
 import simd
 
@@ -47,6 +47,7 @@ class Renderer {
     }
     var pose: _Proto_Pose_v1
     var modelDistance: Float = 1.0
+    var clearColor: MTLClearColor = .init(red: 1, green: 1, blue: 1, alpha: 1)
     let memoryOwner: task_id_token_t
 
     init(device: any MTLDevice, memoryOwner: task_id_token_t) throws {
@@ -62,7 +63,7 @@ class Renderer {
     }
 
     func createMaterialCompiler(colorPixelFormat: MTLPixelFormat, rasterSampleCount: Int, colorSpace: CGColorSpace? = nil) async throws {
-        #if canImport(RealityCoreRenderer, _version: 9999)
+        #if canImport(RealityCoreRenderer, _version: 12)
         var configuration = _Proto_LowLevelRenderContextStandaloneConfiguration_v1(device: device)
         configuration.memoryOwner = self.memoryOwner
         #else
@@ -75,7 +76,7 @@ class Renderer {
             configuration: .init(
                 output: .init(colorPixelFormat: colorPixelFormat),
                 rasterSampleCount: rasterSampleCount,
-                enableTonemap: true,
+                enableTonemap: false,
                 enableColorMatch: colorSpace != nil,
                 hasTransparentContent: false
             ),
@@ -106,7 +107,7 @@ class Renderer {
 
         renderer.cameras[0].pose = pose
         renderer.cameras[0].projection = projection
-        renderer.output.clearColor = .init(red: 0.0, green: 0.0, blue: 0.0, alpha: 0.0)
+        renderer.output.clearColor = clearColor
         renderer.output.color = .init(texture: texture)
         renderer.meshInstances = meshInstances
 
@@ -124,6 +125,10 @@ class Renderer {
             translation: [0, 0, distance],
             rotation: simd_quatf(angle: 0, axis: [0, 0, 1]),
         )
+    }
+
+    internal func setBackgroundColor(_ color: simd_float3) {
+        clearColor = MTLClearColor(red: Double(color.x), green: Double(color.y), blue: Double(color.z), alpha: 1)
     }
 
     internal func setCameraTransform(_ transform: CameraTransform) {

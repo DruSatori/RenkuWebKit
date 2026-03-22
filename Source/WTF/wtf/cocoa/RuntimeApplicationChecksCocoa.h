@@ -135,6 +135,9 @@ enum class SDKAlignedBehavior {
     CrashWhenMutatingProcessAssertionsFromBackgroundThread,
     NoFontFaceSetConstructor,
     NoHTMLEnhancedSelectParsingQuirk,
+    DataURLForPastedImages,
+    SuppressKeypressForModifierShortcuts,
+    DocumentBackgroundColorFromCanvas,
 
     NumberOfBehaviors
 };

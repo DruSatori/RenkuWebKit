@@ -138,7 +138,7 @@ public:
     bool isWordBreakOpportunity() const { return m_nodeType == NodeType::WordBreakOpportunity; }
     bool NODELETE isInternalTableBox() const;
     inline bool isRuby() const;
-    inline bool isRubyBase() const;
+    bool isRubyBase() const;
     inline bool isRubyInlineBox() const;
     inline bool isTableCaption() const;
     inline bool isTableHeader() const;
@@ -202,7 +202,7 @@ public:
     const LayoutShape* shape() const;
     void setShape(RefPtr<const LayoutShape>);
 
-    const ElementBox* associatedRubyAnnotationBox() const;
+    const ElementBox* NODELETE associatedRubyAnnotationBox() const;
 
     RenderObject* rendererForIntegration() const { return m_renderer.get(); }
     void setRendererForIntegration(RenderObject* renderer) { m_renderer = renderer; }

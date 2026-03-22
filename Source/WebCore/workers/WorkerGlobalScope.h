@@ -97,6 +97,8 @@ public:
     const String& inspectorIdentifier() const LIFETIME_BOUND { return m_inspectorIdentifier; }
 
     IDBClient::IDBConnectionProxy* NODELETE idbConnectionProxy() final;
+    void replaceIDBConnectionProxy(RefPtr<IDBClient::IDBConnectionProxy>&&);
+    WEBCORE_EXPORT static void replaceIDBConnectionProxyOnAllWorkers(RefPtr<IDBClient::IDBConnectionProxy>&&);
     void suspend() final;
     void resume() final;
     GraphicsClient* graphicsClient() final;
@@ -125,7 +127,7 @@ public:
     virtual ExceptionOr<void> importScripts(const FixedVector<Variant<Ref<TrustedScriptURL>, String>>& urls);
     WorkerNavigator& navigator();
 
-    void setIsOnline(bool);
+    void NODELETE setIsOnline(bool);
     bool isOnline() const { return m_isOnline; }
 
     ExceptionOr<int> setTimeout(std::unique_ptr<ScheduledAction>, int timeout, FixedVector<JSC::Strong<JSC::Unknown>>&& arguments);
@@ -134,7 +136,7 @@ public:
     void clearInterval(int timeoutId);
 
     bool isSecureContext() const final;
-    bool crossOriginIsolated() const;
+    bool NODELETE crossOriginIsolated() const;
 
     WorkerNavigator* optionalNavigator() const { return m_navigator.get(); }
     WorkerLocation* optionalLocation() const { return m_location.get(); }
@@ -168,7 +170,7 @@ public:
     static void releaseMemoryInWorkers(Synchronous);
     static void dumpGCHeapForWorkers();
 
-    void setMainScriptSourceProvider(ScriptBufferSourceProvider&);
+    void NODELETE setMainScriptSourceProvider(ScriptBufferSourceProvider&);
     void addImportedScriptSourceProvider(const URL&, ScriptBufferSourceProvider&);
 
     ClientOrigin clientOrigin() const { return { topOrigin().data(), securityOrigin()->data() }; }
@@ -229,7 +231,7 @@ private:
 
     const Ref<SecurityOrigin> m_topOrigin;
 
-    const RefPtr<IDBClient::IDBConnectionProxy> m_connectionProxy;
+    RefPtr<IDBClient::IDBConnectionProxy> m_connectionProxy;
 
     const RefPtr<SocketProvider> m_socketProvider;
 

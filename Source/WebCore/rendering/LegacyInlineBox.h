@@ -21,11 +21,8 @@
 
 #pragma once
 
-#include <WebCore/HitTestRequest.h>
 #include <WebCore/RenderBoxModelObject.h>
-#include <WebCore/RenderStyle+GettersInlines.h>
 #include <WebCore/RenderText.h>
-#include <WebCore/TextFlags.h>
 #include <wtf/TZoneMalloc.h>
 #include <wtf/TypeCasts.h>
 #include <wtf/WeakPtr.h>
@@ -141,7 +138,7 @@ public:
     void setParent(LegacyInlineFlowBox* par) { m_parent = par; }
 
     const LegacyRootInlineBox& NODELETE root() const;
-    LegacyRootInlineBox& root();
+    LegacyRootInlineBox& NODELETE root();
 
     // x() is the left side of the box in the containing block's coordinate system.
     void setX(float x) { m_topLeft.setX(x); }
@@ -216,8 +213,8 @@ public:
 #endif
 
     CheckedRef<const RenderStyle> lineStyle() const;
-    
-    const Style::VerticalAlign& verticalAlign() const LIFETIME_BOUND { return lineStyle()->verticalAlign(); }
+
+    inline const Style::VerticalAlign& verticalAlign() const LIFETIME_BOUND; // Defined in LegacyInlineBoxInlines.h
 
     // Use with caution! The type is not checked!
     RenderBoxModelObject* boxModelObject() const
@@ -231,7 +228,7 @@ public:
     void flipForWritingMode(FloatRect&) const;
     FloatPoint flipForWritingMode(const FloatPoint&) const;
     void flipForWritingMode(LayoutRect&) const;
-    LayoutPoint flipForWritingMode(const LayoutPoint&) const;
+    LayoutPoint NODELETE flipForWritingMode(const LayoutPoint&) const;
 
     bool knownToHaveNoOverflow() const { return m_bitfields.knownToHaveNoOverflow(); }
     void NODELETE clearKnownToHaveNoOverflow();
