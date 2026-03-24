@@ -24,25 +24,6 @@
 #include "WebView.h"
 #include "WebViewBase.h"
 
-enum {
-	OPEN_LOCATION = 'open',
-	OPEN_INSPECTOR = 'insp',
-	SAVE_PAGE = 'save',
-	GO_BACK = 'goba',
-	GO_FORWARD = 'gofo',
-	STOP = 'stop',
-	GOTO_URL = 'goul',
-	RELOAD = 'reld',
-
-	TEXT_SIZE_INCREASE = 'tsin',
-	TEXT_SIZE_DECREASE = 'tsdc',
-	TEXT_SIZE_RESET = 'tsrs',
-
-	NEW_WINDOW = 'nwnd',
-	WINDOW_OPENED = 'wndo',
-	WINDOW_CLOSED = 'wndc',
-};
-
 BrowserWindow::BrowserWindow()
 	: BWindow(BRect(100,100,800,800),"MiniBrowser",
 		B_DOCUMENT_WINDOW_LOOK,B_NORMAL_WINDOW_FEEL,
@@ -161,13 +142,13 @@ void BrowserWindow::MessageReceived(BMessage* message)
 			break;
 
 		case GO_BACK:
-			//TODO - write through main loop
-			fWebView->goBackward();
+			// Must be dispatched to main thread (BApplication looper)
+			be_app->PostMessage(new BMessage(GO_BACK));
 			break;
 
 		case GO_FORWARD:
-			//TODO - write through main loop
-			fWebView->goForward();
+			// Must be dispatched to main thread (BApplication looper)
+			be_app->PostMessage(new BMessage(GO_FORWARD));
 			break;
 
 		case DID_COMMIT_NAVIGATION:
@@ -199,7 +180,7 @@ void BrowserWindow::MessageReceived(BMessage* message)
 
 		case STOP:
 			SetStatus("cancelling");
-			fWebView->stop();
+			be_app->PostMessage(new BMessage(STOP));
 			break;
 
 		default:

@@ -30,6 +30,15 @@ void BrowserApp::MessageReceived(BMessage *message)
 		case URL_LOAD_HANDLE:
 			webView->loadURI(message);
 			break;
+		case GO_BACK:
+			webView->goBackward();
+			break;
+		case GO_FORWARD:
+			webView->goForward();
+			break;
+		case STOP:
+			webView->stop();
+			break;
 		default:
 			BApplication::MessageReceived(message);
 	}

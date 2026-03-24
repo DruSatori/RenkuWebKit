@@ -20,6 +20,25 @@ class BStringView;
 class BTextControl;
 class BWebView;
 
+enum {
+	OPEN_LOCATION = 'open',
+	OPEN_INSPECTOR = 'insp',
+	SAVE_PAGE = 'save',
+	GO_BACK = 'goba',
+	GO_FORWARD = 'gofo',
+	STOP = 'stop',
+	GOTO_URL = 'goul',
+	RELOAD = 'reld',
+
+	TEXT_SIZE_INCREASE = 'tsin',
+	TEXT_SIZE_DECREASE = 'tsdc',
+	TEXT_SIZE_RESET = 'tsrs',
+
+	NEW_WINDOW = 'nwnd',
+	WINDOW_OPENED = 'wndo',
+	WINDOW_CLOSED = 'wndc',
+};
+
 class BrowserWindow:public BWindow
 {
 public:
