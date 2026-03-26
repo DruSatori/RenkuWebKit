@@ -12,9 +12,11 @@
 #include "BrowserWindow.h"
 #include "WebViewConstants.h"
 
+#define DEFAULT_URL "https://www.haiku-os.org"
 
 BrowserApp::BrowserApp(void)
-	: BApplication("application/x-vnd.lh-MiniBrowser")
+	: BApplication("application/x-vnd.lh-MiniBrowser"),
+	fHomeURL(DEFAULT_URL)
 {
 	fWindow = new BrowserWindow();
 	webView = new BWebView(BRect(100, 100, 800, 800), fWindow);
@@ -49,6 +51,25 @@ void BrowserApp::ReadyToRun()
 	webView->navigationCallbacks();
 	fWindow->Construct(webView);
 	fWindow->Show();
+
+	BMessage urlChangeMsg(URL_CHANGE);
+	urlChangeMsg.AddString("url", fHomeURL.String());
+	fWindow->PostMessage(&urlChangeMsg);
+
+	fWindow->PostMessage(GOTO_URL);
+}
+
+void BrowserApp::SetHomeURL(const char* url)
+{
+	if (url && strlen(url) > 0)
+		fHomeURL = url;
+}
+
+void BrowserApp::ArgvReceived(int32 argc, char** argv)
+{
+	if (argc > 1) {
+		SetHomeURL(argv[1]);
+	}
 }
 
 int main (void)
