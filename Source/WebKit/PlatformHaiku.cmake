@@ -185,10 +185,6 @@ set(WebKit_FORWARDING_HEADERS_DIRECTORIES
    WebProcess/InjectedBundle/API/c
 )
 
-list(APPEND WebKit_PUBLIC_FRAMEWORK_HEADERS
-    Shared/API/c/haiku/WKBaseHaiku.h
-)
-
 list(APPEND WebKit_SERIALIZATION_IN_FILES
 	Shared/haiku/WebCoreFontHaiku.serialization.in
 )
