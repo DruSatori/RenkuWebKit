@@ -27,8 +27,11 @@
 #include "WebPage.h"
 
 #include <WebCore/BackForwardController.h>
+#include <WebCore/Editor.h>
 #include <WebCore/EventHandler.h>
+#include <WebCore/FocusController.h>
 #include <WebCore/KeyboardEvent.h>
+#include <WebCore/LocalFrameInlines.h>
 #include <WebCore/NotImplemented.h>
 #include <WebCore/Page.h>
 #include <WebCore/PlatformKeyboardEvent.h>
@@ -106,7 +109,30 @@ OptionSet<PointerCharacteristics> WebPage::pointerCharacteristicsOfAllAvailableP
 
 bool WebPage::handleEditingKeyboardEvent(WebCore::KeyboardEvent& event)
 {
-    notImplemented();
+    const PlatformKeyboardEvent* platformEvent = event.underlyingPlatformEvent();
+    if (!platformEvent)
+        return false;
+
+    // Only handle KeyDown events — text insertion must not happen on KeyUp
+	// to avoid double input. KeyUp is handled separately by WebKit.
+    if (platformEvent->type() == PlatformEvent::Type::KeyUp)
+        return false;
+
+    auto& editor = m_page->focusController().focusedOrMainFrame()->editor();
+
+    if (!editor.canEdit())
+        return false;
+
+    // Insert text for printable characters
+    if (!platformEvent->text().isEmpty() && !platformEvent->controlKey() && !platformEvent->altKey()) {
+        if (platformEvent->text().length() == 1) {
+            UChar ch = platformEvent->text()[0];
+            if (ch < ' ')
+                return false;
+        }
+        return editor.insertText(platformEvent->text(), &event);
+    }
+
     return false;
 }
 

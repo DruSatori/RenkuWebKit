@@ -43,6 +43,8 @@ class PageClientImpl: public PageClient {
 public:
     PageClientImpl(WebViewBase&);
     WebViewBase* viewWidget();
+    void setWindowActive(bool active) { m_isWindowActive = active; }
+    void setViewFocused(bool focused) { m_isViewFocused = focused; }
 private:
     // page client def's
     WTF::Ref<DrawingAreaProxy> createDrawingAreaProxy(WebKit::WebProcessProxy&) override;
@@ -124,8 +126,10 @@ private:
 
 private:
     DefaultUndoController fUndoController;
-
     WebViewBase& fWebView;
+
+	bool m_isWindowActive { false };
+	bool m_isViewFocused { false };
 };
 
 }

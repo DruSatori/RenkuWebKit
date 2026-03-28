@@ -97,26 +97,22 @@ WebCore::IntSize PageClientImpl::viewSize()
 
 bool PageClientImpl::isViewWindowActive()
 {
-    //return fWebView.isWindowActive();
-    return false;
+    return m_isWindowActive;
 }
 
 bool PageClientImpl::isViewFocused()
 {
-    //return fWebView.isFocused();
-    return false;
+    return m_isViewFocused;
 }
 
 bool PageClientImpl::isActiveViewVisible()
 {
-    //return fWebView.isVisible();
-    return true;
+    return !fWebView.IsHidden();
 }
 
 bool PageClientImpl::isViewInWindow()
 {
-    //return fWebView.isInWindow();
-    return false;
+    return fWebView.Window() != nullptr;
 }
 
 void PageClientImpl::PageClientImpl::processDidExit()

@@ -36,6 +36,7 @@
 #include "PageLoadState.h"
 #include "WebPageGroup.h"
 #include "WebProcessPool.h"
+#include <WebCore/ActivityState.h>
 #include "WebCore/IntRect.h"
 #include "WebCore/Region.h"
 #include "wtf/MainThread.h"
@@ -66,6 +67,12 @@ WebViewBase::WebViewBase(const char* name, BRect rect, BWindow* parentWindow,
     }
 
     SetViewColor(B_TRANSPARENT_COLOR);
+}
+
+void WebViewBase::MouseDown(BPoint where)
+{
+    MakeFocus(true);
+    BView::MouseDown(where);
 }
 
 const char* WebViewBase::currentURL() const
@@ -125,7 +132,10 @@ void WebViewBase::MessageReceived(BMessage* message)
 void WebViewBase::MakeFocus(bool focused)
 {
     BView::MakeFocus(focused);
+    fPageClient->setViewFocused(focused);
     fPage->setFocus(focused);
+    fPage->activityStateDidChange({ WebCore::ActivityState::IsFocused,
+        WebCore::ActivityState::WindowIsActive });
 }
 
 void WebViewBase::Draw(BRect update)
@@ -153,3 +163,11 @@ void WebViewBase::Draw(BRect update)
 void WebViewBase::paint(const IntRect& dirtyRect)
 {
 }
+
+void WebViewBase::WindowActivated(bool active)
+{
+    // Called when window becomes active/inactive
+    fPageClient->setWindowActive(active);
+    fPage->activityStateDidChange({ WebCore::ActivityState::WindowIsActive });
+}
+

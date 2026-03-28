@@ -56,10 +56,12 @@ public:
     const char* currentURL() const;
 
     virtual void MessageReceived(BMessage*);
+	void MouseDown(BPoint where) override;
+	void MakeFocus(bool focused) override;
+	void WindowActivated(bool active) override;
     // hook methods
     virtual void FrameResized(float, float);
     virtual void Draw(BRect);
-    virtual void MakeFocus(bool focused);
 private:
     WebViewBase(const char*, BRect, BWindow*, const API::PageConfiguration&);
 
