@@ -36,6 +36,9 @@
 #include <MediaTrack.h>
 #include <SoundPlayer.h>
 #include <View.h>
+#include <OS.h>
+#include <cmath>
+
 
 namespace WebCore {
 
@@ -83,8 +86,12 @@ MediaPlayerPrivate::MediaPlayerPrivate(MediaPlayer& player)
     , m_volume(1.0)
     , m_currentTime(0.f)
     , m_paused(true)
+    , m_abort(false)
+    , m_loadingThread(-1)
+    , m_videoThread(-1)
 {
 }
+
 
 MediaPlayerPrivate::~MediaPlayerPrivate()
 {
@@ -106,48 +113,49 @@ void MediaPlayerPrivate::load(const String& url, WebCore::MediaSourcePrivateClie
 
 void MediaPlayerPrivate::load(const String& url)
 {
-    // Cleanup from previous request (can this even happen?)
-    if (m_soundPlayer)
-        m_soundPlayer->Stop(false);
-    delete m_soundPlayer;
-
     m_mediaLock.Lock();
     cancelLoad();
+    m_abort = false;
+    m_url = url;
+
+    m_loadingThread = spawn_thread(loadingThread, "media loader", B_NORMAL_PRIORITY, this);
+    if (m_loadingThread >= 0)
+        resume_thread(m_loadingThread);
 
     m_mediaLock.Unlock();
-
-    // TODO we need more detailed info from the BMediaFile to accurately report
-    // the m_readyState and the m_networkState to WebKit. The API will need to
-    // be extended on Haiku side to query the internal state (and probably
-    // BMediaFile should not block until data is ready?)
-    IdentifyTracks(url);
-    if (m_mediaFile && m_mediaFile->InitCheck() == B_OK) {
-        m_player.characteristicChanged();
-        m_player.durationChanged();
-        m_player.sizeChanged();
-        m_player.firstVideoFrameAvailable();
-
-        //m_readyState = MediaPlayer::HaveMetadata;
-        //m_readyState = MediaPlayer::HaveFutureData;
-        m_readyState = MediaPlayer::ReadyState::HaveEnoughData;
-        m_networkState = MediaPlayer::NetworkState::Loaded; // Loading;
-    } else {
-        m_readyState = MediaPlayer::ReadyState::HaveMetadata;
-        m_networkState = MediaPlayer::NetworkState::FormatError;
-    }
-    m_player.networkStateChanged();
-    m_player.readyStateChanged();
 }
+
 
 void MediaPlayerPrivate::cancelLoad()
 {
+    m_abort = true;
+
+    // Do not hold the lock while waiting for threads, as they need it to finish
+    if (m_loadingThread >= 0) {
+        status_t status;
+        wait_for_thread(m_loadingThread, &status);
+        m_loadingThread = -1;
+    }
+
+    if (m_videoThread >= 0) {
+        status_t status;
+        wait_for_thread(m_videoThread, &status);
+        m_videoThread = -1;
+    }
+
     m_mediaLock.Lock();
+    if (m_soundPlayer)
+        m_soundPlayer->Stop();
+    delete m_soundPlayer;
+    m_soundPlayer = nullptr;
+
     delete m_mediaFile;
     m_mediaFile = nullptr;
     m_audioTrack = nullptr;
     m_videoTrack = nullptr;
     m_mediaLock.Unlock();
 }
+
 
 void MediaPlayerPrivate::prepareToPlay()
 {
@@ -162,50 +170,119 @@ void MediaPlayerPrivate::playCallback(void* cookie, void* buffer,
     if (!player->m_mediaLock.Lock())
         return;
 
-    // Deleting the BMediaFile release the tracks
     if (player->m_audioTrack) {
-        // TODO handle the case where there is a video, but no audio track.
         player->m_currentTime = player->m_audioTrack->CurrentTime() / 1000000.f;
 
         int64 size64;
         if (player->m_audioTrack->ReadFrames(buffer, &size64) != B_OK)
         {
-            // Notify that we're done playing...
             player->m_currentTime = player->m_audioTrack->Duration() / 1000000.f;
             player->m_soundPlayer->Stop(false);
 
-            WeakPtr<MediaPlayerPrivate> p = WeakPtr(player);
-            callOnMainThread([p] {
-                if (!p)
-                    return;
-                p->m_player.timeChanged();
+            callOnMainThread([p = WeakPtr(player)] {
+                if (p)
+                    p->m_player.timeChanged();
             });
 
             player->m_audioTrack = nullptr;
         }
     }
-
-    if (player->m_videoTrack && player->m_audioTrack) {
-        if (player->m_videoTrack->CurrentTime()
-            < player->m_audioTrack->CurrentTime())
-        {
-            // Decode a video frame and show it on screen
-            int64 count;
-            if (player->m_videoTrack->ReadFrames(player->m_frameBuffer->Bits(),
-                &count) != B_OK) {
-                player->m_videoTrack = nullptr;
-            }
-
-            WeakPtr<MediaPlayerPrivate> p = WeakPtr(player);
-            callOnMainThread([p] {
-                if (!p)
-                    return;
-                p->m_player.repaint();
-            });
-        }
-    }
     player->m_mediaLock.Unlock();
 }
+
+
+status_t MediaPlayerPrivate::loadingThread(void* cookie)
+{
+    MediaPlayerPrivate* player = (MediaPlayerPrivate*)cookie;
+    player->IdentifyTracks(player->m_url);
+
+    if (player->m_abort)
+        return B_OK;
+
+    callOnMainThread([player = WeakPtr(player)] {
+        if (!player)
+            return;
+
+        if (player->m_mediaFile && player->m_mediaFile->InitCheck() == B_OK) {
+            player->m_player.characteristicChanged();
+            player->m_player.durationChanged();
+            player->m_player.sizeChanged();
+            player->m_player.firstVideoFrameAvailable();
+
+            player->m_readyState = MediaPlayer::ReadyState::HaveEnoughData;
+            player->m_networkState = MediaPlayer::NetworkState::Loaded;
+        } else {
+            player->m_readyState = MediaPlayer::ReadyState::HaveMetadata;
+            player->m_networkState = MediaPlayer::NetworkState::FormatError;
+        }
+        player->m_player.networkStateChanged();
+        player->m_player.readyStateChanged();
+    });
+
+    return B_OK;
+}
+
+status_t MediaPlayerPrivate::videoThread(void* cookie)
+{
+    MediaPlayerPrivate* player = (MediaPlayerPrivate*)cookie;
+    bigtime_t startTime = system_time();
+    bigtime_t startMediaTime = 0;
+    float lastObservedTime = 0;
+
+    while (!player->m_abort) {
+        if (player->m_paused) {
+            snooze(10000);
+            startTime = system_time();
+            startMediaTime = (bigtime_t)(player->m_currentTime * 1000000);
+            lastObservedTime = player->m_currentTime;
+            continue;
+        }
+
+        if (!player->m_mediaLock.Lock())
+            continue;
+
+        if (player->m_videoTrack) {
+            // Detect seek or external time update
+            if (std::abs(player->m_currentTime - lastObservedTime) > 0.5f) {
+                startTime = system_time();
+                startMediaTime = (bigtime_t)(player->m_currentTime * 1000000);
+            }
+
+            bigtime_t videoTime = player->m_videoTrack->CurrentTime();
+            bigtime_t audioTime;
+
+            if (player->m_audioTrack) {
+                audioTime = player->m_audioTrack->CurrentTime();
+            } else {
+                audioTime = startMediaTime + (system_time() - startTime);
+            }
+
+            player->m_currentTime = audioTime / 1000000.f;
+            lastObservedTime = player->m_currentTime;
+
+            if (videoTime < audioTime) {
+                int64 count;
+                if (player->m_videoTrack->ReadFrames(player->m_frameBuffer->Bits(), &count) == B_OK) {
+                    callOnMainThread([player = WeakPtr(player)] {
+                        if (player)
+                            player->m_player.repaint();
+                    });
+                } else {
+                    player->m_videoTrack = nullptr;
+                }
+            } else {
+                snooze(5000);
+            }
+        }
+        player->m_mediaLock.Unlock();
+        snooze(1000);
+    }
+
+    return B_OK;
+}
+
+
+
 
 void MediaPlayerPrivate::play()
 {
@@ -260,24 +337,28 @@ WTF::MediaTime MediaPlayerPrivate::currentTime() const
 
 void MediaPlayerPrivate::seekToTarget(const SeekTarget& time)
 {
-    // TODO we should make sure the cache is ready to serve this. The idea is:
-    // * Seek the tracks using SeekToTime
-    // * The decoder will try to read "somewhere" in the cache. The Read call
-    // should block, and check if the data is already downloaded
-    // * If not, it should wait for it (and a sufficient buffer)
-    //
-    // Generally, we shouldn't let the reads to the cache return uninitialized
-    // data. Note that we will probably need HTTP range requests support.
-
+    m_mediaLock.Lock();
     bigtime_t newTime = (bigtime_t)(time.time.toDouble() * 1000000);
-    // Usually, seeking the video is rounded to the nearest keyframe. This
-    // modifies newTime, and we pass the adjusted value to the audio track, to
-    // keep them in sync
     if (m_videoTrack)
         m_videoTrack->SeekToTime(&newTime);
     if (m_audioTrack)
         m_audioTrack->SeekToTime(&newTime);
+
+    m_currentTime = newTime / 1000000.f;
+
+    if (m_paused && m_videoTrack && m_frameBuffer) {
+        int64 count;
+        if (m_videoTrack->ReadFrames(m_frameBuffer->Bits(), &count) == B_OK) {
+            callOnMainThread([p = WeakPtr(this)] {
+                if (p)
+                    p->m_player.repaint();
+            });
+        }
+    }
+    m_player.timeChanged();
+    m_mediaLock.Unlock();
 }
+
 
 bool MediaPlayerPrivate::seeking() const
 {
@@ -378,12 +459,21 @@ void MediaPlayerPrivate::IdentifyTracks(const String& url)
                 if (!m_paused)
                     m_soundPlayer->Start();
 
-                if (m_videoTrack)
+                if (m_videoTrack && m_audioTrack)
                     break;
             }
+
+        }
+
+        if (m_videoTrack) {
+            m_videoThread = spawn_thread(videoThread, "video decoder", B_NORMAL_PRIORITY, this);
+            if (m_videoThread >= 0)
+                resume_thread(m_videoThread);
         }
     }
 }
+
+
 
 // #pragma mark - static methods
 

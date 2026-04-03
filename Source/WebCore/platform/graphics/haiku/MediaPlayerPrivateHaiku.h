@@ -99,7 +99,11 @@ public:
 
     constexpr MediaPlayerType mediaPlayerType() const final { return MediaPlayerType::Haiku; }
 private:
+    private:
         void IdentifyTracks(const String& url);
+        static status_t loadingThread(void* cookie);
+        static status_t videoThread(void* cookie);
+
 
         static void playCallback(void*, void*, size_t,
             const media_raw_audio_format&);
@@ -123,7 +127,13 @@ private:
         float m_volume;
         float m_currentTime;
         bool m_paused;
+        bool m_abort;
+
+        thread_id m_loadingThread;
+        thread_id m_videoThread;
+        String m_url;
 };
+
 
 }
 
