@@ -2,6 +2,12 @@ include(platform/Haiku.cmake)
 include(platform/ImageDecoders.cmake)
 include(platform/OpenSSL.cmake)
 
+find_package(SQLite3 REQUIRED)
+if (NOT TARGET SQLite3::SQLite3) # CMake < 4.3
+    add_library(SQLite3::SQLite3 ALIAS SQLite::SQLite3)
+endif ()
+
+# Enable all GNU and BSD extensions
 add_definitions(-D_DEFAULT_SOURCE)
 
 if(USE_CURL)
