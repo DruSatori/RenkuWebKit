@@ -757,6 +757,14 @@ window.UIHelper = class UIHelper {
         const x = element.offsetLeft + element.offsetWidth / 2;
         const y = element.offsetTop + element.offsetHeight / 2;
 
+        return this.activateFormControlAtPoint(x, y);
+    }
+
+    static activateFormControlAtPoint(x, y)
+    {
+        if (!this.isWebKit2() || !this.isIOSFamily())
+            return this.activateAt(x, y);
+
         return new Promise(resolve => {
             testRunner.runUIScript(`
                 (function() {
@@ -1659,6 +1667,16 @@ window.UIHelper = class UIHelper {
             testRunner.runUIScript(`(() => {
                 uiController.uiScriptComplete(uiController.minimumZoomScale);
             })()`, scaleAsString => resolve(parseFloat(scaleAsString)))
+        });
+    }
+
+    static enhancedWindowingEnabled()
+    {
+        if (!this.isWebKit2() || !this.isIOSFamily())
+            return Promise.resolve(false);
+
+        return new Promise(resolve => {
+            testRunner.runUIScript("uiController.enhancedWindowingEnabled", result => resolve(result === "true"));
         });
     }
 

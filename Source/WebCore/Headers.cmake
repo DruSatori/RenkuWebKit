@@ -90,7 +90,6 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     Modules/WebGPU/GPUPipelineLayout.h
     Modules/WebGPU/GPUPipelineLayoutDescriptor.h
     Modules/WebGPU/GPUPowerPreference.h
-    Modules/WebGPU/GPUPredefinedColorSpace.h
     Modules/WebGPU/GPUPrimitiveState.h
     Modules/WebGPU/GPUPrimitiveTopology.h
     Modules/WebGPU/GPUProgrammableStage.h
@@ -476,6 +475,7 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     Modules/identity/protocols/UnvalidatedDigitalCredentialRequest.h
     Modules/identity/protocols/ISO18013/ISO18013.h
     Modules/identity/protocols/ISO18013/ISO18013DocumentRequest.h
+    Modules/identity/protocols/ISO18013/ISO18013DocumentRequestInfo.h
     Modules/identity/protocols/ISO18013/ISO18013DocumentRequestSet.h
     Modules/identity/protocols/ISO18013/ISO18013ElementInfo.h
     Modules/identity/protocols/ISO18013/ISO18013PresentmentRequest.h
@@ -585,6 +585,7 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     Modules/mediastream/RTCIceServerTransportProtocol.h
     Modules/mediastream/RTCIceTcpCandidateType.h
     Modules/mediastream/RTCNetworkManager.h
+    Modules/mediastream/RTCRtpCodec.h
     Modules/mediastream/RTCRtpSFrameTransformer.h
     Modules/mediastream/RTCRtpScriptTransformer.h
     Modules/mediastream/RTCRtpTransceiver.h
@@ -1027,6 +1028,7 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     crypto/RsaOtherPrimesInfo.h
     crypto/SerializedCryptoKeyWrap.h
     crypto/WrappedCryptoKey.h
+    crypto/X509SubjectKeyIdentifier.h
 
     crypto/algorithms/CryptoAlgorithmAESCBC.h
     crypto/algorithms/CryptoAlgorithmECDH.h
@@ -1093,6 +1095,7 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     css/CSSStyleRule.h
     css/CSSStyleSheet.h
     css/CSSSubgridValue.h
+    css/CSSSubstitutionValue.h
     css/CSSToLengthConversionData.h
     css/CSSUnits.h
     css/CSSValue.h
@@ -1100,7 +1103,6 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     css/CSSValuePair.h
     css/CSSValuePool.h
     css/CSSVariableData.h
-    css/CSSVariableReferenceValue.h
     css/CSSWideKeyword.h
     css/ComputedStyleDependencies.h
     css/DOMCSSPaintWorklet.h
@@ -2334,11 +2336,25 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     platform/animation/TimingFunction.h
     platform/animation/values/AcceleratedEffectOffsetAnchor.h
     platform/animation/values/AcceleratedEffectOffsetDistance.h
+    platform/animation/values/AcceleratedEffectOffsetPath.h
     platform/animation/values/AcceleratedEffectOffsetPosition.h
     platform/animation/values/AcceleratedEffectOffsetRotate.h
     platform/animation/values/AcceleratedEffectOpacity.h
     platform/animation/values/AcceleratedEffectTransformBox.h
     platform/animation/values/AcceleratedEffectTransformOrigin.h
+    platform/animation/values/paths/AcceleratedEffectBasicShapePath.h
+    platform/animation/values/paths/AcceleratedEffectBoxPath.h
+    platform/animation/values/paths/AcceleratedEffectCoordBox.h
+    platform/animation/values/paths/AcceleratedEffectRayPath.h
+    platform/animation/values/paths/AcceleratedEffectReferencePath.h
+    platform/animation/values/shapes/AcceleratedEffectBasicShape.h
+    platform/animation/values/shapes/AcceleratedEffectCircleFunction.h
+    platform/animation/values/shapes/AcceleratedEffectEllipseFunction.h
+    platform/animation/values/shapes/AcceleratedEffectInsetFunction.h
+    platform/animation/values/shapes/AcceleratedEffectPathFunction.h
+    platform/animation/values/shapes/AcceleratedEffectPolygonFunction.h
+    platform/animation/values/shapes/AcceleratedEffectRayFunction.h
+    platform/animation/values/shapes/AcceleratedEffectShapeFunction.h
     platform/audio/AudioArray.h
     platform/audio/AudioBus.h
     platform/audio/AudioChannel.h
@@ -2640,6 +2656,9 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     platform/graphics/angle/ANGLEUtilities.h
     platform/graphics/angle/GraphicsContextGLANGLE.h
 
+    platform/graphics/cg/ShareableSpatialImage.h
+    platform/graphics/cg/SpatialImageTypes.h
+
     platform/graphics/controls/ApplePayButtonPart.h
     platform/graphics/controls/ButtonPart.h
     platform/graphics/controls/ColorWellPart.h
@@ -2658,8 +2677,7 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     platform/graphics/controls/SearchFieldResultsPart.h
     platform/graphics/controls/SliderThumbPart.h
     platform/graphics/controls/SliderTrackPart.h
-    platform/graphics/controls/SwitchThumbPart.h
-    platform/graphics/controls/SwitchTrackPart.h
+    platform/graphics/controls/SwitchPart.h
     platform/graphics/controls/TextAreaPart.h
     platform/graphics/controls/TextFieldPart.h
     platform/graphics/controls/ToggleButtonPart.h
@@ -2803,7 +2821,6 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     platform/mediastream/RTCPeerConnectionHandlerClient.h
     platform/mediastream/RTCPriorityType.h
     platform/mediastream/RTCRtpCapabilities.h
-    platform/mediastream/RTCRtpCodecCapability.h
     platform/mediastream/RealtimeIncomingVideoSource.h
     platform/mediastream/RealtimeMediaSource.h
     platform/mediastream/RealtimeMediaSourceCapabilities.h

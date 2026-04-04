@@ -146,7 +146,7 @@ RefPtr<MediaSample> TrackBuffer::nextSample()
     Ref sample = decodeQueue().begin()->second;
 
     if (sample->decodeTime() > enqueueDiscontinuityBoundary()) {
-        DEBUG_LOG(LOGIDENTIFIER, "bailing early because of unbuffered gap, new sample: ", sample->decodeTime(), " >= the current discontinuity boundary: ", enqueueDiscontinuityBoundary());
+        WARNING_LOG(LOGIDENTIFIER, "bailing early because of unbuffered gap, new sample DTS: ", sample->decodeTime(), " >= the current discontinuity boundary: ", enqueueDiscontinuityBoundary());
         return { };
     }
 
@@ -546,7 +546,7 @@ void TrackBuffer::setLogger(const Logger& newLogger, uint64_t newLogIdentifier)
 
 WTFLogChannel& TrackBuffer::logChannel() const
 {
-    return JOIN_LOG_CHANNEL_WITH_PREFIX(LOG_CHANNEL_PREFIX, Media);
+    return JOIN_LOG_CHANNEL_WITH_PREFIX(LOG_CHANNEL_PREFIX, MediaSource);
 }
 #endif
 

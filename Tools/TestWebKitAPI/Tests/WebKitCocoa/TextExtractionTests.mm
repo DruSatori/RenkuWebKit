@@ -83,6 +83,7 @@ SOFT_LINK_CLASS(SafariSafeBrowsing, SSBLookupContext);
 @interface _WKTextExtractionResult (TextExtractionTests)
 - (_WKJSHandle *)jsHandleForNodeIdentifier:(NSString *)nodeIdentifier searchText:(NSString *)searchText;
 - (_WKJSHandle *)containerJSHandleForNodeIdentifier:(NSString *)nodeIdentifier searchText:(NSString *)searchText;
+- (_WKJSHandle *)containerJSHandleForSearchTexts:(NSArray<NSString *> *)searchTexts nodeIdentifier:(NSString *)nodeIdentifier;
 @end
 
 @implementation WKWebView (TextExtractionTests)
@@ -185,6 +186,18 @@ SOFT_LINK_CLASS(SafariSafeBrowsing, SSBLookupContext);
     __block bool done = false;
     __block RetainPtr<_WKJSHandle> result;
     [self requestContainerJSHandleForNodeIdentifier:nodeIdentifier searchText:searchText completionHandler:^(_WKJSHandle *handle) {
+        result = handle;
+        done = true;
+    }];
+    TestWebKitAPI::Util::run(&done);
+    return result.autorelease();
+}
+
+- (_WKJSHandle *)containerJSHandleForSearchTexts:(NSArray<NSString *> *)searchTexts nodeIdentifier:(NSString *)nodeIdentifier
+{
+    __block bool done = false;
+    __block RetainPtr<_WKJSHandle> result;
+    [self requestContainerJSHandleForSearchTexts:searchTexts nodeIdentifier:nodeIdentifier completionHandler:^(_WKJSHandle *handle) {
         result = handle;
         done = true;
     }];
@@ -617,6 +630,10 @@ TEST(TextExtractionTests, RequestJSHandleForNodeIdentifier)
     }()];
 
     EXPECT_WK_STREQ(debugTextForBody.get(), @"root,'“The quick brown fox jumped over the lazy dog”'");
+
+    RetainPtr nodeID = extractNodeIdentifier([extractionResult textContent], @"Compose a new message");
+    EXPECT_NOT_NULL([extractionResult jsHandleForNodeIdentifier:nodeID.get() searchText:@"text that does not exist"]);
+    EXPECT_NULL([extractionResult jsHandleForNodeIdentifier:nil searchText:@"text that does not exist"]);
 }
 
 TEST(TextExtractionTests, RequestJSHandleForNodeIdentifierCaseSensitive)
@@ -704,6 +721,46 @@ TEST(TextExtractionTests, RequestContainerJSHandleForNodeIdentifier)
     EXPECT_TRUE([debugText1 containsString:@"Sale - 20% Off"]);
     EXPECT_TRUE([debugText1 containsString:@"In Stock - Ships within 24 hours"]);
     EXPECT_FALSE([debugText1 containsString:@"Customers Also Bought"]);
+
+    RetainPtr nodeID = extractNodeIdentifier([extractionResult textContent], @"$99.99");
+    EXPECT_NOT_NULL([extractionResult containerJSHandleForNodeIdentifier:nodeID.get() searchText:@"text that does not exist"]);
+    EXPECT_NULL([extractionResult containerJSHandleForNodeIdentifier:nil searchText:@"text that does not exist"]);
+}
+
+TEST(TextExtractionTests, RequestContainerJSHandleForSearchTexts)
+{
+    RetainPtr webView = adoptNS([[TestWKWebView alloc] initWithFrame:CGRectMake(0, 0, 800, 600) configuration:^{
+        RetainPtr configuration = adoptNS([[WKWebViewConfiguration alloc] init]);
+        [[configuration preferences] _setTextExtractionEnabled:YES];
+        return configuration.autorelease();
+    }()]);
+
+    [webView synchronouslyLoadTestPageNamed:@"debug-text-product"];
+
+    RetainPtr extractionResult = [webView synchronouslyExtractDebugTextResult:^{
+        RetainPtr configuration = adoptNS([_WKTextExtractionConfiguration new]);
+        [configuration setIncludeRects:NO];
+        [configuration setIncludeURLs:NO];
+        [configuration setNodeIdentifierInclusion:_WKTextExtractionNodeIdentifierInclusionAllContainers];
+        return configuration.autorelease();
+    }()];
+
+    RetainPtr debugText = [webView synchronouslyGetDebugText:^{
+        RetainPtr configuration = adoptNS([_WKTextExtractionConfiguration new]);
+        [configuration setIncludeRects:NO];
+        [configuration setOutputFormat:_WKTextExtractionOutputFormatMarkdown];
+        [configuration setNodeIdentifierInclusion:_WKTextExtractionNodeIdentifierInclusionNone];
+
+        RetainPtr firstSectionID = extractNodeIdentifier([extractionResult textContent], @"section");
+        RetainPtr handle = [extractionResult containerJSHandleForSearchTexts:@[ @"Premium Wireless Headphones", @"Ships within 24 hours" ] nodeIdentifier:firstSectionID.get()];
+        [configuration setTargetNode:handle.get()];
+        return configuration.autorelease();
+    }()];
+
+    EXPECT_TRUE([debugText containsString:@"Premium Wireless Headphones"]);
+    EXPECT_TRUE([debugText containsString:@"Ships within 24 hours"]);
+    EXPECT_FALSE([debugText containsString:@"Customers Also Bought"]);
+    EXPECT_FALSE([debugText containsString:@"The noise cancellation is incredible"]);
 }
 
 TEST(TextExtractionTests, ResolveTargetNodeFromSelectorData)
@@ -1138,5 +1195,143 @@ TEST(TextExtractionTests, DelayedSafeBrowsingWarningBlocksTextExtraction)
 }
 
 #endif // HAVE(SAFE_BROWSING)
+
+TEST(TextExtractionTests, InvalidURLsAreSkipped)
+{
+    RetainPtr webView = adoptNS([[TestWKWebView alloc] initWithFrame:CGRectMake(0, 0, 800, 600) configuration:^{
+        RetainPtr configuration = adoptNS([[WKWebViewConfiguration alloc] init]);
+        [[configuration preferences] _setTextExtractionEnabled:YES];
+        return configuration.autorelease();
+    }()]);
+
+    constexpr auto markupString = R"HTML(<!DOCTYPE html>
+        <html>
+        <body>
+            <a href="https://example.com/valid">Valid link</a>
+            <a href="   https://not a valid url   ">Link with spaces</a>
+            <a href="https://example
+        .com/newline">Link with newline</a>
+            <a href="">Empty href</a>
+            <img src="https://example.com/valid.png" alt="Valid image">
+            <img src="   not a valid src   " alt="Image with spaces">
+            <img src="https://example
+        .com/broken.png" alt="Image with newline">
+            <img src="" alt="Empty src">
+        </body>
+        </html>)HTML";
+    [webView synchronouslyLoadHTMLString:@(markupString)];
+
+    for (auto format : { _WKTextExtractionOutputFormatTextTree, _WKTextExtractionOutputFormatMarkdown }) {
+        RetainPtr debugText = [webView synchronouslyGetDebugText:^{
+            RetainPtr configuration = adoptNS([_WKTextExtractionConfiguration new]);
+            [configuration setIncludeURLs:YES];
+            [configuration setShortenURLs:YES];
+            [configuration setOutputFormat:format];
+            return configuration.autorelease();
+        }()];
+
+        EXPECT_TRUE([debugText containsString:@"Valid link"]);
+        EXPECT_TRUE([debugText containsString:@"example.com"]);
+        EXPECT_TRUE([debugText containsString:@"Valid image"]);
+
+        EXPECT_TRUE([debugText containsString:@"Link with spaces"]);
+        EXPECT_TRUE([debugText containsString:@"Link with newline"]);
+        EXPECT_TRUE([debugText containsString:@"Image with spaces"]);
+        EXPECT_TRUE([debugText containsString:@"Image with newline"]);
+
+        EXPECT_FALSE([debugText containsString:@"not a valid"]);
+    }
+}
+
+TEST(TextExtractionTests, AuthorShadowDOMText)
+{
+    RetainPtr webView = adoptNS([[TestWKWebView alloc] initWithFrame:CGRectMake(0, 0, 800, 600) configuration:^{
+        RetainPtr configuration = adoptNS([[WKWebViewConfiguration alloc] init]);
+        [[configuration preferences] _setTextExtractionEnabled:YES];
+        return configuration.autorelease();
+    }()]);
+
+    static constexpr auto markupString = R"HTML(<!DOCTYPE html>
+        <html>
+        <body>
+            <p>Before shadow content</p>
+            <custom-button variant="primary" text="Next"></custom-button>
+            <custom-button variant="secondary" text="Cancel"></custom-button>
+            <my-card></my-card>
+            <script>
+            class CustomButton extends HTMLElement {
+                connectedCallback() {
+                    this.attachShadow({ mode: 'open' });
+                    const text = this.getAttribute('text') || '';
+                    this.shadowRoot.innerHTML = `
+                        <button type="button">
+                            <span class="button__label">${text}</span>
+                        </button>
+                    `;
+                }
+            }
+            customElements.define('custom-button', CustomButton);
+
+            class MyCard extends HTMLElement {
+                connectedCallback() {
+                    this.attachShadow({ mode: 'open' });
+                    this.shadowRoot.innerHTML = `
+                        <div>
+                            <h2>Shadow heading</h2>
+                            <p>Shadow paragraph text</p>
+                            <a href="https://example.com">Shadow link</a>
+                        </div>
+                    `;
+                }
+            }
+            customElements.define('my-card', MyCard);
+            </script>
+        </body>
+        </html>)HTML";
+    [webView synchronouslyLoadHTMLString:@(markupString)];
+
+    RetainPtr debugText = [webView synchronouslyGetDebugText:nil];
+    EXPECT_TRUE([debugText containsString:@"Before shadow content"]);
+    EXPECT_TRUE([debugText containsString:@"Next"]);
+    EXPECT_TRUE([debugText containsString:@"Cancel"]);
+    EXPECT_TRUE([debugText containsString:@"Shadow heading"]);
+    EXPECT_TRUE([debugText containsString:@"Shadow paragraph text"]);
+    EXPECT_TRUE([debugText containsString:@"Shadow link"]);
+}
+
+TEST(TextExtractionTests, ClickInteractionWithExtractionContext)
+{
+    RetainPtr configuration = adoptNS([[WKWebViewConfiguration alloc] init]);
+    [[configuration preferences] _setTextExtractionEnabled:YES];
+
+    RetainPtr webView = adoptNS([[TestWKWebView alloc] initWithFrame:CGRectMake(0, 0, 800, 600) configuration:configuration.get()]);
+    [webView synchronouslyLoadHTMLString:@R"HTML(
+        <!DOCTYPE html>
+        <html>
+        <head>
+            <meta name='viewport' content='width=device-width, initial-scale=1'>
+        </head>
+        <body>
+            <button onclick="document.getElementById('result').textContent = 'original'">Edit</button>
+            <div id='result'>none</div>
+        </body>
+        </html>
+    )HTML"];
+
+    RetainPtr extractionResult = [webView synchronouslyExtractDebugTextResult:nil];
+    EXPECT_TRUE([[extractionResult textContent] containsString:@"Edit"]);
+
+    [webView objectByEvaluatingJavaScript:
+        @"let btn = document.createElement('button');"
+        "btn.textContent = 'Edit';"
+        "btn.onclick = () => document.getElementById('result').textContent = 'new';"
+        "document.body.insertBefore(btn, document.body.firstChild); true;"];
+
+    RetainPtr click = adoptNS([[_WKTextExtractionInteraction alloc] initWithAction:_WKTextExtractionActionClick extractionContext:extractionResult.get()]);
+    [click setText:@"Edit"];
+    [webView synchronouslyPerformInteraction:click.get()];
+
+    EXPECT_WK_STREQ("original", [webView stringByEvaluatingJavaScript:@"document.getElementById('result').textContent"]);
+}
 
 } // namespace TestWebKitAPI

@@ -324,6 +324,7 @@ public:
     virtual void updatePDFHUDLocation(PDFPluginIdentifier, const WebCore::IntRect&) = 0;
     virtual void removePDFHUD(PDFPluginIdentifier) = 0;
     virtual void removeAllPDFHUDs() = 0;
+    virtual void showPDFHUD(PDFPluginIdentifier) = 0;
 #endif
 
 #if ENABLE(PDF_PAGE_NUMBER_INDICATOR)
@@ -433,6 +434,10 @@ public:
     virtual void didCompleteSyntheticClick() = 0;
 #endif
 
+#if PLATFORM(MAC)
+    virtual bool isViewVisible(NSView *, NSWindow *) const = 0;
+#endif
+
     virtual void runModalJavaScriptDialog(CompletionHandler<void()>&& callback) { callback(); }
 
 #if HAVE(VISIBILITY_PROPAGATION_VIEW)
@@ -443,10 +448,8 @@ public:
 #if ENABLE(MODEL_PROCESS)
     virtual void didCreateContextInModelProcessForVisibilityPropagation(LayerHostingContextID) { }
 #endif
-#if USE(EXTENSIONKIT)
-    virtual UIView *createVisibilityPropagationView() { return nullptr; }
+    virtual RetainPtr<UIView> createVisibilityPropagationView() { return nullptr; }
     virtual void removeVisibilityPropagationView(UIView *) { }
-#endif
 #endif // HAVE(VISIBILITY_PROPAGATION_VIEW)
 
 #if ENABLE(GPU_PROCESS)
@@ -476,7 +479,7 @@ public:
     virtual void didDismissContextMenu() { }
 #endif
 
-    virtual RefPtr<WebColorPicker> createColorPicker(WebPageProxy&, const WebCore::Color& initialColor, const WebCore::IntRect&, ColorControlSupportsAlpha, Vector<WebCore::Color>&&) = 0;
+    virtual RefPtr<WebColorPicker> createColorPicker(WebPageProxy&, const WebCore::Color& initialColor, const WebCore::IntRect&, ColorControlSupportsAlpha, Vector<WebCore::Color>&&, std::optional<WebCore::FrameIdentifier>) = 0;
 
     virtual RefPtr<WebDataListSuggestionsDropdown> createDataListSuggestionsDropdown(WebPageProxy&) = 0;
 
@@ -485,6 +488,8 @@ public:
 #if PLATFORM(COCOA) || PLATFORM(GTK)
     virtual Ref<WebCore::ValidationBubble> createValidationBubble(String&& message, const WebCore::ValidationBubble::Settings&) = 0;
 #endif
+
+    virtual bool shouldSuppressFormValidationBubble() const { return false; }
 
 #if PLATFORM(COCOA)
     virtual CALayer *textIndicatorInstallationLayer() = 0;
@@ -553,6 +558,10 @@ public:
     virtual void didCommitLayerTree(const RemoteLayerTreeTransaction&, const std::optional<MainFrameData>&, const PageData&, const TransactionID&) = 0;
     virtual void didCommitMainFrameData(const MainFrameData&) = 0;
     virtual void layerTreeCommitComplete() { }
+
+#if ENABLE(SCROLL_STRETCH_NOTIFICATIONS)
+    virtual void topScrollStretchDidChange(CGFloat) { }
+#endif
 
     virtual void scrollingNodeScrollViewDidScroll(WebCore::ScrollingNodeID) = 0;
 
@@ -805,6 +814,11 @@ public:
 
     virtual void addTextAnimationForAnimationID(const WTF::UUID&, const WebCore::TextAnimationData&) = 0;
     virtual void removeTextAnimationForAnimationID(const WTF::UUID&) = 0;
+
+#if ENABLE(WRITING_TOOLS_TEXT_EFFECTS)
+    virtual void addTextEffectForID(const WTF::UUID&, WebCore::TextEffectData&&) = 0;
+    virtual void removeTextEffectForID(const WTF::UUID&) = 0;
+#endif
 #endif
 
 #if ENABLE(DATA_DETECTION)

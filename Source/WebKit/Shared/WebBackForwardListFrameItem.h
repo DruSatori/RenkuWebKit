@@ -29,7 +29,7 @@
 #include <WebCore/BackForwardItemIdentifier.h>
 #include <WebCore/FrameIdentifier.h>
 #include <wtf/RefCountedAndCanMakeWeakPtr.h>
-#include <wtf/RetainReleaseSwift.h>
+#include <wtf/SwiftBridging.h>
 
 namespace WebKit {
 
@@ -46,6 +46,7 @@ public:
     FrameState& frameState() const { return m_frameState; }
     void setFrameState(Ref<FrameState>&&);
 
+    Ref<FrameState> copyFrameState();
     Ref<FrameState> copyFrameStateWithChildren();
 
     std::optional<WebCore::FrameIdentifier> NODELETE frameID() const;
@@ -91,10 +92,10 @@ private:
 
 inline void refWebBackForwardListFrameItem(WebKit::WebBackForwardListFrameItem* obj)
 {
-    WTF::ref(obj);
+    obj->ref();
 }
 
 inline void derefWebBackForwardListFrameItem(WebKit::WebBackForwardListFrameItem* obj)
 {
-    WTF::deref(obj);
+    obj->deref();
 }

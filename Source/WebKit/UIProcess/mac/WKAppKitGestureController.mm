@@ -342,6 +342,19 @@ static WebCore::FloatSize toRawPlatformDelta(WebCore::FloatSize delta)
     if (_singleClickGestureRecognizer != gesture)
         return;
 
+    // Clicks aren't delivered to NSButton's built-in click gesture
+    // recognizer when a parent view's GR recognizes first, so we
+    // forward the click manually.
+    if (gesture.state == NSGestureRecognizerStateBegan) {
+        WebCore::FloatPoint location { [gesture locationInView:webView.get()] };
+        if (RetainPtr hitView = viewImpl->hitTestPDFHUD(location); hitView && viewImpl->isViewVisible(hitView.get())) {
+            if (RetainPtr hudButton = dynamic_objc_cast<NSButton>(hitView))
+                [hudButton performClick:nil];
+            gesture.state = NSGestureRecognizerStateCancelled;
+            return;
+        }
+    }
+
     switch (gesture.state) {
     case NSGestureRecognizerStateBegan:
         [self _handleClickBegan:gesture];
@@ -793,27 +806,7 @@ ALLOW_NEW_API_WITHOUT_GUARDS_END
     if (!page)
         return;
 
-    auto timestamp = MonotonicTime::now();
-
-    WebKit::WebWheelEvent cancelEvent {
-        { WebKit::WebEventType::Wheel, { }, timestamp, WTF::UUID::createVersion4() },
-        WebCore::IntPoint { },
-        WebCore::IntPoint { },
-        WebCore::FloatSize { },
-        WebCore::FloatSize { },
-        WebKit::WebWheelEvent::Granularity::ScrollByPixelWheelEvent,
-        false,
-        WebKit::WebWheelEvent::Phase::Cancelled,
-        WebKit::WebWheelEvent::Phase::None,
-        true,
-        1,
-        WebCore::FloatSize { },
-        timestamp,
-        std::nullopt,
-        WebKit::WebWheelEvent::MomentumEndType::Interrupted
-    };
-
-    page->handleNativeWheelEvent(WebKit::NativeWebWheelEvent { cancelEvent });
+    page->interruptSyntheticMomentumScrolling();
     WK_APPKIT_GESTURE_CONTROLLER_RELEASE_LOG(page->logIdentifier(), "Interrupted momentum scrolling");
 }
 

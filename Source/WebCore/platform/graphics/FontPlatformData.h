@@ -417,8 +417,6 @@ public:
     bool isSystemFont() const { return m_isSystemFont; }
 #endif
 
-    bool hasVariations() const { return m_hasVariations; }
-
     bool isFixedPitch() const;
     float size() const { return m_size; }
     bool syntheticBold() const { return m_syntheticBold; }
@@ -472,15 +470,6 @@ public:
     }
 
     static constexpr bool safeToCompareToHashTableEmptyOrDeletedValue = true;
-
-    bool isEmoji() const
-    {
-#if PLATFORM(IOS_FAMILY)
-        return m_isEmoji;
-#else
-        return false;
-#endif
-    }
 
     RefPtr<SharedBuffer> openTypeTable(uint32_t table) const;
     RefPtr<SharedBuffer> NODELETE platformOpenTypeTable(uint32_t table) const;
@@ -565,7 +554,6 @@ private:
 #if PLATFORM(COCOA)
     bool m_isSystemFont { false };
 #endif
-    bool m_hasVariations { false };
     // The values above are common to all ports
 
 #if PLATFORM(HAIKU)
@@ -573,10 +561,6 @@ private:
     static font_family m_FallbackSansSerifFontFamily;
     static font_family m_FallbackFixedFontFamily;
     static font_family m_FallbackStandardFontFamily;
-#endif
-
-#if PLATFORM(IOS_FAMILY)
-    bool m_isEmoji { false };
 #endif
 
 #if USE(FREETYPE)

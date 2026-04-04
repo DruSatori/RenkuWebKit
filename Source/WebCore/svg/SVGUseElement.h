@@ -66,9 +66,9 @@ public:
 private:
     SVGUseElement(const QualifiedName&, Document&);
 
-    InsertedIntoAncestorResult insertedIntoAncestor(InsertionType, ContainerNode&) override;
-    void didFinishInsertingNode() final;
-    void removedFromAncestor(RemovalType, ContainerNode&) override;
+    NeedsPostConnectionSteps insertionSteps(InsertionType, ContainerNode&) override;
+    void postConnectionSteps() final;
+    void removingSteps(RemovalType, ContainerNode&) override;
     void buildPendingResource() override;
 
     void attributeChanged(const QualifiedName&, const AtomString& oldValue, const AtomString& newValue, AttributeModificationReason) override;
@@ -82,7 +82,7 @@ private:
     Document* NODELETE externalDocument() const;
     void updateExternalDocument();
 
-    FloatRect getBBox(StyleUpdateStrategy = AllowStyleUpdate) override;
+    FloatRect getBBox(StyleUpdateStrategy = StyleUpdateStrategy::Allow) final;
 
     RefPtr<SVGElement> findTarget(AtomString* targetID = nullptr) const;
 

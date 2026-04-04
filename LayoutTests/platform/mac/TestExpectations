@@ -126,6 +126,7 @@ webkit.org/b/306558 accessibility/mac/style-range.html [ Failure ]
 # Skip accessibility tests that use the accessibility client API on most builders;
 # requires an extra permission for WKTR
 accessibility/mac/client [ Skip ]
+accessibility/mac/client/button.html [ Pass ]
 
 # Skip glib-only combobox accessibility tests.
 accessibility/combobox/gtk [ Skip ]
@@ -784,7 +785,6 @@ imported/w3c/web-platform-tests/webvtt/rendering/cues-with-video/processing-mode
 # webkit.org/b/261038 localhost alias
 imported/w3c/web-platform-tests/scroll-to-text-fragment/iframe-scroll.sub.html [ Skip ]
 imported/w3c/web-platform-tests/scroll-to-text-fragment/iframes.sub.html [ Skip ]
-imported/w3c/web-platform-tests/scroll-to-text-fragment/scroll-to-text-fragment-security.sub.html [ Skip ]
 
 imported/w3c/web-platform-tests/scroll-to-text-fragment/sequential-focus.html [ Failure ]
 
@@ -1913,10 +1913,6 @@ webkit.org/b/243515 svg/compositing/outermost-svg-directly-composited-transforme
 # The following test only works with LBSE activated -- text transform changes fail to repaint using the legacy engine.
 svg/repaint/text-repainting-after-modifying-transform.html [ ImageOnlyFailure ]
 
-webkit.org/b/246356 imported/w3c/web-platform-tests/html/semantics/embedded-content/media-elements/autoplay-allowed-by-feature-policy.https.sub.html [ Pass Failure ]
-webkit.org/b/246356 imported/w3c/web-platform-tests/html/semantics/embedded-content/media-elements/autoplay-default-feature-policy.https.sub.html [ Pass Failure ]
-imported/w3c/web-platform-tests/html/semantics/embedded-content/media-elements/autoplay-allowed-by-feature-policy-attribute.https.sub.html [ Pass Failure ]
-
 webkit.org/b/245092 webaudio/offlineaudiocontext-gc.html [ Pass Failure ]
 
 webkit.org/b/245994 imported/w3c/web-platform-tests/streams/readable-byte-streams/construct-byob-request.any.worker.html [ Pass Failure ]
@@ -1937,12 +1933,10 @@ imported/w3c/web-platform-tests/websockets/cookies/005.html?wss&wpt_flags=https 
 imported/w3c/web-platform-tests/websockets/cookies/007.html?wss&wpt_flags=https [ Pass Failure ]
 
 #webkit.org/b/248537 Batch mark expectations for Ventura test failures
-imported/w3c/web-platform-tests/html/semantics/embedded-content/media-elements/autoplay-disabled-by-feature-policy.https.sub.html [ Pass Failure ]
 animations/stop-animation-on-suspend.html [ Pass Failure ]
 fast/images/animated-avif.html [ ImageOnlyFailure ]
 [ x86_64 ] imported/w3c/web-platform-tests/html/canvas/element/manual/wide-gamut-canvas/canvas-display-p3-drawImage-ImageBitmap-video.html [ Pass Failure Timeout ]
 [ Debug ] imported/w3c/web-platform-tests/html/browsers/browsing-the-web/navigating-across-documents/javascript-url-security-check-failure.sub.html [ Pass Failure ]
-imported/w3c/web-platform-tests/html/semantics/embedded-content/media-elements/autoplay-allowed-by-feature-policy-attribute-redirect-on-load.https.sub.html [ Pass Failure ]
 fast/text/synthetic-bold-transformed.html [ Pass ImageOnlyFailure ]
 [ x86_64 Debug ] js/promises-tests/promises-tests-2-3-3.html [ Pass Timeout ]
 [ Debug ] editing/execCommand/delete-non-editable-range-crash.html [ Pass Timeout ]
@@ -2223,9 +2217,6 @@ imported/w3c/web-platform-tests/fetch/metadata/generated/window-location.sub.htm
 
 webkit.org/b/275713 fast/text/international/system-language/declarative-language.html [ Failure ]
 
-# rdar://124307254 ([ Sequoia+ ]: Bad rendering of EmojiImage)
-[ Sequoia+ ] fast/css/font-fallback-private-use-area-apple-logo-exception.html [ ImageOnlyFailure ]
-
 # rdar://124314393 ([ Sequoia+ ] fast/text/combining-mark-paint.html is a consistent image failure)
 [ Sequoia+ ] fast/text/combining-mark-paint.html [ ImageOnlyFailure ]
 
@@ -2468,6 +2459,11 @@ webkit.org/b/300994 fast/animation/request-animation-frame-throttling-aggressive
 [ Tahoe ] fast/forms/switch/click-animation.html [ ImageOnlyFailure ]
 [ Tahoe ] fast/forms/switch/click-animation-redundant-disabled.html [ ImageOnlyFailure ]
 [ Tahoe ] fast/forms/switch/click-animation-redundant-checked.html  [ ImageOnlyFailure ]
+# thumbHeightForLogicalTrackHeight uses non-linear interpolation on macOS, making zoom and transform produce different thumb sizes.
+[ Tahoe ] fast/forms/switch/zoom-approximates-transform.html [ Skip ]
+[ Tahoe ] fast/forms/switch/zoom-approximates-transform-rtl.html [ Skip ]
+[ Tahoe ] fast/forms/switch/zoom-approximates-transform-vertical-lr.html [ Skip ]
+[ Tahoe ] fast/forms/switch/zoom-approximates-transform-vertical-rl.html [ Skip ]
 
 # https://bugs.webkit.org/show_bug.cgi?id=301002 [ macOS Tahoe ] fast/css/apple-system-control-colors.html is a constant text failure
 [ Tahoe Debug ] fast/css/apple-system-control-colors.html [ Failure ]

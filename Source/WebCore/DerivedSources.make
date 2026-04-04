@@ -142,7 +142,6 @@ JS_BINDING_IDLS := \
     $(WebCore)/Modules/WebGPU/GPUPipelineLayout.idl \
     $(WebCore)/Modules/WebGPU/GPUPipelineLayoutDescriptor.idl \
     $(WebCore)/Modules/WebGPU/GPUPowerPreference.idl \
-    $(WebCore)/Modules/WebGPU/GPUPredefinedColorSpace.idl \
     $(WebCore)/Modules/WebGPU/GPUPrimitiveState.idl \
     $(WebCore)/Modules/WebGPU/GPUPrimitiveTopology.idl \
     $(WebCore)/Modules/WebGPU/GPUProgrammablePassEncoder.idl \
@@ -385,6 +384,7 @@ JS_BINDING_IDLS := \
     $(WebCore)/Modules/indexeddb/IDBCursorWithValue.idl \
     $(WebCore)/Modules/indexeddb/IDBDatabase.idl \
     $(WebCore)/Modules/indexeddb/IDBFactory.idl \
+    $(WebCore)/Modules/indexeddb/IDBGetAllOptions.idl \
     $(WebCore)/Modules/indexeddb/IDBIndex.idl \
     $(WebCore)/Modules/indexeddb/IDBKeyRange.idl \
     $(WebCore)/Modules/indexeddb/IDBObjectStore.idl \
@@ -510,7 +510,8 @@ JS_BINDING_IDLS := \
     $(WebCore)/Modules/mediastream/RTCPriorityType.idl \
     $(WebCore)/Modules/mediastream/RTCRtcpParameters.idl \
     $(WebCore)/Modules/mediastream/RTCRtpCapabilities.idl \
-    $(WebCore)/Modules/mediastream/RTCRtpCodecCapability.idl \
+    $(WebCore)/Modules/mediastream/RTCRtpCodec.idl \
+    $(WebCore)/Modules/mediastream/RTCRtpCodec.idl \
     $(WebCore)/Modules/mediastream/RTCRtpCodecParameters.idl \
     $(WebCore)/Modules/mediastream/RTCRtpCodingParameters.idl \
     $(WebCore)/Modules/mediastream/RTCRtpContributingSource.idl \
@@ -2683,29 +2684,23 @@ $(IDL_INTERMEDIATE_PATTERNS) : $(PREPROCESS_IDLS_SCRIPTS) $(IDL_ATTRIBUTES_FILE)
 vpath %.idl $(ADDITIONAL_BINDING_IDLS_PATHS) $(WebCore)/bindings/scripts
 
 # -------------------------------------------------
-define GENERATE_BINDINGS_template
+JS_DOM_HEADERS_PATTERNS = $(subst .h,%h,$(JS_DOM_HEADERS))
+JS_DOM_IMPLEMENTATIONS_PATTERNS = $(subst .cpp,%cpp,$(JS_DOM_IMPLEMENTATIONS))
 
-JS$(call get_bare_name,$(1)).cpp JS$(call get_bare_name,$(1)).h: $(1) $$(JS_BINDINGS_SCRIPTS) $$(IDL_ATTRIBUTES_FILE) $$(IDL_INTERMEDIATE_FILES) $$(FEATURE_AND_PLATFORM_FLAGS_RESPONSE_FILE) | $(IDL_FILE_NAMES_LIST)
-	$$(PERL) $$(WebCore)/bindings/scripts/generate-bindings.pl \
-		$$(IDL_COMMON_ARGS) \
-		--defines "$$(FEATURE_AND_PLATFORM_DEFINES) LANGUAGE_JAVASCRIPT" \
+$(JS_DOM_HEADERS_PATTERNS) $(JS_DOM_IMPLEMENTATIONS_PATTERNS): $(JS_BINDING_IDLS) $(JS_BINDINGS_SCRIPTS) \
+        $(IDL_ATTRIBUTES_FILE) $(IDL_INTERMEDIATE_FILES) \
+        $(FEATURE_AND_PLATFORM_FLAGS_RESPONSE_FILE) \
+        | $(IDL_FILE_NAMES_LIST)
+	$(PERL) $(WebCore)/bindings/scripts/generate-bindings-all.pl \
+		--outputDir . \
+		--idlFilesList $(IDL_FILE_NAMES_LIST) \
+		--supplementalDependencyFile $(SUPPLEMENTAL_DEPENDENCY_FILE) \
+		--idlAttributesFile $(IDL_ATTRIBUTES_FILE) \
+		--defines "$(FEATURE_AND_PLATFORM_DEFINES) LANGUAGE_JAVASCRIPT" \
 		--generator JS \
-		--idlAttributesFile $$(IDL_ATTRIBUTES_FILE) \
-		--idlFileNamesList $(IDL_FILE_NAMES_LIST) \
-		--supplementalDependencyFile $$(SUPPLEMENTAL_DEPENDENCY_FILE) \
-		$$<
-endef
+		$(addprefix --generatorDependency ,$(JS_BINDINGS_SCRIPTS) $(WEB_PREFERENCES_INPUT_FILES)) \
+		--exclude EventListener.idl
 # -------------------------------------------------
-
-$(foreach IDL_FILE,$(JS_BINDING_IDLS),$(eval $(call GENERATE_BINDINGS_template,$(IDL_FILE))))
-
-ifneq ($(NO_SUPPLEMENTAL_FILES),1)
--include $(SUPPLEMENTAL_MAKEFILE_DEPS)
-endif
-
-ifneq ($(NO_SUPPLEMENTAL_FILES),1)
--include $(JS_DOM_HEADERS:.h=.dep)
-endif
 
 # WebCore JS Builtins
 

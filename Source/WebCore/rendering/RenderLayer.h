@@ -838,6 +838,7 @@ public:
     inline bool hasFilter() const;
     bool hasFilterOutsets() const { return !filterOutsets().isZero(); }
     IntOutsets filterOutsets() const;
+    void clearFilters();
     inline bool hasBackdropFilter() const;
 
     bool hasBackdropFilterDescendantsWithoutRoot() const { return m_hasBackdropFilterDescendantsWithoutRoot; }
@@ -888,7 +889,6 @@ public:
     RenderLayer* backingProviderLayerAtEndOfCompositingUpdate() const LIFETIME_BOUND { return m_backingProviderLayerAtEndOfCompositingUpdate.get(); }
     void setBackingProviderLayerAtEndOfCompositingUpdate(RenderLayer* provider) { m_backingProviderLayerAtEndOfCompositingUpdate = provider; }
     RenderLayerModelObject* repaintContainer() const { return m_repaintContainer.get(); }
-    void clearRepaintContainer() { m_repaintContainer = nullptr; }
 
     RenderLayerBacking* backing() const LIFETIME_BOUND { return m_backing.get(); }
     RenderLayerBacking* ensureBacking() LIFETIME_BOUND;
@@ -1302,7 +1302,7 @@ private:
     void updatePagination();
 
     void setWasOmittedFromZOrderTree();
-    void setWasIncludedInZOrderTree() { m_wasOmittedFromZOrderTree = false; }
+    void setWasIncludedInZOrderTree();
     void removeSelfFromCompositor();
     void removeDescendantsFromCompositor();
 
@@ -1316,6 +1316,8 @@ private:
     bool mustCompositeForIndirectReasons() const { return m_indirectCompositingReason; }
 
     void removeClipperClientIfNeeded() const;
+
+    bool hasFailedFilterForSVGRenderer() const;
 
     struct OverflowControlRects {
         IntRect horizontalScrollbar;

@@ -71,23 +71,20 @@ void ResizeObserver::observeInternal(Element& target, const ResizeObserverBoxOpt
 {
     ASSERT(!m_JSOrNativeCallback.valueless_by_exception());
 
-    auto position = m_observations.findIf([&](auto& observation) {
-        return observation->target() == &target;
+    auto addResult = m_observationMap.ensure(target, [&]() {
+        return ResizeObservation::create(target, boxOptions);
     });
-
-    if (position != notFound) {
+    Ref observation = addResult.iterator->value;
+    if (!addResult.isNewEntry) {
         // The spec suggests unconditionally unobserving here, but that causes a test failure:
         // https://github.com/web-platform-tests/wpt/issues/30708
-        if (m_observations[position]->observedBox() == boxOptions)
+        if (observation->observedBox() == boxOptions)
             return;
-
         unobserve(target);
     }
-
     auto& observerData = target.ensureResizeObserverData();
     observerData.observers.append(*this);
-
-    m_observations.append(ResizeObservation::create(target, boxOptions));
+    m_observations.add(WTF::move(observation));
 
     // Per the specification, we should dispatch at least one observation for the target. For this reason, we make sure to keep the
     // target alive until this first observation. This, in turn, will keep the ResizeObserver's JS wrapper alive via
@@ -260,6 +257,7 @@ void ResizeObserver::removeAllTargets()
     }
     m_activeObservations.clear();
     m_observations.clear();
+    m_observationMap.clear();
 }
 
 bool ResizeObserver::removeObservation(const Element& target)
@@ -270,9 +268,11 @@ bool ResizeObserver::removeObservation(const Element& target)
             return pendingTarget.get() == &target;
         });
     }
-    return m_observations.removeFirstMatching([&target](auto& observation) {
-        return observation->target() == &target;
-    });
+    RefPtr observation = m_observationMap.take(target);
+    if (!observation)
+        return false;
+    m_observations.remove(observation);
+    return true;
 }
 
 bool ResizeObserver::isJSCallback()
@@ -299,12 +299,8 @@ ResizeObserverCallback* ResizeObserver::callbackConcurrently()
 
 void ResizeObserver::resetObservationSize(Element& target)
 {
-    auto position = m_observations.findIf([&](auto& observation) {
-        return observation->target() == &target;
-    });
-
-    if (position != notFound)
-        m_observations[position]->resetObservationSize();
+    if (RefPtr observation = m_observationMap.get(target))
+        observation->resetObservationSize();
 }
 
 } // namespace WebCore

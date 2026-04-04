@@ -19,42 +19,6 @@ test/built-ins/Function/prototype/caller/prop-desc.js:
 test/built-ins/Function/prototype/toString/built-in-function-object.js:
   default: 'Test262Error: Conforms to NativeFunction Syntax: "function $*() {\n    [native code]\n}" (%RegExp%.$*)'
   strict mode: 'Test262Error: Conforms to NativeFunction Syntax: "function $*() {\n    [native code]\n}" (%RegExp%.$*)'
-test/built-ins/Promise/allKeyed/extensible.js:
-  default: 'Test262Error: Expected true but got false'
-  strict mode: 'Test262Error: Expected true but got false'
-test/built-ins/Promise/allKeyed/length.js:
-  default: "TypeError: undefined is not an object (evaluating '__getOwnPropertyDescriptor(obj, name)')"
-  strict mode: "TypeError: undefined is not an object (evaluating '__getOwnPropertyDescriptor(obj, name)')"
-test/built-ins/Promise/allKeyed/name.js:
-  default: "TypeError: undefined is not an object (evaluating '__getOwnPropertyDescriptor(obj, name)')"
-  strict mode: "TypeError: undefined is not an object (evaluating '__getOwnPropertyDescriptor(obj, name)')"
-test/built-ins/Promise/allKeyed/not-a-constructor.js:
-  default: 'Test262Error: isConstructor invoked with a non-function value'
-  strict mode: 'Test262Error: isConstructor invoked with a non-function value'
-test/built-ins/Promise/allKeyed/prop-desc.js:
-  default: 'Test262Error: obj should have an own property allKeyed'
-  strict mode: 'Test262Error: obj should have an own property allKeyed'
-test/built-ins/Promise/allKeyed/proto.js:
-  default: "TypeError: undefined is not an object (evaluating 'Object.getPrototypeOf(Promise.allKeyed)')"
-  strict mode: "TypeError: undefined is not an object (evaluating 'Object.getPrototypeOf(Promise.allKeyed)')"
-test/built-ins/Promise/allSettledKeyed/extensible.js:
-  default: 'Test262Error: Expected true but got false'
-  strict mode: 'Test262Error: Expected true but got false'
-test/built-ins/Promise/allSettledKeyed/length.js:
-  default: "TypeError: undefined is not an object (evaluating '__getOwnPropertyDescriptor(obj, name)')"
-  strict mode: "TypeError: undefined is not an object (evaluating '__getOwnPropertyDescriptor(obj, name)')"
-test/built-ins/Promise/allSettledKeyed/name.js:
-  default: "TypeError: undefined is not an object (evaluating '__getOwnPropertyDescriptor(obj, name)')"
-  strict mode: "TypeError: undefined is not an object (evaluating '__getOwnPropertyDescriptor(obj, name)')"
-test/built-ins/Promise/allSettledKeyed/not-a-constructor.js:
-  default: 'Test262Error: isConstructor invoked with a non-function value'
-  strict mode: 'Test262Error: isConstructor invoked with a non-function value'
-test/built-ins/Promise/allSettledKeyed/prop-desc.js:
-  default: 'Test262Error: obj should have an own property allSettledKeyed'
-  strict mode: 'Test262Error: obj should have an own property allSettledKeyed'
-test/built-ins/Promise/allSettledKeyed/proto.js:
-  default: "TypeError: undefined is not an object (evaluating 'Object.getPrototypeOf(Promise.allSettledKeyed)')"
-  strict mode: "TypeError: undefined is not an object (evaluating 'Object.getPrototypeOf(Promise.allSettledKeyed)')"
 test/built-ins/Promise/resolve/arg-uniq-ctor.js:
   default: 'TypeError: |this|.constructor is not an Object or undefined'
   strict mode: 'TypeError: |this|.constructor is not an Object or undefined'
@@ -517,42 +481,6 @@ test/built-ins/TypedArrayConstructors/ctors/object-arg/iterated-array-changed-by
 test/built-ins/TypedArrayConstructors/ctors/typedarray-arg/throw-type-error-before-custom-proto-access.js:
   default: 'Test262Error: Expected a TypeError but got a Test262Error (Testing with Float64Array and makePassthrough.)'
   strict mode: 'Test262Error: Expected a TypeError but got a Test262Error (Testing with Float64Array and makePassthrough.)'
-test/built-ins/TypedArrayConstructors/internals/Set/BigInt/key-is-canonical-invalid-index-prototype-chain-set.js:
-  default: 'Test262Error: 1 setter should be unreachable! (Testing with BigInt64Array and makePassthrough.)'
-  strict mode: 'Test262Error: 1 setter should be unreachable! (Testing with BigInt64Array and makePassthrough.)'
-test/built-ins/TypedArrayConstructors/internals/Set/BigInt/key-is-canonical-invalid-index-reflect-set.js:
-  default: 'Test262Error: value should not be coerced Expected SameValue(«32», «0») to be true'
-  strict mode: 'Test262Error: value should not be coerced Expected SameValue(«32», «0») to be true'
-test/built-ins/TypedArrayConstructors/internals/Set/BigInt/key-is-valid-index-prototype-chain-set.js:
-  default: 'Test262Error: 0 setter should be unreachable! (Testing with BigInt64Array and makePassthrough.)'
-  strict mode: 'Test262Error: 0 setter should be unreachable! (Testing with BigInt64Array and makePassthrough.)'
-test/built-ins/TypedArrayConstructors/internals/Set/BigInt/key-is-valid-index-reflect-set.js:
-  default: 'Test262Error: target[0] should remain unchanged (receiver: empty object) Expected SameValue(«2n», «0n») to be true (Testing with BigInt64Array and makePassthrough.)'
-  strict mode: 'Test262Error: target[0] should remain unchanged (receiver: empty object) Expected SameValue(«2n», «0n») to be true (Testing with BigInt64Array and makePassthrough.)'
-test/built-ins/TypedArrayConstructors/internals/Set/key-is-canonical-invalid-index-prototype-chain-set.js:
-  default: 'Test262Error: 1 setter should be unreachable! (Testing with Float64Array and makePassthrough.)'
-  strict mode: 'Test262Error: 1 setter should be unreachable! (Testing with Float64Array and makePassthrough.)'
-test/built-ins/TypedArrayConstructors/internals/Set/key-is-canonical-invalid-index-reflect-set.js:
-  default: 'Test262Error: value should not be coerced Expected SameValue(«160», «0») to be true'
-  strict mode: 'Test262Error: value should not be coerced Expected SameValue(«160», «0») to be true'
-test/built-ins/TypedArrayConstructors/internals/Set/key-is-in-bounds-receiver-is-not-typed-array.js:
-  default: 'Test262Error: valueOf is not called Expected SameValue(«1», «0») to be true'
-  strict mode: 'Test262Error: valueOf is not called Expected SameValue(«1», «0») to be true'
-test/built-ins/TypedArrayConstructors/internals/Set/key-is-out-of-bounds-receiver-is-not-object.js:
-  default: 'Test262Error: valueOf is not called Expected SameValue(«1», «0») to be true'
-  strict mode: 'Test262Error: valueOf is not called Expected SameValue(«1», «0») to be true'
-test/built-ins/TypedArrayConstructors/internals/Set/key-is-out-of-bounds-receiver-is-not-typed-array.js:
-  default: 'Test262Error: valueOf is not called Expected SameValue(«1», «0») to be true'
-  strict mode: 'Test262Error: valueOf is not called Expected SameValue(«1», «0») to be true'
-test/built-ins/TypedArrayConstructors/internals/Set/key-is-out-of-bounds-receiver-is-proto.js:
-  default: 'Test262Error: [[Set]] succeeeds'
-  strict mode: 'Test262Error: [[Set]] succeeeds'
-test/built-ins/TypedArrayConstructors/internals/Set/key-is-valid-index-prototype-chain-set.js:
-  default: 'Test262Error: 0 setter should be unreachable! (Testing with Float64Array and makePassthrough.)'
-  strict mode: 'Test262Error: 0 setter should be unreachable! (Testing with Float64Array and makePassthrough.)'
-test/built-ins/TypedArrayConstructors/internals/Set/key-is-valid-index-reflect-set.js:
-  default: 'Test262Error: target[0] should remain unchanged (receiver: empty object) Expected SameValue(«2.3», «0») to be true (Testing with Float64Array and makePassthrough.)'
-  strict mode: 'Test262Error: target[0] should remain unchanged (receiver: empty object) Expected SameValue(«2.3», «0») to be true (Testing with Float64Array and makePassthrough.)'
 test/built-ins/Uint8Array/prototype/setFromBase64/trailing-garbage-empty.js:
   default: 'SyntaxError: Uint8Array.prototype.setFromBase64 requires a valid base64 string'
   strict mode: 'SyntaxError: Uint8Array.prototype.setFromBase64 requires a valid base64 string'
@@ -908,16 +836,6 @@ test/language/identifiers/start-unicode-17.0.0-escaped.js:
 test/language/identifiers/start-unicode-17.0.0.js:
   default: "SyntaxError: Invalid character '\\u088f'"
   strict mode: "SyntaxError: Invalid character '\\u088f'"
-test/language/import/import-bytes/bytes-from-empty.js:
-  module: 'TypeError: Import attribute type "bytes" is not valid'
-test/language/import/import-bytes/bytes-from-js.js:
-  module: 'TypeError: Import attribute type "bytes" is not valid'
-test/language/import/import-bytes/bytes-from-json.js:
-  module: 'TypeError: Import attribute type "bytes" is not valid'
-test/language/import/import-bytes/bytes-from-png.js:
-  module: 'TypeError: Import attribute type "bytes" is not valid'
-test/language/import/import-bytes/bytes-from-txt.js:
-  module: 'TypeError: Import attribute type "bytes" is not valid'
 test/language/module-code/top-level-await/async-module-does-not-block-sibling-modules.js:
   module: 'Test262Error: Expected SameValue(«true», «false») to be true'
 test/language/module-code/top-level-await/dynamic-import-of-waiting-module.js:
@@ -962,12 +880,6 @@ test/language/statements/for-of/head-await-using-bound-names-fordecl-tdz.js:
   strict mode: "SyntaxError: Unexpected identifier 'x'. Expected either 'in' or 'of' in enumeration syntax."
 test/language/statements/for-of/head-await-using-fresh-binding-per-iteration.js:
   module: "SyntaxError: Unexpected identifier 'x'. Expected either 'in' or 'of' in enumeration syntax."
-test/language/statements/for-of/head-using-bound-names-fordecl-tdz.js:
-  default: "SyntaxError: Unexpected identifier 'x'. Expected either 'in' or 'of' in enumeration syntax."
-  strict mode: "SyntaxError: Unexpected identifier 'x'. Expected either 'in' or 'of' in enumeration syntax."
-test/language/statements/for-of/head-using-fresh-binding-per-iteration.js:
-  default: "SyntaxError: Unexpected identifier 'x'. Expected either 'in' or 'of' in enumeration syntax."
-  strict mode: "SyntaxError: Unexpected identifier 'x'. Expected either 'in' or 'of' in enumeration syntax."
 test/language/statements/for/head-lhs-let.js:
   default: "SyntaxError: Unexpected token ';'. Expected a parameter pattern or a ')' in parameter list."
 test/language/statements/with/get-binding-value-call-with-proxy-env.js:
@@ -1026,9 +938,6 @@ test/staging/sm/TypedArray/constructor-buffer-sequence.js:
 test/staging/sm/TypedArray/iterator-next-with-detached.js:
   default: 'TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds'
   strict mode: 'TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds'
-test/staging/sm/TypedArray/set-with-receiver.js:
-  default: 'Test262Error: Expected SameValue(«47», «0») to be true'
-  strict mode: 'Test262Error: Expected SameValue(«47», «0») to be true'
 test/staging/sm/TypedArray/slice-memcpy.js:
   default: 'Test262Error: Actual [1, 2, 1, 2, 3, 4] and expected [1, 2, 1, 2, 1, 2] should have the same contents. '
   strict mode: 'Test262Error: Actual [1, 2, 1, 2, 3, 4] and expected [1, 2, 1, 2, 1, 2] should have the same contents. '

@@ -894,6 +894,7 @@ void RenderLayer::setWasOmittedFromZOrderTree()
 
     ASSERT(!isNormalFlowOnly());
     removeSelfFromCompositor();
+    setSelfAndDescendantsNeedPositionUpdate();
 
     // Omitting a stacking context removes the whole subtree, otherwise collectLayers will
     // visit and omit/include descendants separately.
@@ -904,6 +905,15 @@ void RenderLayer::setWasOmittedFromZOrderTree()
         parent()->setDescendantsNeedCompositingRequirementsTraversal();
 
     m_wasOmittedFromZOrderTree = true;
+}
+
+void RenderLayer::setWasIncludedInZOrderTree()
+{
+    if (!m_wasOmittedFromZOrderTree)
+        return;
+
+    m_wasOmittedFromZOrderTree = false;
+    setSelfAndDescendantsNeedPositionUpdate();
 }
 
 void RenderLayer::collectLayers(std::unique_ptr<Vector<RenderLayer*>>& positiveZOrderList, std::unique_ptr<Vector<RenderLayer*>>& negativeZOrderList, OptionSet<Compositing>& accumulatedDirtyFlags)
@@ -1253,7 +1263,7 @@ void RenderLayer::recursiveUpdateLayerPositions(OptionSet<UpdateLayerPositionsFl
     }
 
     if (mode == Write)
-        updateDescendantDependentFlags();
+        updateLayerListsIfNeeded();
     else {
         LAYER_POSITIONS_ASSERT(!m_visibleDescendantStatusDirty);
         LAYER_POSITIONS_ASSERT(!m_hasSelfPaintingLayerDescendantDirty);
@@ -1292,10 +1302,7 @@ void RenderLayer::recursiveUpdateLayerPositions(OptionSet<UpdateLayerPositionsFl
         if (mode == Verify) {
             WeakPtr repaintContainer = renderer().containerForRepaint().renderer.get();
             LAYER_POSITIONS_ASSERT(repaintRects() || (isSubtreeVisibilityHiddenOrOpacityZero() || !isSelfPaintingLayer()));
-            if (isSubtreeVisibilityHiddenOrOpacityZero())
-                LAYER_POSITIONS_ASSERT(!m_repaintContainer);
-            else
-                LAYER_POSITIONS_ASSERT(m_repaintContainer == repaintContainer);
+            LAYER_POSITIONS_ASSERT(m_repaintContainer == repaintContainer);
             LAYER_POSITIONS_ASSERT_IMPLIES(repaintRects(), *repaintRects() == renderer().rectsForRepaintingAfterLayout(repaintContainer.get(), RepaintOutlineBounds::Yes));
             return;
         }
@@ -1489,10 +1496,7 @@ void RenderLayer::computeRepaintRects(const RenderLayerModelObject* repaintConta
     else
         setRepaintRects(renderer().rectsForRepaintingAfterLayout(repaintContainer, RepaintOutlineBounds::Yes));
 
-    if (isSubtreeVisibilityHiddenOrOpacityZero())
-        m_repaintContainer = nullptr;
-    else
-        m_repaintContainer = repaintContainer;
+    m_repaintContainer = repaintContainer;
 }
 
 void RenderLayer::computeRepaintRectsIncludingDescendants()
@@ -1783,9 +1787,12 @@ TransformationMatrix RenderLayer::renderableTransform(OptionSet<PaintBehavior> p
 {
     if (!m_transform)
         return TransformationMatrix();
-    
+
     if (paintBehavior & PaintBehavior::FlattenCompositingLayers) {
-        TransformationMatrix matrix = *m_transform;
+        // During snapshotting (e.g., for view transitions), use currentTransform(),
+        // which already handles accelerated transform animations instead of relying
+        // on potentially stale m_transform values.
+        TransformationMatrix matrix = (paintBehavior & PaintBehavior::Snapshotting) ? currentTransform() : *m_transform;
         makeMatrixRenderable(matrix, false /* flatten 3d */);
         return matrix;
     }
@@ -1986,7 +1993,11 @@ void RenderLayer::updateDescendantDependentFlags()
             hasViewportConstrainedDescendant |= child->m_hasViewportConstrainedDescendant || child->isViewportConstrained();
         }
 
-        m_hasVisibleDescendant = hasVisibleDescendant;
+        if (hasVisibleDescendant != m_hasVisibleDescendant) {
+            m_hasVisibleDescendant = hasVisibleDescendant;
+            if (!isNormalFlowOnly())
+                dirtyHiddenStackingContextAncestorZOrderLists();
+        }
         m_visibleDescendantStatusDirty = false;
         m_hasSelfPaintingLayerDescendant = hasSelfPaintingLayerDescendant;
         m_hasSelfPaintingLayerDescendantDirty = false;
@@ -2030,6 +2041,9 @@ bool RenderLayer::computeHasVisibleContent() const
         return false;
 
     if (renderer().style().usedVisibility() == Visibility::Visible)
+        return true;
+
+    if (!renderer().style().filter().isNone() && renderer().isSVGLayerAwareRenderer())
         return true;
 
     // Layer's renderer has visibility:hidden, but some non-layer child may have visibility:visible.
@@ -3735,28 +3749,6 @@ void RenderLayer::paintLayerContents(GraphicsContext& context, const LayerPainti
         && !isCollectingAccessibilityRegion
         && !shouldSkipNonFixedTopDocumentContent();
 
-    bool shouldPaintOutline = [&]() {
-        if (!isSelfPaintingLayer)
-            return false;
-
-        if (!shouldPaintContent)
-            return false;
-
-        if (isPaintingOverlayScrollbars || isCollectingEventRegion || isCollectingAccessibilityRegion)
-            return false;
-
-        // For the current layer, the outline has been painted by the primary GraphicsLayer.
-        if (localPaintFlags.contains(PaintLayerFlag::PaintingOverflowContentsRoot))
-            return false;
-
-        // Paint outlines in the background phase for a scroll container so that they don't scroll with the content.
-        // FIXME: inset outlines will have the wrong z-ordering with scrolled content. See also webkit.org/b/249457.
-        if (localPaintFlags.contains(PaintLayerFlag::PaintingOverflowContainer))
-            return isPaintingCompositedBackground;
-
-        return isPaintingCompositedForeground;
-    }();
-
     bool shouldPaintNegativeZIndexChildren = [&]() {
         if (localPaintFlags.contains(PaintLayerFlag::PaintingOverflowContainer))
             return false;
@@ -3901,6 +3893,32 @@ void RenderLayer::paintLayerContents(GraphicsContext& context, const LayerPainti
 
         if (filterContext)
             localPaintingInfo.paintBehavior.add(PaintBehavior::DontShowVisitedLinks);
+        else if (hasFailedFilterForSVGRenderer()) {
+            shouldPaintContent = false;
+            isPaintingCompositedForeground = false;
+        }
+
+        bool shouldPaintOutline = [&]() {
+            if (!isSelfPaintingLayer)
+                return false;
+
+            if (!shouldPaintContent)
+                return false;
+
+            if (isPaintingOverlayScrollbars || isCollectingEventRegion || isCollectingAccessibilityRegion)
+                return false;
+
+            // For the current layer, the outline has been painted by the primary GraphicsLayer.
+            if (localPaintFlags.contains(PaintLayerFlag::PaintingOverflowContentsRoot))
+                return false;
+
+            // Paint outlines in the background phase for a scroll container so that they don't scroll with the content.
+            // FIXME: inset outlines will have the wrong z-ordering with scrolled content. See also webkit.org/b/249457.
+            if (localPaintFlags.contains(PaintLayerFlag::PaintingOverflowContainer))
+                return isPaintingCompositedBackground;
+
+            return isPaintingCompositedForeground;
+        }();
 
         // If this layer's renderer is a child of the subtreePaintRoot, we render unconditionally, which
         // is done by passing a nil subtreePaintRoot down to our renderer (as if no subtreePaintRoot was ever set).
@@ -6494,6 +6512,12 @@ IntOutsets RenderLayer::filterOutsets() const
     return renderer().style().filter().calculateOutsets(renderer().style().usedZoomForLength());
 }
 
+void RenderLayer::clearFilters()
+{
+    if (m_filters)
+        m_filters->clearFilter();
+}
+
 static RenderLayer* parentLayerCrossFrame(const RenderLayer& layer)
 {
     if (auto* parent = layer.parent())
@@ -6637,6 +6661,23 @@ bool RenderLayer::invalidateEventRegion(EventRegionInvalidationReason reason)
     UNUSED_PARAM(reason);
     return false;
 #endif
+}
+
+bool RenderLayer::hasFailedFilterForSVGRenderer() const
+{
+    // Per the SVG spec, if a filter is referenced but cannot be applied (non-existent
+    // reference, empty filter, etc.), the element must not be rendered — the filter
+    // produces transparent black, making the element invisible. The CSS Filter Effects
+    // spec differs — a failed filter means "no effect" (painted normally). Therefore
+    // treat SVG renderers differently, obeying to the SVG rules.
+    if (!m_filters || m_filters->filter() || !renderer().isSVGLayerAwareRenderer() || !renderer().style().filter().isReferenceFilter())
+        return false;
+    return WTF::switchOn(renderer().style().filter().first(),
+        [&](const Style::FilterReference& reference) {
+            return ReferencedSVGResources::referencedFilterElement(renderer().treeScopeForSVGReferences(), reference) != nullptr;
+        },
+        [&](const auto&) { return false; }
+    );
 }
 
 TextStream& operator<<(WTF::TextStream& ts, ClipRectsType clipRectsType)

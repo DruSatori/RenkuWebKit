@@ -207,6 +207,9 @@ class WheelEventDeltaFilter;
 class WheelEventTestMonitor;
 class WindowEventLoop;
 
+#if ENABLE(WRITING_TOOLS_TEXT_EFFECTS)
+class TextEffectController;
+#endif
 #if ENABLE(WRITING_TOOLS)
 class WritingToolsController;
 
@@ -395,6 +398,8 @@ public:
     // Utility pages (e.g. SVG image pages) don't have an identifier currently.
     std::optional<PageIdentifier> identifier() const { return m_identifier; }
 
+    void willEnterBackForwardCache();
+
     WEBCORE_EXPORT uint64_t renderTreeSize() const;
     WEBCORE_EXPORT void destroyRenderTrees();
 
@@ -568,6 +573,7 @@ public:
     WEBCORE_EXPORT unsigned markAllMatchesForText(const String&, FindOptions, bool shouldHighlight, unsigned maxMatchCount);
 
     WEBCORE_EXPORT void unmarkAllTextMatches();
+    WEBCORE_EXPORT void removeAllActiveTextMatches();
 
     WEBCORE_EXPORT void dispatchBeforePrintEvent();
     WEBCORE_EXPORT void dispatchAfterPrintEvent();
@@ -1269,7 +1275,7 @@ public:
 #endif
 
 #if ENABLE(WRITING_TOOLS)
-    WEBCORE_EXPORT void willBeginWritingToolsSession(const std::optional<WritingTools::Session>&, CompletionHandler<void(const Vector<WritingTools::Context>&)>&&);
+    WEBCORE_EXPORT void willBeginWritingToolsSession(const std::optional<WritingTools::Session>&, WeakHashSet<Node, WeakPtrImplWithEventTargetData>&&, CompletionHandler<void(const Vector<WritingTools::Context>&)>&&);
 
     WEBCORE_EXPORT void didBeginWritingToolsSession(const WritingTools::Session&, const Vector<WritingTools::Context>&);
 
@@ -1298,6 +1304,9 @@ public:
 
     WEBCORE_EXPORT std::optional<SimpleRange> contextRangeForActiveWritingToolsSession() const;
     WEBCORE_EXPORT void intelligenceTextAnimationsDidComplete();
+#endif
+#if ENABLE(WRITING_TOOLS_TEXT_EFFECTS)
+    TextEffectController& textEffectController() { return m_textEffectController.get(); }
 #endif
 
     bool hasActiveNowPlayingSession() const { return m_hasActiveNowPlayingSession; }
@@ -1816,6 +1825,9 @@ private:
 
 #if ENABLE(WRITING_TOOLS)
     const UniqueRef<WritingToolsController> m_writingToolsController;
+#endif
+#if ENABLE(WRITING_TOOLS_TEXT_EFFECTS)
+    const UniqueRef<TextEffectController> m_textEffectController;
 #endif
 
 #if HAVE(SUPPORT_HDR_DISPLAY)

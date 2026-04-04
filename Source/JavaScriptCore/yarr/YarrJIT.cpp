@@ -1219,10 +1219,13 @@ class YarrGenerator final : public YarrJITInfo {
     {
         ASSERT(term->type == PatternTerm::Type::CharacterClass);
 
-        if (term->isFixedWidthCharacterClass() && !term->invert())
-            m_jit.add32(MacroAssembler::TrustedImm32(term->characterClass->hasNonBMPCharacters() ? 2 : 1), m_regs.index);
-        else {
-            m_jit.add32(MacroAssembler::TrustedImm32(1), m_regs.index);
+        m_jit.add32(MacroAssembler::TrustedImm32(1), m_regs.index);
+        if (term->isFixedWidthCharacterClass()) {
+            if (term->characterClass->hasNonBMPCharacters()) {
+                failuresAfterIncrementingIndex.append(atEndOfInput());
+                m_jit.add32(MacroAssembler::TrustedImm32(1), m_regs.index);
+            }
+        } else {
             MacroAssembler::Jump isBMPChar = m_jit.branch32(MacroAssembler::LessThan, character, MacroAssembler::TrustedImm32(0x10000));
             failuresAfterIncrementingIndex.append(atEndOfInput());
             m_jit.add32(MacroAssembler::TrustedImm32(1), m_regs.index);
@@ -2106,7 +2109,7 @@ class YarrGenerator final : public YarrJITInfo {
             m_jit.branch32(MacroAssembler::NotEqual, patternIndex, subpatternEndAddress(subpatternId)).linkTo(loop, &m_jit);
     }
 
-    void generateBackReference(size_t opIndex)
+    void generateBackReference(bool isNamed, size_t opIndex)
     {
         YarrOp& op = m_ops[opIndex];
         PatternTerm* term = op.m_term;
@@ -2119,7 +2122,7 @@ class YarrGenerator final : public YarrJITInfo {
 #endif
 
         unsigned subpatternId = term->backReferenceSubpatternId;
-        unsigned duplicateNamedGroupId = m_pattern.hasDuplicateNamedCaptureGroups() ? m_pattern.m_duplicateNamedGroupForSubpatternId[subpatternId] : 0;
+        unsigned duplicateNamedGroupId = (isNamed && m_pattern.hasDuplicateNamedCaptureGroups()) ? m_pattern.m_duplicateNamedGroupForSubpatternId[subpatternId] : 0;
         unsigned parenthesesFrameLocation = term->frameLocation;
 
         const MacroAssembler::RegisterID characterOrTemp = m_regs.regT0;
@@ -3037,13 +3040,7 @@ class YarrGenerator final : public YarrJITInfo {
         MacroAssembler::JumpList failures;
         MacroAssembler::JumpList failuresDecrementIndex;
         MacroAssembler::Label loop(&m_jit);
-#if ENABLE(YARR_JIT_UNICODE_EXPRESSIONS)
-        if (term->isFixedWidthCharacterClass() && term->characterClass->hasNonBMPCharacters()) {
-            m_jit.move(MacroAssembler::TrustedImm32(1), character);
-            failures.append(checkNotEnoughInput(character));
-        } else
-#endif
-            failures.append(atEndOfInput());
+        failures.append(atEndOfInput());
 
         readCharacter(op.m_checkedOffset - term->inputPosition, character);
 
@@ -3317,18 +3314,19 @@ class YarrGenerator final : public YarrJITInfo {
             generateAssertionWordBoundary(opIndex);
             break;
 
-        case PatternTerm::Type::ForwardReference:
-            // Forward references always match the empty string (the referenced
-            // group hasn't captured anything yet), so no code needs to be emitted.
+        case PatternTerm::Type::NumberedForwardReference:
+        case PatternTerm::Type::NamedForwardReference:
+            m_failureReason = JITFailureReason::ForwardReference;
             break;
 
         case PatternTerm::Type::ParenthesesSubpattern:
         case PatternTerm::Type::ParentheticalAssertion:
             RELEASE_ASSERT_NOT_REACHED();
 
-        case PatternTerm::Type::BackReference:
+        case PatternTerm::Type::NumberedBackReference:
+        case PatternTerm::Type::NamedBackReference:
 #if ENABLE(YARR_JIT_BACKREFERENCES)
-            generateBackReference(opIndex);
+            generateBackReference(term->type == PatternTerm::Type::NamedBackReference, opIndex);
 #else
             m_failureReason = JITFailureReason::BackReference;
 #endif
@@ -3399,15 +3397,17 @@ class YarrGenerator final : public YarrJITInfo {
             backtrackAssertionWordBoundary(opIndex);
             break;
 
-        case PatternTerm::Type::ForwardReference:
-            // Nothing to backtrack for a forward reference (always matches empty string).
+        case PatternTerm::Type::NumberedForwardReference:
+        case PatternTerm::Type::NamedForwardReference:
+            m_failureReason = JITFailureReason::ForwardReference;
             break;
 
         case PatternTerm::Type::ParenthesesSubpattern:
         case PatternTerm::Type::ParentheticalAssertion:
             RELEASE_ASSERT_NOT_REACHED();
 
-        case PatternTerm::Type::BackReference:
+        case PatternTerm::Type::NumberedBackReference:
+        case PatternTerm::Type::NamedBackReference:
 #if ENABLE(YARR_JIT_BACKREFERENCES)
             backtrackBackReference(opIndex);
 #else
@@ -4049,6 +4049,7 @@ class YarrGenerator final : public YarrJITInfo {
 
                 storeToFrame(MacroAssembler::TrustedImm32(0), parenthesesFrameLocation + BackTrackInfoParentheses::matchAmountIndex());
                 storeToFrame(MacroAssembler::TrustedImmPtr(nullptr), parenthesesFrameLocation + BackTrackInfoParentheses::parenContextHeadIndex());
+                storeToFrame(MacroAssembler::TrustedImmPtr(nullptr), parenthesesFrameLocation + BackTrackInfoParentheses::returnAddressIndex());
 
                 // Quantifier-specific setup:
                 //
@@ -4672,11 +4673,38 @@ class YarrGenerator final : public YarrJITInfo {
                 if (op.m_op == YarrOpCode::NestedAlternativeEnd) {
                     m_backtrackingState.link(*this, op);
 
-                    // Jump to the return address stored by whichever alternative was taken.
-                    // For FixedCount multi-alt: returnAddress was stored by NestedAlternativeBegin/Next
-                    // For others: returnAddress was stored by NestedAlternativeEnd itself
                     unsigned parenthesesFrameLocation = term->frameLocation;
-                    loadFromFrameAndJump(parenthesesFrameLocation + BackTrackInfoParentheses::returnAddressIndex());
+
+                    // For Greedy/NonGreedy patterns, returnAddress may be null after
+                    // restoreParenContext. For NonGreedy, the body may never have been
+                    // entered (zero iterations). For Greedy, saveParenContext at BEGIN
+                    // captures returnAddress before the body runs (still null from
+                    // initialization). Jumping to a null address would crash, so check
+                    // first: if null, route directly to Begin.bt's noContext handler
+                    // via m_zeroLengthMatch, bypassing content backtrack handlers.
+                    // FixedCount always enters the body and sets returnAddress before
+                    // saveParenContext (which is at END), so the null case cannot arise.
+                    if (term->quantityType != QuantifierType::FixedCount) {
+                        loadFromFrame(parenthesesFrameLocation + BackTrackInfoParentheses::returnAddressIndex(), m_regs.regT0);
+                        auto nullReturnAddress = m_jit.branchTestPtr(MacroAssembler::Zero, m_regs.regT0);
+                        // Non-null: jump via the stored return address (uses proper PAC on ARM64E).
+                        loadFromFrameAndJump(parenthesesFrameLocation + BackTrackInfoParentheses::returnAddressIndex());
+                        // Null returnAddress: body was never entered or saveParenContext
+                        // captured the pre-body state. Route directly to Begin.bt's
+                        // noContext handler via m_zeroLengthMatch, bypassing content
+                        // backtrack handlers that would operate on uninitialized state.
+                        nullReturnAddress.link(&m_jit);
+                        {
+                            YarrOp* walkOp = &op;
+                            while (walkOp->m_previousOp != notFound)
+                                walkOp = &m_ops[walkOp->m_previousOp];
+                            YarrOp& parenBeginOp = m_ops[walkOp->m_index - 1];
+                            parenBeginOp.m_zeroLengthMatch = m_jit.jump();
+                        }
+                    } else {
+                        // Jump to the return address stored by whichever alternative was taken.
+                        loadFromFrameAndJump(parenthesesFrameLocation + BackTrackInfoParentheses::returnAddressIndex());
+                    }
 
                     // Link the DataLabelPtr associated with the end of the last alternative to this point.
                     // For FixedCount multi-alt, op.m_returnAddress is not set (we preserve the one from Begin/Next),
@@ -4898,6 +4926,11 @@ class YarrGenerator final : public YarrJITInfo {
                     // Restore state from ParenContext (captures, frame slots)
                     restoreParenContext(currParenContextReg, m_regs.regT2, term->parentheses.subpatternId, term->parentheses.lastSubpatternId, parenthesesFrameLocation);
 
+                    // Null out inner Greedy/NonGreedy patterns' parenContextHead after
+                    // restore: those pointers may reference contexts freed and recycled
+                    // during a different backtracking path. See clearInnerParenContextHeadSlots.
+                    clearInnerParenContextHeadSlots(term->parentheses.disjunction);
+
                     // FixedCount backtracking:
                     //
                     // We use a conservative approach that always treats content as backtrackable.
@@ -5041,8 +5074,15 @@ class YarrGenerator final : public YarrJITInfo {
                     break;
                 }
 
-                // Greedy/NonGreedy path: restore from context and try fewer iterations
+                // Greedy/NonGreedy path: Restore from context and try fewer iterations
+                // If no context exists (non-greedy never entered, or greedy with zero iterations), propagate failure.
+                auto noContext = m_jit.branchTestPtr(MacroAssembler::Zero, currParenContextReg);
+
                 restoreParenContext(currParenContextReg, m_regs.regT2, term->parentheses.subpatternId, term->parentheses.lastSubpatternId, parenthesesFrameLocation);
+
+                // Clear inner Greedy/NonGreedy patterns' stale parenContextHead.
+                // (Same rationale as the FixedCount path — see clearInnerParenContextHeadSlots.)
+                clearInnerParenContextHeadSlots(term->parentheses.disjunction);
 
                 m_jit.loadPtr(MacroAssembler::Address(currParenContextReg, ParenContext::nextOffset()), newParenContextReg);
                 freeParenContext(currParenContextReg);
@@ -5081,6 +5121,11 @@ class YarrGenerator final : public YarrJITInfo {
                     break;
                 }
                 }
+
+                noContext.link(&m_jit);
+                if (op.m_zeroLengthMatch.isSet())
+                    op.m_zeroLengthMatch.link(&m_jit);
+                storeToFrame(MacroAssembler::TrustedImm32(-1), parenthesesFrameLocation + BackTrackInfoParentheses::beginIndex());
                 m_backtrackingState.fallthrough();
 #else // !YARR_JIT_ALL_PARENS_EXPRESSIONS
                 RELEASE_ASSERT_NOT_REACHED();
@@ -5621,12 +5666,11 @@ class YarrGenerator final : public YarrJITInfo {
             // Conservatively say any assertions just match.
             return cursor;
 
-        case PatternTerm::Type::BackReference:
+        case PatternTerm::Type::NumberedBackReference:
+        case PatternTerm::Type::NamedBackReference:
+        case PatternTerm::Type::NumberedForwardReference:
+        case PatternTerm::Type::NamedForwardReference:
             return std::nullopt;
-
-        case PatternTerm::Type::ForwardReference:
-            // Forward references always match the empty string, like assertions.
-            return cursor;
 
         case PatternTerm::Type::ParenthesesSubpattern: {
             // Right now, we only support /(...)/ or /(...)?/ case.
@@ -6595,6 +6639,36 @@ public:
         return m_vm->isSafeToRecurse();
     }
 
+    // Emit stores to clear parenContextHead of inner Greedy/NonGreedy
+    // ParenthesesSubpattern terms after restoreParenContext.
+    //
+    // restoreParenContext restores all frame slots including inner patterns'
+    // parenContextHead pointers. For Greedy/NonGreedy inner patterns, those
+    // pointers may reference contexts that were freed during a different
+    // backtracking path and subsequently recycled via the free list. Nulling
+    // them prevents use of corrupted context chains.
+    //
+    // FixedCount inner patterns are unaffected: their contexts become
+    // unreachable (Begin.forward sets parenContextHead=null) but are never
+    // freed, so they remain valid when restored.
+    void clearInnerParenContextHeadSlots(PatternDisjunction* disjunction)
+    {
+        for (auto& alternative : disjunction->m_alternatives) {
+            for (auto& term : alternative->m_terms) {
+                if (term.type == PatternTerm::Type::ParenthesesSubpattern || term.type == PatternTerm::Type::ParentheticalAssertion) {
+                    if (term.type == PatternTerm::Type::ParenthesesSubpattern
+                        && term.quantityType != QuantifierType::FixedCount
+                        && term.quantityMaxCount != 1
+                        && !term.parentheses.isTerminal
+                        && !term.parentheses.isCopy)
+                        storeToFrame(MacroAssembler::TrustedImmPtr(nullptr), term.frameLocation + BackTrackInfoParentheses::parenContextHeadIndex());
+
+                    clearInnerParenContextHeadSlots(term.parentheses.disjunction);
+                }
+            }
+        }
+    }
+
     // Check if a disjunction contains terms that could require within-iteration backtracking.
     // This includes multiple alternatives (switching between them) and backtrackable content.
     static bool disjunctionContainsBacktrackableContent(PatternDisjunction* disjunction)
@@ -6610,7 +6684,7 @@ public:
                     return true;
 
                 // Back references can cause backtracking
-                if (term.type == PatternTerm::Type::BackReference)
+                if (term.type == PatternTerm::Type::NumberedBackReference || term.type == PatternTerm::Type::NamedBackReference)
                     return true;
                 // ForwardReference always matches empty string - no backtracking needed.
 
@@ -6982,8 +7056,9 @@ public:
                 out.printf("Assert EOL checked-offset:(%u)", op.m_checkedOffset.value());
                 break;
 
-            case PatternTerm::Type::BackReference:
-                out.printf("BackReference pattern #%u checked-offset:(%u)", term->backReferenceSubpatternId, op.m_checkedOffset.value());
+            case PatternTerm::Type::NumberedBackReference:
+            case PatternTerm::Type::NamedBackReference:
+                out.printf("%sBackReference pattern #%u checked-offset:(%u)", term->type == PatternTerm::Type::NumberedBackReference ? "Numbered" : "Named", term->backReferenceSubpatternId, op.m_checkedOffset.value());
                 term->dumpQuantifier(out);
                 break;
 
@@ -7012,8 +7087,9 @@ public:
                 out.printf(".* enclosure checked-offset:(%u)", op.m_checkedOffset.value());
                 break;
 
-            case PatternTerm::Type::ForwardReference:
-                out.printf("ForwardReference checked-offset:(%u)", op.m_checkedOffset.value());
+            case PatternTerm::Type::NumberedForwardReference:
+            case PatternTerm::Type::NamedForwardReference:
+                out.printf("%sForwardReference <not handled> checked-offset:(%u)", term->type == PatternTerm::Type::NumberedForwardReference ? "Numbered" : "Named", op.m_checkedOffset.value());
                 break;
 
             case PatternTerm::Type::ParenthesesSubpattern:
@@ -7379,6 +7455,9 @@ static void dumpCompileFailure(JITFailureReason failure)
         break;
     case JITFailureReason::BackReference:
         dataLog("Can't JIT some patterns containing back references\n");
+        break;
+    case JITFailureReason::ForwardReference:
+        dataLog("Can't JIT some patterns containing forward references\n");
         break;
     case JITFailureReason::Lookbehind:
         dataLog("Can't JIT a pattern containing lookbehinds\n");

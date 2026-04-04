@@ -22,7 +22,7 @@
 // THE POSSIBILITY OF SUCH DAMAGE.
 
 // FIXME: Remove !SWIFT_WEBKIT_TOOLCHAIN once Swift toolchain is fixed (see webkit.org/b/307344).
-#if ENABLE_SWIFTUI && canImport(Testing) && compiler(>=6.2) && !SWIFT_WEBKIT_TOOLCHAIN
+#if ENABLE_SWIFTUI && canImport(Testing) && !SWIFT_WEBKIT_TOOLCHAIN
 
 import Testing
 import WebKit
@@ -125,6 +125,7 @@ struct URLSchemeHandlerTests {
     }
 
     @Test(
+        .disabled("This test is too slow"),
         .bug("https://bugs.webkit.org/show_bug.cgi?id=295741"),
         arguments: [
             TestURLSchemeHandler.Delays(beforeYield: .seconds(2), beforeFinish: .zero),
@@ -149,14 +150,12 @@ struct URLSchemeHandlerTests {
         var secondEvents: [WebPage.NavigationEvent] = []
 
         do {
-            // Safety: this is actually safe; false positive is rdar://154775389
-            for try await unsafe firstEvent in page.load(URL(string: "testing://main")) {
+            for try await firstEvent in page.load(URL(string: "testing://main")) {
                 firstEvents.append(firstEvent)
 
                 if firstEvent == .startedProvisionalNavigation {
                     do {
-                        // Safety: this is actually safe; false positive is rdar://154775389
-                        for try await unsafe secondEvent in page.load(URL(string: "testing://main2")) {
+                        for try await secondEvent in page.load(URL(string: "testing://main2")) {
                             secondEvents.append(secondEvent)
                         }
                     } catch {

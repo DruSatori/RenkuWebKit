@@ -435,13 +435,14 @@ public:
     static void removeTreeForFrameID(FrameIdentifier);
 
     // Retrieve the tree for the frame ID of any LocalFrame
-    static RefPtr<AXIsolatedTree> treeForFrameID(FrameIdentifier);
+    WEBCORE_EXPORT static RefPtr<AXIsolatedTree> treeForFrameID(FrameIdentifier);
     static RefPtr<AXIsolatedTree> treeForFrameIDAlreadyLocked(FrameIdentifier);
     AXObjectCache* axObjectCache() const;
     constexpr AXGeometryManager* geometryManager() const { return m_geometryManager.get(); }
 
 #if ENABLE(ACCESSIBILITY_LOCAL_FRAME)
     FrameGeometry frameGeometry() const { return m_frameGeometry; }
+    bool isFrameGeometryInitialized() const { return m_hasReceivedFrameGeometry; }
     void setFrameGeometry(FrameGeometry&&);
 #endif
 
@@ -690,6 +691,7 @@ private:
     HashMap<AXID, AXRelations> m_relations;
 #if ENABLE(ACCESSIBILITY_LOCAL_FRAME)
     FrameGeometry m_frameGeometry;
+    bool m_hasReceivedFrameGeometry { false };
 #endif
 
     // Set to true by the AXObjectCache and false by AXIsolatedTree.

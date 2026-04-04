@@ -3,8 +3,6 @@
 ####################
 # Tests that crash #
 ####################
-http/tests/security/clipboard/copy-paste-html-cross-origin-iframe-across-origin.html [ Crash ]
-http/tests/security/clipboard/copy-paste-html-cross-origin-iframe-in-same-origin.html [ Crash ]
 http/tests/security/top-level-unique-origin2.https.html [ Crash ]
 http/wpt/webauthn/public-key-credential-same-origin-with-ancestors.https.html [ Crash ]
 imported/w3c/web-platform-tests/content-security-policy/inheritance/history.sub.html [ Crash ]
@@ -21,6 +19,7 @@ swipe/swipe-disables-view-transition.html [ Crash ]
 animations/no-cancelation-when-entering-page-cache.html [ Timeout ]
 animations/resume-after-page-cache.html [ Timeout ]
 compositing/accelerated-layers-after-back.html [ Timeout ]
+compositing/accelerated-layers-after-back-2.html [ Timeout ]
 compositing/iframes/page-cache-layer-tree.html [ Timeout ]
 compositing/page-cache-back-crash.html [ Timeout ]
 compositing/show-composited-iframe-on-back-button.html [ Timeout ]
@@ -171,8 +170,6 @@ fast/workers/worker-page-cache.html [ Failure ]
 http/tests/cache-storage/page-cache-domcache-pending-promise.html [ Failure ]
 http/tests/cache-storage/page-cache-domcachestorage-pending-promise.html [ Failure ]
 http/tests/device-orientation/device-orientation-permission-granted-in-other-iframes-from-same-origin.html [ Failure ]
-http/tests/dom/set-document-location-host-to-accepted-values.html [ Failure ]
-http/tests/dom/set-document-location-hostname-to-accepted-values.html [ Failure ]
 http/tests/eventsource/eventsource-page-cache-connected.html [ Failure ]
 http/tests/eventsource/eventsource-page-cache-connecting.html [ Failure ]
 http/tests/fast/events/touch/ios/block-without-overflow-scroll-and-passive-observer-on-document-scrolling-state.html [ Failure ]
@@ -226,13 +223,9 @@ http/tests/security/XFrameOptions/x-frame-options-ancestors-same-origin-deny.htm
 http/tests/security/XFrameOptions/x-frame-options-ignore-deny-meta-tag-parent-same-origin-deny.html [ Failure ]
 http/tests/security/XFrameOptions/x-frame-options-multiple-headers-sameorigin-deny.html [ Failure ]
 http/tests/security/XFrameOptions/x-frame-options-parent-same-origin-deny.html [ Failure ]
-http/tests/security/allow-top-level-navigations-by-third-party-iframes-to-same-origin.html [ Failure ]
 http/tests/security/allow-top-level-navigations-by-third-party-iframes-with-previous-user-activation.html [ Failure ]
 http/tests/security/allow-top-level-navigations-by-third-party-iframes-with-user-activation.html [ Failure ]
-http/tests/security/basic-auth-subresource.html [ Failure ]
-http/tests/security/block-top-level-navigation-to-different-scheme-by-third-party-iframes.html [ Failure ]
 http/tests/security/block-top-level-navigations-by-sandboxed-iframe-with-propagated-user-gesture.html [ Failure ]
-http/tests/security/block-top-level-navigations-by-third-party-iframes.html [ Failure ]
 http/tests/security/block-top-level-navigations-by-third-party-sandboxed-iframe.html [ Failure ]
 http/tests/security/contentSecurityPolicy/1.1/frame-ancestors/frame-ancestors-nested-cross-in-same-none-block.html [ Failure ]
 http/tests/security/contentSecurityPolicy/1.1/frame-ancestors/frame-ancestors-nested-cross-in-same-self-block.html [ Failure ]
@@ -249,20 +242,14 @@ http/tests/security/contentSecurityPolicy/iframe-redirect-allowed-by-frame-src2.
 http/tests/security/contentSecurityPolicy/object-redirect-allowed.html [ Failure ]
 http/tests/security/contentSecurityPolicy/object-redirect-allowed2.html [ Failure ]
 http/tests/security/contentSecurityPolicy/upgrade-insecure-requests/proper-nested-upgrades.html [ Failure ]
-http/tests/security/cross-origin-iframe-contentDocument.html [ Failure ]
 http/tests/security/cross-origin-local-storage.html [ Failure ]
 http/tests/security/file-system-access-via-dataTransfer.html [ Failure ]
 http/tests/security/video-poster-cross-origin-crash2.html [ Failure ]
 http/tests/security/window-events-clear-domain.html [ Failure ]
-http/tests/security/window-name-after-cross-origin-aux-frame-navigation.html [ Failure ]
-http/tests/security/window-name-after-cross-origin-sub-frame-navigation.html [ Failure ]
-http/tests/security/xss-DENIED-getSVGDocument-iframe.html [ Failure ]
-http/tests/security/xss-DENIED-getSVGDocument-object.html [ Failure ]
 http/tests/security/xss-DENIED-iframe-src-alias.html [ Failure ]
 http/tests/security/xss-DENIED-javascript-with-spaces.html [ Failure ]
 http/tests/security/xss-DENIED-window-open-javascript-url-with-spaces.html [ Failure ]
 http/tests/security/xss-DENIED-window-open-javascript-url.html [ Failure ]
-http/tests/security/xss-DENIED-window-open-parent.html [ Failure ]
 http/tests/ssl/applepay/page-cache-active-apple-pay-session.html [ Failure ]
 http/tests/ssl/applepay/page-cache-inactive-apple-pay-session.html [ Failure ]
 http/tests/ssl/media-stream/get-user-media-secure-connection.html [ Failure ]
@@ -451,3 +438,14 @@ svg/custom/svg-image-dark-mode-initial.html [ ImageOnlyFailure ]
 # Tests with missing expectations #
 ####################################
 fast/block/float/independent-align-positioning.html [ Missing ]
+
+####################################
+# Tests with intentional text fail #
+####################################
+# The following two tests have a different console log with Site Isolation enabled
+# vs disabled. The difference is that with Site Isolation enabled, the error message
+# only includes the protocol and origin of a RemoteFrame when with Site Isolation
+# is disabled the other frame is a LocalFrame which we log the URL with the
+# full path.
+http/tests/security/block-top-level-navigation-to-different-scheme-by-third-party-iframes.html [ Failure ]
+http/tests/security/block-top-level-navigations-by-third-party-iframes.html [ Failure ]

@@ -22,7 +22,7 @@
 // THE POSSIBILITY OF SUCH DAMAGE.
 
 // FIXME: Remove !SWIFT_WEBKIT_TOOLCHAIN once Swift toolchain is fixed (see webkit.org/b/307344).
-#if ENABLE_SWIFTUI && canImport(Testing) && compiler(>=6.2) && !SWIFT_WEBKIT_TOOLCHAIN
+#if ENABLE_SWIFTUI && canImport(Testing) && !SWIFT_WEBKIT_TOOLCHAIN
 
 import Testing
 @_spi(Testing) import WebKit
@@ -106,7 +106,10 @@ struct WebPageTransferableTests {
         #expect(actualURL == URL(string: "about:blank"))
     }
 
-    @Test(arguments: [UTType.png, UTType.image])
+    @Test(
+        .disabled("Fails in EWS due to incorrect scaleFactor"),
+        arguments: [UTType.png, UTType.image]
+    )
     func exportToImage(type: UTType) async throws {
         let defaultFrame = CGRect(x: 0, y: 0, width: 1024, height: 768)
 
@@ -180,4 +183,4 @@ struct WebPageTransferableTests {
     }
 }
 
-#endif // ENABLE_SWIFTUI && canImport(Testing) && compiler(>=6.2)
+#endif // ENABLE_SWIFTUI && canImport(Testing) && !SWIFT_WEBKIT_TOOLCHAIN

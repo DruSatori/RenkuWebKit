@@ -164,6 +164,7 @@ Modules/indexeddb/IDBDatabase.cpp
 Modules/indexeddb/IDBDatabaseIdentifier.cpp
 Modules/indexeddb/IDBDatabaseNameAndVersionRequest.cpp
 Modules/indexeddb/IDBFactory.cpp
+Modules/indexeddb/IDBGetAllOptions.cpp
 Modules/indexeddb/IDBGetAllResult.cpp
 Modules/indexeddb/IDBGetResult.cpp
 Modules/indexeddb/IDBIndex.cpp
@@ -538,6 +539,7 @@ Modules/webtransport/WebTransportSendStreamSink.cpp
 Modules/webtransport/WebTransportSession.cpp
 Modules/webtransport/WorkerWebTransportSession.cpp
 Modules/webxr/NavigatorWebXR.cpp
+Modules/webxr/WebGLOpaqueTexture.cpp
 Modules/webxr/WebXRBoundedReferenceSpace.cpp
 Modules/webxr/WebXRFrame.cpp
 Modules/webxr/WebXRGamepad.cpp
@@ -560,6 +562,7 @@ Modules/webxr/WebXRView.cpp
 Modules/webxr/WebXRViewerPose.cpp
 Modules/webxr/WebXRViewport.cpp
 Modules/webxr/WebXRWebGLLayer.cpp
+Modules/webxr/WebXRWebGLSwapchain.cpp
 Modules/webxr/XRCompositionLayer.cpp
 Modules/webxr/XRGPUBinding.cpp
 Modules/webxr/XRGPUSubImage.cpp
@@ -577,6 +580,8 @@ Modules/webxr/WebXRRay.cpp
 Modules/webxr/XRReferenceSpaceEvent.cpp
 Modules/webxr/XRSessionEvent.cpp
 Modules/webxr/XRSubImage.cpp
+Modules/webxr/XRWebGLLayerBacking.cpp
+Modules/webxr/XRWebGLProjectionLayerBacking.cpp
 Modules/webxr/WebXRTransientInputHitTestResult.cpp
 Modules/webxr/WebXRTransientInputHitTestSource.cpp
 Modules/webxr/XRWebGLBinding.cpp
@@ -940,7 +945,7 @@ css/CSSPageDescriptors.cpp
 css/CSSPageRule.cpp
 css/CSSPaintImageValue.cpp
 css/CSSPathValue.cpp
-css/CSSPendingSubstitutionValue.cpp
+css/CSSShorthandSubstitutionValue.cpp
 css/CSSPositionTryDescriptors.cpp
 css/CSSPositionTryRule.cpp
 css/CSSPositionValue.cpp
@@ -981,7 +986,7 @@ css/CSSValueList.cpp
 css/CSSValuePair.cpp
 css/CSSValuePool.cpp
 css/CSSVariableData.cpp
-css/CSSVariableReferenceValue.cpp
+css/CSSSubstitutionValue.cpp
 css/CSSViewTransitionRule.cpp
 css/CSSViewValue.cpp
 css/ComputedStyleDependencies.cpp
@@ -1090,7 +1095,7 @@ css/parser/CSSSelectorParserContext.cpp
 css/parser/CSSSupportsParser.cpp
 css/parser/CSSTokenizer.cpp
 css/parser/CSSTokenizerInputStream.cpp
-css/parser/CSSVariableParser.cpp
+css/parser/CSSSubstitutionParser.cpp
 css/parser/MediaQueryBlockWatcher.cpp
 css/parser/MutableCSSSelector.cpp
 css/parser/SizesAttributeParser.cpp
@@ -1458,6 +1463,7 @@ editing/InsertNestedListCommand.cpp
 editing/InsertNodeBeforeCommand.cpp
 editing/InsertParagraphSeparatorCommand.cpp
 editing/InsertTextCommand.cpp
+editing/ICUSearcher.cpp
 editing/MarkupAccumulator.cpp
 editing/MergeIdenticalElementsCommand.cpp
 editing/ModifySelectionListLevel.cpp
@@ -1872,6 +1878,7 @@ inspector/InspectorStyleSheet.cpp
 inspector/InspectorThreadableLoaderClient.cpp
 inspector/InstrumentingAgents.cpp
 inspector/NetworkResourcesData.cpp
+inspector/FrameDebugger.cpp
 inspector/PageDebugger.cpp
 inspector/PageInspectorController.cpp
 inspector/TimelineRecordFactory.cpp
@@ -1898,6 +1905,7 @@ inspector/agents/WebConsoleAgent.cpp
 inspector/agents/WebDebuggerAgent.cpp
 inspector/agents/WebHeapAgent.cpp
 inspector/agents/frame/FrameConsoleAgent.cpp
+inspector/agents/frame/FrameDebuggerAgent.cpp
 inspector/agents/page/PageAuditAgent.cpp
 inspector/agents/page/PageCanvasAgent.cpp
 inspector/agents/page/PageConsoleAgent.cpp
@@ -2420,10 +2428,23 @@ platform/animation/AcceleratedTimeline.cpp
 platform/animation/TimingFunction.cpp
 platform/animation/values/AcceleratedEffectOffsetAnchor.cpp
 platform/animation/values/AcceleratedEffectOffsetDistance.cpp
+platform/animation/values/AcceleratedEffectOffsetPath.cpp
 platform/animation/values/AcceleratedEffectOffsetPosition.cpp
 platform/animation/values/AcceleratedEffectOffsetRotate.cpp
 platform/animation/values/AcceleratedEffectOpacity.cpp
 platform/animation/values/AcceleratedEffectTransformOrigin.cpp
+platform/animation/values/paths/AcceleratedEffectBasicShapePath.cpp
+platform/animation/values/paths/AcceleratedEffectBoxPath.cpp
+platform/animation/values/paths/AcceleratedEffectRayPath.cpp
+platform/animation/values/paths/AcceleratedEffectReferencePath.cpp
+platform/animation/values/shapes/AcceleratedEffectBasicShape.cpp
+platform/animation/values/shapes/AcceleratedEffectCircleFunction.cpp
+platform/animation/values/shapes/AcceleratedEffectEllipseFunction.cpp
+platform/animation/values/shapes/AcceleratedEffectInsetFunction.cpp
+platform/animation/values/shapes/AcceleratedEffectPathFunction.cpp
+platform/animation/values/shapes/AcceleratedEffectPolygonFunction.cpp
+platform/animation/values/shapes/AcceleratedEffectRayFunction.cpp
+platform/animation/values/shapes/AcceleratedEffectShapeFunction.cpp
 platform/audio/AudioBus.cpp
 platform/audio/AudioChannel.cpp
 platform/audio/AudioDSPKernelProcessor.cpp
@@ -2583,6 +2604,7 @@ platform/graphics/LayoutRoundedRect.cpp
 platform/graphics/LayoutSize.cpp
 platform/graphics/MIMESniffer.cpp
 platform/graphics/MIMETypeCache.cpp
+platform/graphics/MediaSourceTypeSupportedCache.cpp
 platform/graphics/MediaPlaybackTargetWirelessPlayback.cpp
 platform/graphics/MediaPlayer.cpp
 platform/graphics/MediaPlayerPrivate.cpp
@@ -3087,7 +3109,6 @@ rendering/svg/legacy/SVGResourcesCycleSolver.cpp
 rendering/updating/RenderTreeBuilder.cpp
 rendering/updating/RenderTreeBuilderBlock.cpp
 rendering/updating/RenderTreeBuilderBlockFlow.cpp
-rendering/updating/RenderTreeBuilderContinuation.cpp
 rendering/updating/RenderTreeBuilderFirstLetter.cpp
 rendering/updating/RenderTreeBuilderFormControls.cpp
 rendering/updating/RenderTreeBuilderInline.cpp
@@ -3153,6 +3174,7 @@ style/StyleResolver.cpp
 style/StyleScope.cpp
 style/StyleScopeRuleSets.cpp
 style/StyleSheetContentsCache.cpp
+style/StyleSubstitutionResolver.cpp
 style/StyleTransformResolver.cpp
 style/StyleTreeResolver.cpp
 style/StyleUpdate.cpp
@@ -3502,7 +3524,6 @@ svg/SVGLengthList.cpp
 svg/SVGLengthValue.cpp
 svg/SVGLineElement.cpp
 svg/SVGLinearGradientElement.cpp
-svg/SVGLocatable.cpp
 svg/SVGMPathElement.cpp
 svg/SVGMarkerElement.cpp
 svg/SVGMaskElement.cpp
@@ -3551,7 +3572,6 @@ svg/SVGTitleElement.cpp
 svg/SVGToOTFFontConversion.cpp
 svg/SVGTransformDistance.cpp
 svg/SVGTransformList.cpp
-svg/SVGTransformable.cpp
 svg/SVGURIReference.cpp
 svg/SVGUnknownElement.cpp
 svg/SVGUseElement.cpp
@@ -4240,7 +4260,6 @@ JSGPUPipelineErrorReason.cpp
 JSGPUPipelineLayout.cpp
 JSGPUPipelineLayoutDescriptor.cpp
 JSGPUPowerPreference.cpp
-JSGPUPredefinedColorSpace.cpp
 JSGPUPrimitiveState.cpp
 JSGPUPrimitiveTopology.cpp
 JSGPUProgrammablePassEncoder.cpp
@@ -4408,6 +4427,7 @@ JSIDBCursorDirection.cpp
 JSIDBCursorWithValue.cpp
 JSIDBDatabase.cpp
 JSIDBFactory.cpp
+JSIDBGetAllOptions.cpp
 JSIDBIndex.cpp
 JSIDBKeyRange.cpp
 JSIDBObjectStore.cpp
@@ -4739,7 +4759,7 @@ JSRTCPeerConnectionState.cpp
 JSRTCPriorityType.cpp
 JSRTCRtcpParameters.cpp
 JSRTCRtpCapabilities.cpp
-JSRTCRtpCodecCapability.cpp
+JSRTCRtpCodec.cpp
 JSRTCRtpCodecParameters.cpp
 JSRTCRtpContributingSource.cpp
 JSRTCRtpEncodingParameters.cpp

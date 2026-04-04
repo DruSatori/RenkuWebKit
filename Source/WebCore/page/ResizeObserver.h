@@ -28,8 +28,10 @@
 #include "GCReachableRef.h"
 #include "ResizeObservation.h"
 #include "ResizeObserverCallback.h"
+#include <wtf/ListHashSet.h>
 #include <wtf/Lock.h>
 #include <wtf/RefCountedAndCanMakeWeakPtr.h>
+#include <wtf/WeakHashMap.h>
 #include <wtf/WeakPtr.h>
 
 namespace JSC {
@@ -93,9 +95,24 @@ private:
     bool NODELETE isNativeCallback();
     bool NODELETE isJSCallback();
 
+    struct ResizeObservationHashFunctions {
+        using T = Ref<ResizeObservation>;
+        using PtrType = const ResizeObservation*;
+
+        static unsigned hash(const PtrType observation) { return PtrHash<Element*>::hash(observation->target()); }
+        static bool equal(const PtrType a, const PtrType b) { return a->target() == b->target(); }
+        static const bool safeToCompareToEmptyOrDeleted = true;
+
+        static unsigned hash(const T& observation) { return hash(observation.ptr()); }
+        static bool equal(const T& a, const T& b) { return equal(a.ptr(), b.ptr()); }
+        static bool equal(const PtrType a, const T& b) { return equal(a, b.ptr()); }
+        static bool equal(const T& a, const PtrType b) { return equal(a.ptr(), b); }
+    };
+
     WeakPtr<Document, WeakPtrImplWithEventTargetData> m_document;
     const JSOrNativeResizeObserverCallback m_JSOrNativeCallback;
-    Vector<Ref<ResizeObservation>> m_observations;
+    ListHashSet<Ref<ResizeObservation>, ResizeObservationHashFunctions> m_observations;
+    WeakHashMap<Element, Ref<ResizeObservation>, WeakPtrImplWithEventTargetData> m_observationMap;
 
     Vector<Ref<ResizeObservation>> m_activeObservations;
     Vector<WeakPtr<Element, WeakPtrImplWithEventTargetData>> m_activeObservationTargets WTF_GUARDED_BY_LOCK(m_observationTargetsLock);

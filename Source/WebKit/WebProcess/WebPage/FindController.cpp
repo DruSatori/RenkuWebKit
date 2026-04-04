@@ -224,16 +224,29 @@ void FindController::updateMatchIndex(unsigned matchCount, OptionSet<FindOptions
 {
     if (!options.contains(FindOptions::DetermineMatchIndex))
         return;
+    if (options.contains(FindOptions::NoIndexChange))
+        return;
 
     if (matchCount == static_cast<unsigned>(kWKMoreThanMaximumMatchCount)) {
         m_foundStringMatchIndex = std::nullopt;
         return;
     }
 
-    if (!m_foundStringMatchIndex)
-        m_foundStringMatchIndex = matchCount;
-    else if (*m_foundStringMatchIndex >= matchCount)
-        *m_foundStringMatchIndex -= matchCount;
+    if (!m_foundStringMatchIndex) {
+        m_foundStringMatchIndex = 0;
+        return;
+    }
+
+    if (options.contains(FindOptions::Backwards)) {
+        if (!*m_foundStringMatchIndex)
+            m_foundStringMatchIndex = matchCount - 1;
+        else
+            (*m_foundStringMatchIndex)--;
+    } else {
+        (*m_foundStringMatchIndex)++;
+        if (*m_foundStringMatchIndex >= matchCount)
+            *m_foundStringMatchIndex %= matchCount;
+    }
 }
 
 void FindController::updateFindUIAfterFindingAllMatches(bool found, const String& string, OptionSet<FindOptions> options, unsigned maxMatchCount)
@@ -325,9 +338,8 @@ void FindController::findString(const String& string, OptionSet<FindOptions> opt
     // and reveal the selection in FindIndicatorStrategy::didFindString.
     coreOptions.add(FindOption::DoNotRevealSelection);
 
-    m_findIndicator->willFindString();
+    protect(protect(m_webPage.get())->corePage())->removeAllActiveTextMatches();
 
-    bool foundStringStartsAfterSelection = false;
     RefPtr webPage { m_webPage.get() };
 #if ENABLE(PDF_PLUGIN)
     if (!pluginView)
@@ -337,7 +349,7 @@ void FindController::findString(const String& string, OptionSet<FindOptions> opt
             if (protect(selectedFrame->selection())->selectionBounds().isEmpty()) {
                 auto result = protect(webPage->corePage())->findTextMatches(string, coreOptions, maxMatchCount);
                 m_foundStringMatchIndex = result.indexForSelection;
-                foundStringStartsAfterSelection = true;
+                options.add(FindOptions::NoIndexChange);
             }
         }
     }
@@ -359,13 +371,12 @@ void FindController::findString(const String& string, OptionSet<FindOptions> opt
     }
 
     if (found && !options.contains(FindOptions::DoNotSetSelection)) {
-        m_findIndicator->didFindString(frameWithSelection(protect(m_webPage->corePage()).get()));
+        RefPtr selectedFrame = frameWithSelection(protect(m_webPage->corePage()).get());
+        m_findIndicator->didFindString(selectedFrame);
 
-        if (!foundStringStartsAfterSelection && m_foundStringMatchIndex) {
-            if (options.contains(FindOptions::Backwards))
-                (*m_foundStringMatchIndex)--;
-            else if (!options.contains(FindOptions::NoIndexChange))
-                (*m_foundStringMatchIndex)++;
+        if (selectedFrame) {
+            if (std::optional<SimpleRange> range = selectedFrame->selection().selection().range())
+                addMarker(*range, DocumentMarkerType::ActiveTextMatch);
         }
     }
 
@@ -432,7 +443,7 @@ void FindController::selectFindMatch(uint32_t matchIndex)
 
 void FindController::indicateFindMatch(uint32_t matchIndex)
 {
-    m_findIndicator->willFindString();
+    protect(protect(m_webPage.get())->corePage())->removeAllActiveTextMatches();
 
     selectFindMatch(matchIndex);
     RefPtr selectedFrame = frameWithSelection(protect(protect(m_webPage.get())->corePage()).get());
@@ -440,6 +451,10 @@ void FindController::indicateFindMatch(uint32_t matchIndex)
         return;
 
     m_findIndicator->didFindString(selectedFrame);
+
+    if (std::optional<SimpleRange> range = selectedFrame->selection().selection().range())
+        addMarker(*range, DocumentMarkerType::ActiveTextMatch);
+
     m_findIndicator->update(selectedFrame, !!m_findPageOverlay);
 }
 
@@ -456,6 +471,7 @@ void FindController::hideFindUI()
 #endif
         protect(protect(m_webPage.get())->corePage())->unmarkAllTextMatches();
 
+    protect(protect(m_webPage.get())->corePage())->removeAllActiveTextMatches();
     m_findIndicator->hide();
     resetMatchIndex();
 

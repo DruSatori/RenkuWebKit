@@ -137,7 +137,8 @@ enum class SDKAlignedBehavior {
     NoHTMLEnhancedSelectParsingQuirk,
     DataURLForPastedImages,
     SuppressKeypressForModifierShortcuts,
-    DocumentBackgroundColorFromCanvas,
+    ScrollColorExtensionGrowsDuringRubberBanding,
+    ManagedRefreshControlAppearance,
 
     NumberOfBehaviors
 };

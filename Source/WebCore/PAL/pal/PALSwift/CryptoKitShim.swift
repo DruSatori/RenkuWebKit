@@ -21,27 +21,28 @@
 // ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF
 // THE POSSIBILITY OF SUCH DAMAGE.
 
-import CryptoKit
-import Foundation
+public import CryptoKit
+public import Foundation
 
-public import pal.Core.PALSwift
-public import pal.Core.crypto.CryptoDigestHashFunction
+public import pal.Core.crypto.CryptoTypes
 
-// FIXME: PALSwift should have no public symbols.
-// swift-format-ignore: AllPublicDeclarationsHaveDocumentation
-public typealias CryptoOperationReturnValue = Cpp.CryptoOperationReturnValue
+// FIXME: (rdar://164560176) resolve the many 'unsafe' statements here
 
 // FIXME: PALSwift should have no public symbols.
 // swift-format-ignore: AllPublicDeclarationsHaveDocumentation
-public typealias ErrorCodes = Cpp.ErrorCodes
+public typealias CryptoOperationReturnValue = PAL.Crypto.CryptoOperationReturnValue
 
 // FIXME: PALSwift should have no public symbols.
 // swift-format-ignore: AllPublicDeclarationsHaveDocumentation
-public typealias VectorUInt8 = Cpp.VectorUInt8
+public typealias ErrorCodes = PAL.Crypto.Error
 
 // FIXME: PALSwift should have no public symbols.
 // swift-format-ignore: AllPublicDeclarationsHaveDocumentation
-public typealias SpanConstUInt8 = Cpp.SpanConstUInt8
+public typealias VectorUInt8 = PAL.Crypto.VectorUInt8
+
+// FIXME: PALSwift should have no public symbols.
+// swift-format-ignore: AllPublicDeclarationsHaveDocumentation
+public typealias SpanConstUInt8 = PAL.Crypto.SpanConstUInt8
 
 private enum LocalErrors: Error {
     case invalidArgument
@@ -61,11 +62,11 @@ public class AesGcm {
     ) -> CryptoOperationReturnValue {
         var returnValue = CryptoOperationReturnValue()
         do {
-            if iv.size() == 0 {
+            if unsafe iv.size() == 0 {
                 returnValue.errorCode = .InvalidArgument
                 return returnValue
             }
-            let sealedBox: AES.GCM.SealedBox = try AES.GCM.seal(message, key: key, iv: iv, ad: ad)
+            let sealedBox: AES.GCM.SealedBox = try unsafe AES.GCM.seal(message, key: key, iv: iv, ad: ad)
             if desiredTagLengthInBytes > sealedBox.tag.count {
                 returnValue.errorCode = .InvalidArgument
                 return returnValue
@@ -94,7 +95,7 @@ public class AesKw {
     public static func wrap(keyToWrap: SpanConstUInt8, using: SpanConstUInt8) -> CryptoOperationReturnValue {
         var returnValue = CryptoOperationReturnValue()
         do {
-            let result = try AES.KeyWrap.wrap(keyToWrap, using: using)
+            let result = try unsafe AES.KeyWrap.wrap(keyToWrap, using: using)
             returnValue.errorCode = .Success
             returnValue.result = result
         } catch {
@@ -106,7 +107,7 @@ public class AesKw {
     public static func unwrap(wrappedKey: SpanConstUInt8, using: SpanConstUInt8) -> CryptoOperationReturnValue {
         var returnValue = CryptoOperationReturnValue()
         do {
-            let result = try AES.KeyWrap.unwrap(
+            let result = try unsafe AES.KeyWrap.unwrap(
                 wrappedKey,
                 using: using
             )
@@ -157,7 +158,7 @@ public class Digest {
     // FIXME: PALSwift should have no public symbols.
     // swift-format-ignore: AllPublicDeclarationsHaveDocumentation
     public func update(_ data: SpanConstUInt8) {
-        ctx.update(data: data)
+        unsafe ctx.update(data: data)
     }
 
     // FIXME: PALSwift should have no public symbols.
@@ -169,61 +170,53 @@ public class Digest {
     // FIXME: PALSwift should have no public symbols.
     // swift-format-ignore: AllPublicDeclarationsHaveDocumentation
     public static func sha1(_ data: SpanConstUInt8) -> VectorUInt8 {
-        digest(data, t: Insecure.SHA1.self)
+        unsafe digest(data, t: Insecure.SHA1.self)
     }
 
     // FIXME: PALSwift should have no public symbols.
     // swift-format-ignore: AllPublicDeclarationsHaveDocumentation
     public static func sha256(_ data: SpanConstUInt8) -> VectorUInt8 {
-        digest(data, t: SHA256.self)
+        unsafe digest(data, t: SHA256.self)
     }
 
     // FIXME: PALSwift should have no public symbols.
     // swift-format-ignore: AllPublicDeclarationsHaveDocumentation
     public static func sha384(_ data: SpanConstUInt8) -> VectorUInt8 {
-        digest(data, t: SHA384.self)
+        unsafe digest(data, t: SHA384.self)
     }
 
     // FIXME: PALSwift should have no public symbols.
     // swift-format-ignore: AllPublicDeclarationsHaveDocumentation
     public static func sha512(_ data: SpanConstUInt8) -> VectorUInt8 {
-        digest(data, t: SHA512.self)
+        unsafe digest(data, t: SHA512.self)
     }
 
     fileprivate static func digest<T: CryptoKit.HashFunction>(_ data: SpanConstUInt8, _: T.Type) -> T.Digest {
         var hasher = T()
-        hasher.update(data: data)
+        unsafe hasher.update(data: data)
         return hasher.finalize()
     }
 
     fileprivate static func digest<T: CryptoKit.HashFunction>(_ data: SpanConstUInt8, t: T.Type) -> VectorUInt8 {
-        Self.digest(data, t).copyToVectorUInt8()
+        unsafe Self.digest(data, t).copyToVectorUInt8()
     }
 
-    fileprivate static func digest(_ data: SpanConstUInt8, hashFunction: PAL.CryptoDigestHashFunction) -> any CryptoKit.Digest {
+    fileprivate static func digest(_ data: SpanConstUInt8, hashFunction: PAL.Crypto.CryptoDigestHashFunction) -> any CryptoKit.Digest {
         switch hashFunction {
         case .SHA_256:
-            return digest(data, SHA256.self)
+            return unsafe digest(data, SHA256.self)
         case .SHA_384:
-            return digest(data, SHA384.self)
+            return unsafe digest(data, SHA384.self)
         case .SHA_512:
-            return digest(data, SHA512.self)
+            return unsafe digest(data, SHA512.self)
         case .SHA_1:
-            return digest(data, Insecure.SHA1.self)
+            return unsafe digest(data, Insecure.SHA1.self)
         case .DEPRECATED_SHA_224:
             fatalError("DEPRECATED_SHA_224 is not supported")
         @unknown default:
-            fatalError("Unknown PAL.CryptoDigestHashFunction enum case value: \(hashFunction.rawValue)")
+            fatalError("Unknown PAL.Crypto.CryptoDigestHashFunction enum case value: \(hashFunction.rawValue)")
         }
     }
-}
-
-// FIXME: PALSwift should have no public symbols.
-// swift-format-ignore: AllPublicDeclarationsHaveDocumentation
-public enum ECCurve {
-    case p256
-    case p384
-    case p521
 }
 
 enum ECPrivateKey {
@@ -245,34 +238,21 @@ enum ECKeyInternal {
 
 // FIXME: PALSwift should have no public symbols.
 // swift-format-ignore: AllPublicDeclarationsHaveDocumentation
-public enum ECImportReturnCode {
-    case defaultValue
-    case success
-    case importFailed
-}
-
-// FIXME: PALSwift should have no public symbols.
-// swift-format-ignore: AllPublicDeclarationsHaveDocumentation
-public struct ECImportReturnValue {
-    public var errorCode: ECImportReturnCode = .defaultValue
-    public var key: ECKey? = nil
-}
-
-// FIXME: PALSwift should have no public symbols.
-// swift-format-ignore: AllPublicDeclarationsHaveDocumentation
 public struct ECKey {
     let key: ECKeyInternal
 
     // FIXME: PALSwift should have no public symbols.
     // swift-format-ignore: AllPublicDeclarationsHaveDocumentation
-    public init(curve: ECCurve) {
+    public init(curve: PAL.Crypto.ECNamedCurve) {
         switch curve {
-        case .p256:
+        case .P256:
             key = .privateKey(.p256(P256.Signing.PrivateKey(compactRepresentable: true)))
-        case .p384:
+        case .P384:
             key = .privateKey(.p384(P384.Signing.PrivateKey(compactRepresentable: true)))
-        case .p521:
+        case .P521:
             key = .privateKey(.p521(P521.Signing.PrivateKey(compactRepresentable: true)))
+        @unknown default:
+            fatalError()
         }
     }
 
@@ -308,22 +288,21 @@ public struct ECKey {
 
     // FIXME: PALSwift should have no public symbols.
     // swift-format-ignore: AllPublicDeclarationsHaveDocumentation
-    public static func importX963Pub(data: SpanConstUInt8, curve: ECCurve) -> ECImportReturnValue {
-        var returnValue = ECImportReturnValue()
+    public static func importX963Pub(data: SpanConstUInt8, curve: PAL.Crypto.ECNamedCurve) -> ECKey? {
         do {
-            switch curve {
-            case .p256:
-                returnValue.key = ECKey(internalKey: .publicKey(.p256(try P256.Signing.PublicKey(span: data))))
-            case .p384:
-                returnValue.key = ECKey(internalKey: .publicKey(.p384(try P384.Signing.PublicKey(span: data))))
-            case .p521:
-                returnValue.key = ECKey(internalKey: .publicKey(.p521(try P521.Signing.PublicKey(span: data))))
+            return switch curve {
+            case .P256:
+                unsafe ECKey(internalKey: .publicKey(.p256(try P256.Signing.PublicKey(span: data))))
+            case .P384:
+                unsafe ECKey(internalKey: .publicKey(.p384(try P384.Signing.PublicKey(span: data))))
+            case .P521:
+                unsafe ECKey(internalKey: .publicKey(.p521(try P521.Signing.PublicKey(span: data))))
+            @unknown default:
+                fatalError()
             }
-            returnValue.errorCode = .success
         } catch {
-            returnValue.errorCode = .importFailed
+            return nil
         }
-        return returnValue
     }
 
     // FIXME: PALSwift should have no public symbols.
@@ -348,42 +327,40 @@ public struct ECKey {
 
     // FIXME: PALSwift should have no public symbols.
     // swift-format-ignore: AllPublicDeclarationsHaveDocumentation
-    public static func importCompressedPub(data: SpanConstUInt8, curve: ECCurve) -> ECImportReturnValue {
-        var returnValue = ECImportReturnValue()
+    public static func importCompressedPub(data: SpanConstUInt8, curve: PAL.Crypto.ECNamedCurve) -> ECKey? {
         do {
-            switch curve {
-            case .p256:
-                returnValue.key = ECKey(publicKey: .p256(try P256.Signing.PublicKey(spanCompressed: data)))
-            case .p384:
-                returnValue.key = ECKey(publicKey: .p384(try P384.Signing.PublicKey(spanCompressed: data)))
-            case .p521:
-                returnValue.key = ECKey(publicKey: .p521(try P521.Signing.PublicKey(spanCompressed: data)))
+            return switch curve {
+            case .P256:
+                unsafe ECKey(publicKey: .p256(try P256.Signing.PublicKey(spanCompressed: data)))
+            case .P384:
+                unsafe ECKey(publicKey: .p384(try P384.Signing.PublicKey(spanCompressed: data)))
+            case .P521:
+                unsafe ECKey(publicKey: .p521(try P521.Signing.PublicKey(spanCompressed: data)))
+            @unknown default:
+                fatalError()
             }
-            returnValue.errorCode = .success
         } catch {
-            returnValue.errorCode = .importFailed
+            return nil
         }
-        return returnValue
     }
 
     // FIXME: PALSwift should have no public symbols.
     // swift-format-ignore: AllPublicDeclarationsHaveDocumentation
-    public static func importX963Private(data: SpanConstUInt8, curve: ECCurve) -> ECImportReturnValue {
-        var returnValue = ECImportReturnValue()
+    public static func importX963Private(data: SpanConstUInt8, curve: PAL.Crypto.ECNamedCurve) -> ECKey? {
         do {
-            switch curve {
-            case .p256:
-                returnValue.key = ECKey(privateKey: .p256(try P256.Signing.PrivateKey(span: data)))
-            case .p384:
-                returnValue.key = ECKey(privateKey: .p384(try P384.Signing.PrivateKey(span: data)))
-            case .p521:
-                returnValue.key = ECKey(privateKey: .p521(try P521.Signing.PrivateKey(span: data)))
+            return switch curve {
+            case .P256:
+                unsafe ECKey(privateKey: .p256(try P256.Signing.PrivateKey(span: data)))
+            case .P384:
+                unsafe ECKey(privateKey: .p384(try P384.Signing.PrivateKey(span: data)))
+            case .P521:
+                unsafe ECKey(privateKey: .p521(try P521.Signing.PrivateKey(span: data)))
+            @unknown default:
+                fatalError()
             }
-            returnValue.errorCode = .success
         } catch {
-            returnValue.errorCode = .importFailed
+            return nil
         }
-        return returnValue
     }
 
     // FIXME: PALSwift should have no public symbols.
@@ -406,31 +383,26 @@ public struct ECKey {
         return returnValue
     }
 
-    // FIXME: `hashFunction` should not be a raw value, but compilers < 6.0 do not understand C++ enums as parameters.
     // FIXME: PALSwift should have no public symbols.
     // swift-format-ignore: AllPublicDeclarationsHaveDocumentation
     public func sign(
         message: SpanConstUInt8,
-        hashFunction hashFunctionRawValue: PAL.CryptoDigestHashFunction.RawValue
+        hashFunction: PAL.Crypto.CryptoDigestHashFunction
     ) -> CryptoOperationReturnValue {
-        // FIXME: This is safe because all callers use the enum type itself, and this is only temporary.
-        // swift-format-ignore: NeverForceUnwrap
-        let hashFunction = PAL.CryptoDigestHashFunction(rawValue: hashFunctionRawValue)!
-
         var returnValue = CryptoOperationReturnValue()
         do {
             switch try getInternalPrivate() {
             case .p256(let cryptoKey):
                 returnValue.result =
-                    try cryptoKey.signature(for: Digest.digest(message, hashFunction: hashFunction))
+                    try unsafe cryptoKey.signature(for: Digest.digest(message, hashFunction: hashFunction))
                     .rawRepresentation.copyToVectorUInt8()
             case .p384(let cryptoKey):
                 returnValue.result =
-                    try cryptoKey.signature(for: Digest.digest(message, hashFunction: hashFunction))
+                    try unsafe cryptoKey.signature(for: Digest.digest(message, hashFunction: hashFunction))
                     .rawRepresentation.copyToVectorUInt8()
             case .p521(let cryptoKey):
                 returnValue.result =
-                    try cryptoKey.signature(for: Digest.digest(message, hashFunction: hashFunction))
+                    try unsafe cryptoKey.signature(for: Digest.digest(message, hashFunction: hashFunction))
                     .rawRepresentation.copyToVectorUInt8()
             }
             returnValue.errorCode = .Success
@@ -445,33 +417,29 @@ public struct ECKey {
     public func verify(
         message: SpanConstUInt8,
         signature: SpanConstUInt8,
-        hashFunction hashFunctionRawValue: PAL.CryptoDigestHashFunction.RawValue
+        hashFunction: PAL.Crypto.CryptoDigestHashFunction
     ) -> CryptoOperationReturnValue {
-        // FIXME: This is safe because all callers use the enum type itself, and this is only temporary.
-        // swift-format-ignore: NeverForceUnwrap
-        let hashFunction = PAL.CryptoDigestHashFunction(rawValue: hashFunctionRawValue)!
-
         var returnValue = CryptoOperationReturnValue()
         do {
             let internalPublic = try getInternalPublic()
             switch internalPublic {
             case .p256(let cryptoKey):
                 returnValue.errorCode =
-                    cryptoKey.isValidSignature(
+                    unsafe cryptoKey.isValidSignature(
                         try P256.Signing.ECDSASignature(span: signature),
                         for: Digest.digest(message, hashFunction: hashFunction)
                     )
                     ? .Success : .FailedToVerify
             case .p384(let cryptoKey):
                 returnValue.errorCode =
-                    cryptoKey.isValidSignature(
+                    unsafe cryptoKey.isValidSignature(
                         try P384.Signing.ECDSASignature(span: signature),
                         for: Digest.digest(message, hashFunction: hashFunction)
                     )
                     ? .Success : .FailedToVerify
             case .p521(let cryptoKey):
                 returnValue.errorCode =
-                    cryptoKey.isValidSignature(
+                    unsafe cryptoKey.isValidSignature(
                         try P521.Signing.ECDSASignature(span: signature),
                         for: Digest.digest(message, hashFunction: hashFunction)
                     )
@@ -562,61 +530,53 @@ public struct ECKey {
 
 // FIXME: PALSwift should have no public symbols.
 // swift-format-ignore: AllPublicDeclarationsHaveDocumentation
-public enum EdSigningAlgorithm {
-    case ed25519
-    case ed448
-}
-
-// FIXME: PALSwift should have no public symbols.
-// swift-format-ignore: AllPublicDeclarationsHaveDocumentation
-public enum EdKeyAgreementAlgorithm {
-    case x25519
-    case x448
-}
-
-// FIXME: PALSwift should have no public symbols.
-// swift-format-ignore: AllPublicDeclarationsHaveDocumentation
 public class EdKey {
     // FIXME: PALSwift should have no public symbols.
     // swift-format-ignore: AllPublicDeclarationsHaveDocumentation
-    public static func generatePrivateKey(algo: EdSigningAlgorithm) -> VectorUInt8 {
+    public static func generatePrivateKey(algo: PAL.Crypto.EdSigningAlgorithm) -> VectorUInt8 {
         switch algo {
-        case .ed25519:
-            return Curve25519.Signing.PrivateKey().rawRepresentation.copyToVectorUInt8()
-        case .ed448:
-            return Data(count: 0).copyToVectorUInt8()
+        case .ED25519:
+            Curve25519.Signing.PrivateKey().rawRepresentation.copyToVectorUInt8()
+        case .ED448:
+            Data(count: 0).copyToVectorUInt8()
+        @unknown default:
+            fatalError()
         }
     }
 
     // FIXME: PALSwift should have no public symbols.
     // swift-format-ignore: AllPublicDeclarationsHaveDocumentation
-    public static func generatePrivateKeyKeyAgreement(algo: EdKeyAgreementAlgorithm) -> VectorUInt8 {
+    public static func generatePrivateKeyKeyAgreement(algo: PAL.Crypto.EdKeyAgreementAlgorithm) -> VectorUInt8 {
         switch algo {
-        case .x25519:
-            return Curve25519.KeyAgreement.PrivateKey().rawRepresentation.copyToVectorUInt8()
-        case .x448:
-            return Data(count: 0).copyToVectorUInt8()
+        case .X25519:
+            Curve25519.KeyAgreement.PrivateKey().rawRepresentation.copyToVectorUInt8()
+        case .X448:
+            Data(count: 0).copyToVectorUInt8()
+        @unknown default:
+            fatalError()
         }
     }
 
     // FIXME: PALSwift should have no public symbols.
     // swift-format-ignore: AllPublicDeclarationsHaveDocumentation
-    public static func privateToPublic(algo: EdSigningAlgorithm, privateKey: SpanConstUInt8) -> CryptoOperationReturnValue {
+    public static func privateToPublic(algo: PAL.Crypto.EdSigningAlgorithm, privateKey: SpanConstUInt8) -> CryptoOperationReturnValue {
         var returnValue = CryptoOperationReturnValue()
         do {
-            if privateKey.size() != 32 {
+            if unsafe privateKey.size() != 32 {
                 throw LocalErrors.invalidArgument
             }
             switch algo {
-            case .ed25519:
-                returnValue.result = try Curve25519.Signing.PrivateKey(span: privateKey).publicKey
+            case .ED25519:
+                returnValue.result = try unsafe Curve25519.Signing.PrivateKey(span: privateKey).publicKey
                     .rawRepresentation.copyToVectorUInt8()
                 if returnValue.result.size() != 32 {
                     throw LocalErrors.invalidArgument
                 }
                 returnValue.errorCode = .Success
-            case .ed448:
+            case .ED448:
                 returnValue.errorCode = .UnsupportedAlgorithm
+            @unknown default:
+                fatalError()
             }
         } catch {
             returnValue.errorCode = .FailedToImport
@@ -627,24 +587,26 @@ public class EdKey {
     // FIXME: PALSwift should have no public symbols.
     // swift-format-ignore: AllPublicDeclarationsHaveDocumentation
     public static func privateToPublicKeyAgreement(
-        algo: EdKeyAgreementAlgorithm,
+        algo: PAL.Crypto.EdKeyAgreementAlgorithm,
         privateKey: SpanConstUInt8
     ) -> CryptoOperationReturnValue {
         var returnValue = CryptoOperationReturnValue()
         do {
-            if privateKey.size() != 32 {
+            if unsafe privateKey.size() != 32 {
                 throw LocalErrors.invalidArgument
             }
             switch algo {
-            case .x25519:
-                returnValue.result = try Curve25519.KeyAgreement.PrivateKey(span: privateKey).publicKey
+            case .X25519:
+                returnValue.result = try unsafe Curve25519.KeyAgreement.PrivateKey(span: privateKey).publicKey
                     .rawRepresentation.copyToVectorUInt8()
                 if returnValue.result.size() != 32 {
                     throw LocalErrors.invalidArgument
                 }
                 returnValue.errorCode = .Success
-            case .x448:
+            case .X448:
                 returnValue.errorCode = .UnsupportedAlgorithm
+            @unknown default:
+                fatalError()
             }
         } catch {
             returnValue.errorCode = .FailedToImport
@@ -654,18 +616,20 @@ public class EdKey {
 
     // FIXME: PALSwift should have no public symbols.
     // swift-format-ignore: AllPublicDeclarationsHaveDocumentation
-    public static func validateKeyPair(algo: EdSigningAlgorithm, privateKey: SpanConstUInt8, publicKey: SpanConstUInt8) -> Bool {
+    public static func validateKeyPair(algo: PAL.Crypto.EdSigningAlgorithm, privateKey: SpanConstUInt8, publicKey: SpanConstUInt8) -> Bool {
         do {
-            if privateKey.size() != 32 || publicKey.size() != 32 {
+            if unsafe (privateKey.size() != 32 || publicKey.size() != 32) {
                 throw LocalErrors.invalidArgument
             }
             switch algo {
-            case .ed25519:
-                let derivedPublicKey = try Curve25519.Signing.PrivateKey(span: privateKey).publicKey.rawRepresentation
-                let importedPublicKey = try Curve25519.Signing.PublicKey(span: publicKey).rawRepresentation
+            case .ED25519:
+                let derivedPublicKey = try unsafe Curve25519.Signing.PrivateKey(span: privateKey).publicKey.rawRepresentation
+                let importedPublicKey = try unsafe Curve25519.Signing.PublicKey(span: publicKey).rawRepresentation
                 return derivedPublicKey == importedPublicKey
-            case .ed448:
+            case .ED448:
                 return false
+            @unknown default:
+                fatalError()
             }
         } catch {
             return false
@@ -675,21 +639,23 @@ public class EdKey {
     // FIXME: PALSwift should have no public symbols.
     // swift-format-ignore: AllPublicDeclarationsHaveDocumentation
     public static func validateKeyPairKeyAgreement(
-        algo: EdKeyAgreementAlgorithm,
+        algo: PAL.Crypto.EdKeyAgreementAlgorithm,
         privateKey: SpanConstUInt8,
         publicKey: SpanConstUInt8
     ) -> Bool {
         do {
-            if privateKey.size() != 32 || publicKey.size() != 32 {
+            if unsafe (privateKey.size() != 32 || publicKey.size() != 32) {
                 throw LocalErrors.invalidArgument
             }
             switch algo {
-            case .x25519:
-                let derivedPublicKey = try Curve25519.KeyAgreement.PrivateKey(span: privateKey).publicKey.rawRepresentation
-                let importedPublicKey = try Curve25519.KeyAgreement.PublicKey(span: publicKey).rawRepresentation
+            case .X25519:
+                let derivedPublicKey = try unsafe Curve25519.KeyAgreement.PrivateKey(span: privateKey).publicKey.rawRepresentation
+                let importedPublicKey = try unsafe Curve25519.KeyAgreement.PublicKey(span: publicKey).rawRepresentation
                 return derivedPublicKey == importedPublicKey
-            case .x448:
+            case .X448:
                 return false
+            @unknown default:
+                fatalError()
             }
         } catch {
             return false
@@ -698,16 +664,22 @@ public class EdKey {
 
     // FIXME: PALSwift should have no public symbols.
     // swift-format-ignore: AllPublicDeclarationsHaveDocumentation
-    public static func sign(algo: EdSigningAlgorithm, privateKey: SpanConstUInt8, data: SpanConstUInt8) -> CryptoOperationReturnValue {
+    public static func sign(
+        algo: PAL.Crypto.EdSigningAlgorithm,
+        privateKey: SpanConstUInt8,
+        data: SpanConstUInt8
+    ) -> CryptoOperationReturnValue {
         var returnValue = CryptoOperationReturnValue()
         do {
             switch algo {
-            case .ed25519:
-                let privateKeyImported = try Curve25519.Signing.PrivateKey(span: privateKey)
-                returnValue.result = try privateKeyImported.signature(span: data)
+            case .ED25519:
+                let privateKeyImported = try unsafe Curve25519.Signing.PrivateKey(span: privateKey)
+                returnValue.result = try unsafe privateKeyImported.signature(span: data)
                 returnValue.errorCode = .Success
-            case .ed448:
+            case .ED448:
                 returnValue.errorCode = .UnsupportedAlgorithm
+            @unknown default:
+                fatalError()
             }
         } catch {
             returnValue.errorCode = .FailedToSign
@@ -718,7 +690,7 @@ public class EdKey {
     // FIXME: PALSwift should have no public symbols.
     // swift-format-ignore: AllPublicDeclarationsHaveDocumentation
     public static func verify(
-        algo: EdSigningAlgorithm,
+        algo: PAL.Crypto.EdSigningAlgorithm,
         publicKey: SpanConstUInt8,
         signature: SpanConstUInt8,
         data: SpanConstUInt8
@@ -726,13 +698,15 @@ public class EdKey {
         var returnValue = CryptoOperationReturnValue()
         do {
             switch algo {
-            case .ed25519:
-                let publicKeyImported = try Curve25519.Signing.PublicKey(span: publicKey)
+            case .ED25519:
+                let publicKeyImported = try unsafe Curve25519.Signing.PublicKey(span: publicKey)
                 returnValue.errorCode =
-                    publicKeyImported.isValidSignature(signature: signature, data: data)
+                    unsafe publicKeyImported.isValidSignature(signature: signature, data: data)
                     ? .Success : .FailedToVerify
-            case .ed448:
+            case .ED448:
                 returnValue.errorCode = .UnsupportedAlgorithm
+            @unknown default:
+                fatalError()
             }
         } catch {
             returnValue.errorCode = .FailedToSign
@@ -743,19 +717,21 @@ public class EdKey {
     // FIXME: PALSwift should have no public symbols.
     // swift-format-ignore: AllPublicDeclarationsHaveDocumentation
     public static func deriveBits(
-        algo: EdKeyAgreementAlgorithm,
+        algo: PAL.Crypto.EdKeyAgreementAlgorithm,
         privateKey: SpanConstUInt8,
         publicKey: SpanConstUInt8
     ) -> CryptoOperationReturnValue {
         var returnValue = CryptoOperationReturnValue()
         do {
             switch algo {
-            case .x25519:
-                let privateKeyImported = try Curve25519.KeyAgreement.PrivateKey(span: privateKey)
-                returnValue.result = try privateKeyImported.sharedSecretFromKeyAgreement(pubSpan: publicKey)
+            case .X25519:
+                let privateKeyImported = try unsafe Curve25519.KeyAgreement.PrivateKey(span: privateKey)
+                returnValue.result = try unsafe privateKeyImported.sharedSecretFromKeyAgreement(pubSpan: publicKey)
                 returnValue.errorCode = .Success
-            case .x448:
+            case .X448:
                 returnValue.errorCode = .UnsupportedAlgorithm
+            @unknown default:
+                fatalError()
             }
         } catch {
             returnValue.errorCode = .FailedToDerive
@@ -772,25 +748,21 @@ public class HMAC {
     public static func sign(
         key: SpanConstUInt8,
         data: SpanConstUInt8,
-        hashFunction hashFunctionRawValue: PAL.CryptoDigestHashFunction.RawValue
+        hashFunction: PAL.Crypto.CryptoDigestHashFunction
     ) -> VectorUInt8 {
-        // FIXME: This is safe because all callers use the enum type itself, and this is only temporary.
-        // swift-format-ignore: NeverForceUnwrap
-        let hashFunction = PAL.CryptoDigestHashFunction(rawValue: hashFunctionRawValue)!
-
         switch hashFunction {
         case .SHA_1:
-            return CryptoKit.HMAC<Insecure.SHA1>.authenticationCode(data: data, key: key)
+            return unsafe CryptoKit.HMAC<Insecure.SHA1>.authenticationCode(data: data, key: key)
         case .SHA_256:
-            return CryptoKit.HMAC<SHA256>.authenticationCode(data: data, key: key)
+            return unsafe CryptoKit.HMAC<SHA256>.authenticationCode(data: data, key: key)
         case .SHA_384:
-            return CryptoKit.HMAC<SHA384>.authenticationCode(data: data, key: key)
+            return unsafe CryptoKit.HMAC<SHA384>.authenticationCode(data: data, key: key)
         case .SHA_512:
-            return CryptoKit.HMAC<SHA512>.authenticationCode(data: data, key: key)
+            return unsafe CryptoKit.HMAC<SHA512>.authenticationCode(data: data, key: key)
         case .DEPRECATED_SHA_224:
             fatalError("DEPRECATED_SHA_224 is not supported")
         @unknown default:
-            fatalError("Unknown PAL.CryptoDigestHashFunction enum case value: \(hashFunction.rawValue)")
+            fatalError("Unknown PAL.Crypto.CryptoDigestHashFunction enum case value: \(hashFunction.rawValue)")
         }
     }
 
@@ -800,26 +772,22 @@ public class HMAC {
         mac: SpanConstUInt8,
         key: SpanConstUInt8,
         data: SpanConstUInt8,
-        hashFunction hashFunctionRawValue: PAL.CryptoDigestHashFunction.RawValue
+        hashFunction: PAL.Crypto.CryptoDigestHashFunction
     ) -> Bool {
-        // FIXME: This is safe because all callers use the enum type itself, and this is only temporary.
-        // swift-format-ignore: NeverForceUnwrap
-        let hashFunction = PAL.CryptoDigestHashFunction(rawValue: hashFunctionRawValue)!
-
         switch hashFunction {
         case .SHA_1:
-            return CryptoKit.HMAC<Insecure.SHA1>
+            return unsafe CryptoKit.HMAC<Insecure.SHA1>
                 .isValidAuthenticationCode(
                     mac: mac,
                     data: data,
                     key: key
                 )
         case .SHA_256:
-            return CryptoKit.HMAC<SHA256>.isValidAuthenticationCode(mac: mac, data: data, key: key)
+            return unsafe CryptoKit.HMAC<SHA256>.isValidAuthenticationCode(mac: mac, data: data, key: key)
         case .SHA_384:
-            return CryptoKit.HMAC<SHA384>.isValidAuthenticationCode(mac: mac, data: data, key: key)
+            return unsafe CryptoKit.HMAC<SHA384>.isValidAuthenticationCode(mac: mac, data: data, key: key)
         case .SHA_512:
-            return CryptoKit.HMAC<SHA512>.isValidAuthenticationCode(mac: mac, data: data, key: key)
+            return unsafe CryptoKit.HMAC<SHA512>.isValidAuthenticationCode(mac: mac, data: data, key: key)
         case .DEPRECATED_SHA_224:
             fatalError("DEPRECATED_SHA_224 is not supported")
         @unknown default:
@@ -844,12 +812,8 @@ public class HKDF {
         salt: SpanConstUInt8,
         info: SpanConstUInt8,
         outputBitCount: Int,
-        hashFunction hashFunctionRawValue: PAL.CryptoDigestHashFunction.RawValue
+        hashFunction: PAL.Crypto.CryptoDigestHashFunction
     ) -> CryptoOperationReturnValue {
-        // FIXME: This is safe because all callers use the enum type itself, and this is only temporary.
-        // swift-format-ignore: NeverForceUnwrap
-        let hashFunction = PAL.CryptoDigestHashFunction(rawValue: hashFunctionRawValue)!
-
         var returnValue = CryptoOperationReturnValue()
         if outputBitCount <= 0 || outputBitCount % 8 != 0 {
             returnValue.errorCode = .InvalidArgument
@@ -864,7 +828,7 @@ public class HKDF {
                 break
             }
             returnValue.result =
-                CryptoKit.HKDF<Insecure.SHA1>
+                unsafe CryptoKit.HKDF<Insecure.SHA1>
                 .deriveKey(
                     inputKeyMaterial: key,
                     salt: salt,
@@ -878,7 +842,7 @@ public class HKDF {
                 break
             }
             returnValue.result =
-                CryptoKit.HKDF<SHA256>
+                unsafe CryptoKit.HKDF<SHA256>
                 .deriveKey(
                     inputKeyMaterial: key,
                     salt: salt,
@@ -892,7 +856,7 @@ public class HKDF {
                 break
             }
             returnValue.result =
-                CryptoKit.HKDF<SHA384>
+                unsafe CryptoKit.HKDF<SHA384>
                 .deriveKey(
                     inputKeyMaterial: key,
                     salt: salt,
@@ -906,7 +870,7 @@ public class HKDF {
                 break
             }
             returnValue.result =
-                CryptoKit.HKDF<SHA512>
+                unsafe CryptoKit.HKDF<SHA512>
                 .deriveKey(
                     inputKeyMaterial: key,
                     salt: salt,

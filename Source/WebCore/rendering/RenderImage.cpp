@@ -747,13 +747,9 @@ void RenderImage::paintAreaElementFocusRing(PaintInfo& paintInfo, const LayoutPo
     adjustedOffset.moveBy(location());
     path.translate(toFloatSize(adjustedOffset));
 
-#if PLATFORM(MAC)
     auto styleOptions = styleColorOptions();
     styleOptions.add(StyleColorOptions::UseSystemAppearance);
-    paintInfo.context().drawFocusRing(path, outlineWidth, RenderTheme::singleton().focusRingColor(styleOptions));
-#else
-    paintInfo.context().drawFocusRing(path, outlineWidth, areaElementStyle->visitedDependentOutlineColorApplyingColorFilter());
-#endif // PLATFORM(MAC)
+    paintInfo.context().drawFocusRing(path, outlineWidth, RenderTheme::singleton().focusRingColor(styleOptions), style().usedZoom());
 }
 
 void RenderImage::areaElementFocusChanged(HTMLAreaElement* element)
@@ -928,6 +924,16 @@ void RenderImage::layout()
 
     if (hasShadowContent())
         layoutShadowContent(oldSize);
+
+    if (contentBoxRect().size().width() == oldSize.width())
+        return;
+
+    // https://html.spec.whatwg.org/multipage/images.html#relevant-mutations
+    // "If the element allows auto-sizes: ... its concrete object size width changes"
+    if (RefPtr imageElement = dynamicDowncast<HTMLImageElement>(element())) {
+        if (imageElement->hasAutoSizes() && imageElement->isLazyLoadable())
+            imageElement->scheduleAutoSizesResolution();
+    }
 }
 
 FloatSize RenderImage::computeIntrinsicSize() const

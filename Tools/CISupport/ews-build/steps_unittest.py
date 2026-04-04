@@ -145,6 +145,9 @@ class BuildStepMixinAdditions(BuildStepMixin, TestReactorMixin):
     def tear_down_test_build_step(self):
         shutil.rmtree(self._temp_directory)
 
+    def fakeStopBuild(self, reason, results):
+        pass
+
     def fakeBuildFinished(self, text, results):
         self.build.text = text
         self.build.results = results
@@ -158,6 +161,7 @@ class BuildStepMixinAdditions(BuildStepMixin, TestReactorMixin):
         self.build.terminate = False
         self.build.stopped = False
         self.build.executedSteps = self.executedSteps
+        self.build.stopBuild = self.fakeStopBuild
         self.build.buildFinished = self.fakeBuildFinished
         self._expected_added_urls = []
         self._expected_sources = None
@@ -1285,6 +1289,24 @@ class TestCompileWebKit(BuildStepMixinAdditions, unittest.TestCase):
                         timeout=3600,
                         log_environ=False,
                         command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', 'perl Tools/Scripts/build-webkit --release --architecture "x86_64 arm64" -hideShellScriptEnvironment WK_VALIDATE_DEPENDENCIES=YES 2>&1 | perl Tools/Scripts/filter-build-webkit -logfile build-log.txt'],
+                        )
+            .exit(0),
+        )
+        self.expect_outcome(result=SUCCESS, state_string='Compiled WebKit')
+        return self.run_step()
+
+    def test_success_deployment_target(self):
+        self.setup_step(CompileWebKit())
+        self.setProperty('platform', 'mac')
+        self.setProperty('fullPlatform', 'mac-sequoia')
+        self.setProperty('configuration', 'release')
+        self.setProperty('architecture', 'arm64')
+        self.setProperty('deployment_target', '15.4')
+        self.expectRemoteCommands(
+            ExpectShell(workdir='wkdir',
+                        timeout=3600,
+                        log_environ=False,
+                        command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', 'perl Tools/Scripts/build-webkit --release --architecture "arm64" -hideShellScriptEnvironment WK_VALIDATE_DEPENDENCIES=YES MACOSX_DEPLOYMENT_TARGET=15.4 2>&1 | perl Tools/Scripts/filter-build-webkit -logfile build-log.txt'],
                         )
             .exit(0),
         )
@@ -3073,141 +3095,34 @@ class TestRunWebKitTestsRedTree(BuildStepMixinAdditions, unittest.TestCase):
         self.assertTrue(CompileWebKitWithoutChange(retry_build_on_failure=True))
         self.assertTrue(RunWebKitTestsWithoutChangeRedTree() in next_steps)
 
-    def test_flakies_but_no_failures_then_go_to_analyze_results(self):
+    def test_flakies_with_fail_retcode_then_go_to_analyze_results(self):
         self.configureStep()
         self.setProperty('first_run_failures', [])
         self.setProperty('first_run_flakies', ['fast/css/flaky1.html', 'fast/svg/flaky2.svg', 'imported/test/flaky3.html'])
         next_steps = []
         self.patch(self.build, 'addStepsAfterCurrentStep', lambda s: next_steps.extend(s))
         self.patch(RunWebKitTestsRedTree, 'evaluateResult', lambda s, r: r)
-        self.get_nth_step(0).evaluateCommand(SUCCESS)
+        self.get_nth_step(0).evaluateCommand(FAILURE)
         self.assertFalse(RevertAppliedChanges() in next_steps)
         self.assertFalse(InstallWpeDependencies() in next_steps)
         self.assertFalse(RunWebKitTestsWithoutChangeRedTree() in next_steps)
         self.assertTrue(AnalyzeLayoutTestsResultsRedTree() in next_steps)
+        self.assertFalse(hasattr(self.build, 'results'))
 
-
-class TestRunWebKitTestsRepeatFailuresRedTree(BuildStepMixinAdditions, unittest.TestCase):
-    def setUp(self):
-        self.longMessage = True
-        self.jsonFileName = 'layout-test-results/full_results.json'
-        return self.setup_test_build_step()
-
-    def tearDown(self):
-        return self.tear_down_test_build_step()
-
-    def configureStep(self):
-        self.setup_step(RunWebKitTestsRepeatFailuresRedTree())
-        self.setProperty('platform', 'wpe')
-        self.setProperty('fullPlatform', 'wpe')
-        self.setProperty('configuration', 'release')
-
-    def test_success(self):
+    def test_flakies_with_warning_retcode_then_finish(self):
         self.configureStep()
-        first_run_failures = ['fast/css/test1.html', 'imported/test/test2.html', 'fast/svg/test3.svg']
-        first_run_flakies = ['fast/css/flaky1.html', 'imported/test/flaky2.html', 'fast/svg/flaky3.svg']
-        self.setProperty('first_run_failures', first_run_failures)
-        self.setProperty('first_run_flakies', first_run_flakies)
-        self.expectRemoteCommands(
-            ExpectShell(workdir='wkdir',
-                        logfiles={'json': self.jsonFileName},
-                        log_environ=False,
-                        max_time=18000,
-                        timeout=19800,
-                        command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', 'python3 Tools/Scripts/run-webkit-tests --no-build --no-show-results --no-new-test-results --clobber-old-results --release --wpe --results-directory layout-test-results --debug-rwt-logging --skip-failing-tests --fully-parallel --repeat-each=10 fast/css/test1.html fast/svg/test3.svg imported/test/test2.html 2>&1 | Tools/Scripts/filter-test-logs layout']
-                        )
-            .exit(0),
-        )
-        self.expect_outcome(result=SUCCESS, state_string='layout-tests')
-        return self.run_step()
-
-    def test_success_tests_names_with_shell_conflictive_chars(self):
-        self.configureStep()
-        first_run_failures = ['imported/w3c/web-platform-tests/html/dom/idlharness.https.html?exclude=(Document|Window|HTML.*)',
-                              'imported/w3c/web-platform-tests/html/dom/idlharness.https.html?include=HTML.*',
-                              'try/crash/for/test_with_brackets[]{}',
-                              'try/crash/for/test_with spaces " and \' quotes'
-                              ]
-        first_run_flakies = ['fast/css/flaky1.html', 'imported/test/flaky2.html', 'fast/svg/flaky3.svg']
-        self.setProperty('first_run_failures', first_run_failures)
-        self.setProperty('first_run_flakies', first_run_flakies)
-        self.expectRemoteCommands(
-            ExpectShell(workdir='wkdir',
-                        logfiles={'json': self.jsonFileName},
-                        log_environ=False,
-                        max_time=18000,
-                        timeout=19800,
-                        command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', 'python3 Tools/Scripts/run-webkit-tests --no-build --no-show-results --no-new-test-results --clobber-old-results --release --wpe --results-directory layout-test-results --debug-rwt-logging --skip-failing-tests --fully-parallel --repeat-each=10 \'imported/w3c/web-platform-tests/html/dom/idlharness.https.html?exclude=(Document|Window|HTML.*)\' \'imported/w3c/web-platform-tests/html/dom/idlharness.https.html?include=HTML.*\' \'try/crash/for/test_with spaces " and \'"\'"\' quotes\' \'try/crash/for/test_with_brackets[]{}\' 2>&1 | Tools/Scripts/filter-test-logs layout']
-                        )
-            .exit(0),
-        )
-        self.expect_outcome(result=SUCCESS, state_string='layout-tests')
-        return self.run_step()
-
-    @defer.inlineCallbacks
-    def test_set_properties_when_executed_scope_this_class(self):
-        self.configureStep()
-        first_run_failures = ['fast/css/test1.html', 'imported/test/test2.html', 'fast/svg/test3.svg']
-        first_run_flakies = ['fast/css/flaky1.html', 'imported/test/flaky2.html', 'fast/svg/flaky3.svg']
-        # Set good values for properties that only the superclass should set
-        self.setProperty('first_run_failures', first_run_failures)
-        self.setProperty('first_run_flakies', first_run_flakies)
-        self.setProperty('first_results_exceed_failure_limit', False)
-        self.expectRemoteCommands(
-            ExpectShell(workdir='wkdir',
-                        logfiles={'json': self.jsonFileName},
-                        log_environ=False,
-                        max_time=18000,
-                        timeout=19800,
-                        command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', 'python3 Tools/Scripts/run-webkit-tests --no-build --no-show-results --no-new-test-results --clobber-old-results --release --wpe --results-directory layout-test-results --debug-rwt-logging --skip-failing-tests --fully-parallel --repeat-each=10 fast/css/test1.html fast/svg/test3.svg imported/test/test2.html 2>&1 | Tools/Scripts/filter-test-logs layout']
-                        )
-            .exit(2)
-        )
-        # Patch LayoutTestFailures.results_from_string() so it always reports fake values.
-        # Check this fake values do not end on the properties that belong to the superclass.
-        fake_failing_tests = ['fake/should/not/happen/failure1.html', 'imported/fake/failure2.html']
-        fake_flaky_tests = ['fake/should/not/happen/flaky1.html', 'imported/fake/flaky2.html']
-        fake_layout_test_failures = MockLayoutTestFailures(fake_failing_tests, fake_flaky_tests, True)
-        self.patch(LayoutTestFailures, 'results_from_string', lambda f: fake_layout_test_failures)
-        self.expect_outcome(result=FAILURE, state_string='layout-tests (failure)')
-        rc = yield self.run_step()
-        # first_run properties should not be set to fake_layout_test_failures when running RunWebKitTestsRepeatFailuresRedTree()
-        self.expect_property('first_run_failures', first_run_failures)
-        self.expect_property('first_run_flakies', first_run_flakies)
-        self.assertFalse(self.getProperty('first_results_exceed_failure_limit'))
-        # Test also that this fake values are set _only_ for the properties this class should define
-        self.expect_property('with_change_repeat_failures_results_nonflaky_failures', fake_failing_tests)
-        self.expect_property('with_change_repeat_failures_results_flakies', fake_flaky_tests)
-        self.assertTrue(self.getProperty('with_change_repeat_failures_results_exceed_failure_limit'))
-        return rc
-
-    def test_last_run_with_patch_ends_with_list_of_failing_tests_then_schedule_update_libs_and_test_without_patch(self):
-        self.configureStep()
-        self.setProperty('with_change_repeat_failures_results_nonflaky_failures', ['fake/should/not/happen/failure1.html', 'imported/fake/failure2.html'])
-        self.setProperty('with_change_repeat_failures_results_flakies', [])
+        self.setProperty('first_run_failures', [])
+        self.setProperty('first_run_flakies', ['fast/css/flaky1.html', 'fast/svg/flaky2.svg', 'imported/test/flaky3.html'])
         next_steps = []
         self.patch(self.build, 'addStepsAfterCurrentStep', lambda s: next_steps.extend(s))
-        self.patch(RunWebKitTestsRepeatFailuresRedTree, 'evaluateResult', lambda s, r: r)
-        self.get_nth_step(0).evaluateCommand(FAILURE)
-        self.assertTrue(RevertAppliedChanges() in next_steps)
-        self.assertTrue(InstallWpeDependencies() in next_steps)
-        self.assertTrue(CompileWebKitWithoutChange(retry_build_on_failure=True) in next_steps)
-        self.assertTrue(RunWebKitTestsRepeatFailuresWithoutChangeRedTree() in next_steps)
-        self.assertFalse(AnalyzeLayoutTestsResultsRedTree() in next_steps)
-
-    def test_last_run_with_patch_ends_with_no_failing_tests_then_go_to_analyze(self):
-        self.configureStep()
-        self.setProperty('with_change_repeat_failures_results_nonflaky_failures', [])
-        self.setProperty('with_change_repeat_failures_results_flakies', ['fake/should/not/happen/flaky1.html', 'imported/fake/flaky2.html'])
-        next_steps = []
-        self.patch(self.build, 'addStepsAfterCurrentStep', lambda s: next_steps.extend(s))
-        self.patch(RunWebKitTestsRepeatFailuresRedTree, 'evaluateResult', lambda s, r: r)
-        self.get_nth_step(0).evaluateCommand(FAILURE)
+        self.patch(RunWebKitTestsRedTree, 'evaluateResult', lambda s, r: r)
+        self.get_nth_step(0).evaluateCommand(WARNINGS)
         self.assertFalse(RevertAppliedChanges() in next_steps)
         self.assertFalse(InstallWpeDependencies() in next_steps)
-        self.assertFalse(CompileWebKitWithoutChange(retry_build_on_failure=True) in next_steps)
-        self.assertFalse(RunWebKitTestsRepeatFailuresWithoutChangeRedTree() in next_steps)
-        self.assertTrue(AnalyzeLayoutTestsResultsRedTree() in next_steps)
+        self.assertFalse(RunWebKitTestsWithoutChangeRedTree() in next_steps)
+        self.assertFalse(AnalyzeLayoutTestsResultsRedTree() in next_steps)
+        self.assertTrue(hasattr(self.build, 'results'))
+        self.assertEqual(self.build.results, SUCCESS)
 
 
 class TestRunWebKitTestsRepeatFailuresWithoutChangeRedTree(BuildStepMixinAdditions, unittest.TestCase):
@@ -3229,38 +3144,8 @@ class TestRunWebKitTestsRepeatFailuresWithoutChangeRedTree(BuildStepMixinAdditio
         self.configureStep()
         first_run_failures = ['fast/css/test1.html', 'imported/test/test2.html', 'fast/svg/test3.svg']
         first_run_flakies = ['fast/css/flaky1.html', 'imported/test/flaky2.html', 'fast/svg/flaky3.svg']
-        with_change_repeat_failures_results_nonflaky_failures = ['fast/css/test1.html']
-        with_change_repeat_failures_results_flakies = ['imported/test/test2.html', 'fast/svg/test3.svg']
         self.setProperty('first_run_failures', first_run_failures)
         self.setProperty('first_run_flakies', first_run_flakies)
-        self.setProperty('with_change_repeat_failures_results_nonflaky_failures', with_change_repeat_failures_results_nonflaky_failures)
-        self.setProperty('with_change_repeat_failures_results_flakies', with_change_repeat_failures_results_flakies)
-        self.expectRemoteCommands(
-            ExpectShell(workdir='wkdir',
-                        logfiles={'json': self.jsonFileName},
-                        log_environ=False,
-                        max_time=10800,
-                        timeout=19800,
-                        command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', 'python3 Tools/Scripts/run-webkit-tests --no-build --no-show-results --no-new-test-results --clobber-old-results --release --wpe --results-directory layout-test-results --debug-rwt-logging --skip-failing-tests --fully-parallel --repeat-each=10 --skipped=always fast/css/test1.html 2>&1 | Tools/Scripts/filter-test-logs layout']
-                        )
-            .exit(0),
-        )
-        self.expect_outcome(result=SUCCESS, state_string='layout-tests')
-        return self.run_step()
-
-    def test_step_with_change_did_timeout(self):
-        self.configureStep()
-        self.setProperty('fullPlatform', 'gtk')
-        self.setProperty('configuration', 'release')
-        first_run_failures = ['fast/css/test1.html', 'imported/test/test2.html', 'fast/svg/test3.svg']
-        first_run_flakies = ['fast/css/flaky1.html', 'imported/test/flaky2.html', 'fast/svg/flaky3.svg']
-        with_change_repeat_failures_results_nonflaky_failures = ['fast/css/test1.html']
-        with_change_repeat_failures_results_flakies = ['imported/test/test2.html', 'fast/svg/test3.svg']
-        self.setProperty('first_run_failures', first_run_failures)
-        self.setProperty('first_run_flakies', first_run_flakies)
-        self.setProperty('with_change_repeat_failures_results_nonflaky_failures', with_change_repeat_failures_results_nonflaky_failures)
-        self.setProperty('with_change_repeat_failures_results_flakies', with_change_repeat_failures_results_flakies)
-        self.setProperty('with_change_repeat_failures_timedout', True)
         self.expectRemoteCommands(
             ExpectShell(workdir='wkdir',
                         logfiles={'json': self.jsonFileName},
@@ -3274,27 +3159,45 @@ class TestRunWebKitTestsRepeatFailuresWithoutChangeRedTree(BuildStepMixinAdditio
         self.expect_outcome(result=SUCCESS, state_string='layout-tests')
         return self.run_step()
 
-    @defer.inlineCallbacks
-    def test_set_properties_when_executed_scope_this_class(self):
+    def test_success_tests_names_with_shell_conflictive_chars(self):
         self.configureStep()
-        first_run_failures = ['fast/css/test1.html', 'imported/test/test2.html', 'fast/svg/test3.svg']
+        first_run_failures = ['imported/w3c/web-platform-tests/html/dom/idlharness.https.html?exclude=(Document|Window|HTML.*)',
+                              'imported/w3c/web-platform-tests/html/dom/idlharness.https.html?include=HTML.*',
+                              'try/crash/for/test_with_brackets[]{}',
+                              'try/crash/for/test_with spaces " and \' quotes'
+                              ]
         first_run_flakies = ['fast/css/flaky1.html', 'imported/test/flaky2.html', 'fast/svg/flaky3.svg']
-        with_change_repeat_failures_results_nonflaky_failures = ['fast/css/test1.html']
-        with_change_repeat_failures_results_flakies = ['imported/test/test2.html', 'fast/svg/test3.svg']
-        # Set good values for properties that only the superclass should set
         self.setProperty('first_run_failures', first_run_failures)
         self.setProperty('first_run_flakies', first_run_flakies)
-        self.setProperty('first_results_exceed_failure_limit', False)
-        self.setProperty('with_change_repeat_failures_results_nonflaky_failures', with_change_repeat_failures_results_nonflaky_failures)
-        self.setProperty('with_change_repeat_failures_results_flakies', with_change_repeat_failures_results_flakies)
-        self.setProperty('with_change_repeat_failures_timedout', False)
         self.expectRemoteCommands(
             ExpectShell(workdir='wkdir',
                         logfiles={'json': self.jsonFileName},
                         log_environ=False,
                         max_time=10800,
                         timeout=19800,
-                        command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', 'python3 Tools/Scripts/run-webkit-tests --no-build --no-show-results --no-new-test-results --clobber-old-results --release --wpe --results-directory layout-test-results --debug-rwt-logging --skip-failing-tests --fully-parallel --repeat-each=10 --skipped=always fast/css/test1.html 2>&1 | Tools/Scripts/filter-test-logs layout']
+                        command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', 'python3 Tools/Scripts/run-webkit-tests --no-build --no-show-results --no-new-test-results --clobber-old-results --release --wpe --results-directory layout-test-results --debug-rwt-logging --skip-failing-tests --fully-parallel --repeat-each=10 --skipped=always \'imported/w3c/web-platform-tests/html/dom/idlharness.https.html?exclude=(Document|Window|HTML.*)\' \'imported/w3c/web-platform-tests/html/dom/idlharness.https.html?include=HTML.*\' \'try/crash/for/test_with spaces " and \'"\'"\' quotes\' \'try/crash/for/test_with_brackets[]{}\' 2>&1 | Tools/Scripts/filter-test-logs layout']
+                        )
+            .exit(0),
+        )
+        self.expect_outcome(result=SUCCESS, state_string='layout-tests')
+        return self.run_step()
+
+    @defer.inlineCallbacks
+    def test_set_properties_when_executed_scope_this_class(self):
+        self.configureStep()
+        first_run_failures = ['fast/css/test1.html', 'imported/test/test2.html', 'fast/svg/test3.svg']
+        first_run_flakies = ['fast/css/flaky1.html', 'imported/test/flaky2.html', 'fast/svg/flaky3.svg']
+        # Set good values for properties that only the superclass should set
+        self.setProperty('first_run_failures', first_run_failures)
+        self.setProperty('first_run_flakies', first_run_flakies)
+        self.setProperty('first_results_exceed_failure_limit', False)
+        self.expectRemoteCommands(
+            ExpectShell(workdir='wkdir',
+                        logfiles={'json': self.jsonFileName},
+                        log_environ=False,
+                        max_time=10800,
+                        timeout=19800,
+                        command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', 'python3 Tools/Scripts/run-webkit-tests --no-build --no-show-results --no-new-test-results --clobber-old-results --release --wpe --results-directory layout-test-results --debug-rwt-logging --skip-failing-tests --fully-parallel --repeat-each=10 --skipped=always fast/css/test1.html fast/svg/test3.svg imported/test/test2.html 2>&1 | Tools/Scripts/filter-test-logs layout']
                         )
             .exit(2)
         )
@@ -3306,18 +3209,29 @@ class TestRunWebKitTestsRepeatFailuresWithoutChangeRedTree(BuildStepMixinAdditio
         self.patch(LayoutTestFailures, 'results_from_string', lambda f: fake_layout_test_failures)
         self.expect_outcome(result=FAILURE, state_string='layout-tests (failure)')
         rc = yield self.run_step()
-        # first_run properties should not be set to fake_layout_test_failures when running RunWebKitTestsRepeatFailuresWithoutChangeRedTree()
+        # first_run properties should not be set to fake_layout_test_failures when running RunWebKitTestsRepeatFailuresRedTree()
         self.expect_property('first_run_failures', first_run_failures)
         self.expect_property('first_run_flakies', first_run_flakies)
         self.assertFalse(self.getProperty('first_results_exceed_failure_limit'))
-        self.expect_property('with_change_repeat_failures_results_nonflaky_failures', with_change_repeat_failures_results_nonflaky_failures)
-        self.expect_property('with_change_repeat_failures_results_flakies', with_change_repeat_failures_results_flakies)
-        self.assertFalse(self.getProperty('with_change_repeat_failures_timedout'))
         # Test also that this fake values are set _only_ for the properties this class should define
         self.expect_property('without_change_repeat_failures_results_nonflaky_failures', fake_failing_tests)
         self.expect_property('without_change_repeat_failures_results_flakies', fake_flaky_tests)
         self.assertTrue(self.getProperty('without_change_repeat_failures_results_exceed_failure_limit'))
         return rc
+
+    def test_run_ends_then_go_to_analyze(self):
+        self.configureStep()
+        self.setProperty('first_run_failures', ['fake/should/not/happen/failure1.html', 'imported/fake/failure2.html'])
+        self.setProperty('first_run_flakies', [])
+        next_steps = []
+        self.patch(self.build, 'addStepsAfterCurrentStep', lambda s: next_steps.extend(s))
+        self.patch(RunWebKitTestsRepeatFailuresWithoutChangeRedTree, 'evaluateResult', lambda s, r: r)
+        self.get_nth_step(0).evaluateCommand(SUCCESS)
+        self.assertFalse(RevertAppliedChanges() in next_steps)
+        self.assertFalse(InstallWpeDependencies() in next_steps)
+        self.assertFalse(CompileWebKitWithoutChange(retry_build_on_failure=True) in next_steps)
+        self.assertTrue(AnalyzeLayoutTestsResultsRedTree() in next_steps)
+        self.assertFalse(hasattr(self.build, 'results'))
 
 
 class TestAnalyzeLayoutTestsResultsRedTree(BuildStepMixinAdditions, unittest.TestCase):
@@ -3342,10 +3256,8 @@ class TestAnalyzeLayoutTestsResultsRedTree(BuildStepMixinAdditions, unittest.Tes
         self.configureCommonProperties()
         self.setProperty('first_run_failures', ["test/failure1.html", "test/failure2.html"])
         self.setProperty('first_run_flakies', ["test/flaky1.html", "test/flaky2.html"])
-        self.setProperty('with_change_repeat_failures_results_nonflaky_failures', ["test/failure1.html"])
-        self.setProperty('with_change_repeat_failures_results_flakies', ["test/failure2.html"])
         self.setProperty('without_change_repeat_failures_results_nonflaky_failures', [])
-        self.setProperty('without_change_repeat_failures_results_flakies', ["test/pre-existent/flaky.html"])
+        self.setProperty('without_change_repeat_failures_results_flakies', ["test/failure2.html", "test/pre-existent/flaky.html"])
         self.expect_outcome(result=FAILURE, state_string='Found 1 new test failure: test/failure1.html (failure)')
         step_result = self.run_step()
         self.assertEqual(len(self._emails_list), 2)
@@ -3362,10 +3274,8 @@ class TestAnalyzeLayoutTestsResultsRedTree(BuildStepMixinAdditions, unittest.Tes
         self.configureCommonProperties()
         self.setProperty('first_run_failures', ["test/failure1.html", "test/failure2.html", "test/pre-existent/failure.html", "test/pre-existent/flaky.html"])
         self.setProperty('first_run_flakies', ["test/flaky1.html", "test/flaky2.html"])
-        self.setProperty('with_change_repeat_failures_results_nonflaky_failures', ["test/failure1.html", "test/pre-existent/failure.html", "test/pre-existent/flaky.html"])
-        self.setProperty('with_change_repeat_failures_results_flakies', ["test/failure2.html"])
         self.setProperty('without_change_repeat_failures_results_nonflaky_failures', ["test/pre-existent/failure.html"])
-        self.setProperty('without_change_repeat_failures_results_flakies', ["test/pre-existent/flaky.html"])
+        self.setProperty('without_change_repeat_failures_results_flakies', ["test/pre-existent/flaky.html", "test/failure2.html"])
         self.expect_outcome(result=FAILURE, state_string='Found 1 new test failure: test/failure1.html (failure)')
         step_result = self.run_step()
         self.assertEqual(len(self._emails_list), 3)
@@ -3384,10 +3294,8 @@ class TestAnalyzeLayoutTestsResultsRedTree(BuildStepMixinAdditions, unittest.Tes
         self.configureCommonProperties()
         self.setProperty('first_run_failures', ["test/pre-existent/failure.html", "test/pre-existent/flaky.html"])
         self.setProperty('first_run_flakies', ["test/pre-existent/flaky2.html", "test/pre-existent/flaky3.html"])
-        self.setProperty('with_change_repeat_failures_results_nonflaky_failures', ["test/pre-existent/failure.html"])
-        self.setProperty('with_change_repeat_failures_results_flakies', ["test/pre-existent/flaky.html"])
         self.setProperty('without_change_repeat_failures_results_nonflaky_failures', ["test/pre-existent/failure.html"])
-        self.setProperty('without_change_repeat_failures_results_flakies', [])
+        self.setProperty('without_change_repeat_failures_results_flakies', ["test/pre-existent/flaky.html"])
         self.expect_outcome(result=SUCCESS, state_string='Passed layout tests')
         step_result = self.run_step()
         self.assertEqual(len(self._emails_list), 2)
@@ -3404,10 +3312,8 @@ class TestAnalyzeLayoutTestsResultsRedTree(BuildStepMixinAdditions, unittest.Tes
         self.configureCommonProperties()
         self.setProperty('first_run_failures', ["test/pre-existent/flaky1.html"])
         self.setProperty('first_run_flakies', ["test/pre-existent/flaky2.html", "test/pre-existent/flaky3.html"])
-        self.setProperty('with_change_repeat_failures_results_nonflaky_failures', [])
-        self.setProperty('with_change_repeat_failures_results_flakies', ["test/pre-existent/flaky1.html"])
         self.setProperty('without_change_repeat_failures_results_nonflaky_failures', [])
-        self.setProperty('without_change_repeat_failures_results_flakies', [])
+        self.setProperty('without_change_repeat_failures_results_flakies', ["test/pre-existent/flaky1.html"])
         self.setProperty('without_change_repeat_failures_retcode', SUCCESS)
         self.expect_outcome(result=SUCCESS, state_string='Passed layout tests')
         step_result = self.run_step()
@@ -3479,21 +3385,30 @@ class TestAnalyzeLayoutTestsResultsRedTree(BuildStepMixinAdditions, unittest.Tes
             self.assertTrue(f'Test name: <a href="https://github.com/WebKit/WebKit/blob/main/LayoutTests/{flaky_test}">{flaky_test}</a>' in self._emails_list[0])
         return step_result
 
-    def test_step_retry_with_change_exits_early_error(self):
+    def test_first_step_timeouts(self):
         self.configureStep()
         self.configureCommonProperties()
-        self.setProperty('first_run_failures', ["test/failure1.html", "test/failure2.html", "test/pre-existent/failure.html", "test/pre-existent/flaky.html"])
-        self.setProperty('first_run_flakies', ["test/flaky1.html", "test/flaky2.html"])
-        self.setProperty('with_change_repeat_failures_results_nonflaky_failures', ["test/failure1.html", "test/pre-existent/failure.html", "test/pre-existent/flaky.html"])
-        self.setProperty('with_change_repeat_failures_results_flakies', ["test/failure2.html"])
-        self.setProperty('without_change_repeat_failures_results_nonflaky_failures', ["test/pre-existent/failure.html"])
-        self.setProperty('without_change_repeat_failures_results_flakies', ["test/pre-existent/flaky.html"])
-        self.setProperty('with_change_repeat_failures_results_exceed_failure_limit', True)
-        expected_infrastructure_error = 'One of the steps for retrying the failed tests has exited early, but this steps should run without "--exit-after-n-failures" switch, so they should not exit early.'
+        self.setProperty('first_run_failures', [])
+        self.setProperty('first_run_flakies', [])
+        self.setProperty('first_run_timedout', True)
+        expected_infrastructure_error = 'The layout-test run with change timed out, retrying with the hope it was a random infrastructure error.'
         self.expect_outcome(result=RETRY, state_string=f'Unexpected infrastructure issue: {expected_infrastructure_error}\nRetrying build [retry count is 0 of 3] (retry)')
         step_result = self.run_step()
         self.assertEqual(len(self._emails_list), 1)
         self.assertTrue(expected_infrastructure_error in self._emails_list[0])
+        return step_result
+
+    def test_first_step_timeouts_last_try(self):
+        self.configureStep()
+        self.configureCommonProperties()
+        self.setProperty('first_run_failures', [])
+        self.setProperty('first_run_flakies', [])
+        self.setProperty('first_run_timedout', True)
+        self.setProperty('clean_tree_run_status', SUCCESS)
+        self.setProperty('retry_count', AnalyzeLayoutTestsResultsRedTree.MAX_RETRY)
+        expected_infrastructure_error = 'The layout-test run with change generated no list of results and exited with error, retrying with the hope it was a random infrastructure error.'
+        self.expect_outcome(result=FAILURE,  state_string='Found unexpected failure with change (failure)')
+        step_result = self.run_step()
         return step_result
 
     def test_step_retry_without_change_exits_early_error(self):
@@ -3501,28 +3416,26 @@ class TestAnalyzeLayoutTestsResultsRedTree(BuildStepMixinAdditions, unittest.Tes
         self.configureCommonProperties()
         self.setProperty('first_run_failures', ["test/failure1.html", "test/failure2.html", "test/pre-existent/failure.html", "test/pre-existent/flaky.html"])
         self.setProperty('first_run_flakies', ["test/flaky1.html", "test/flaky2.html"])
-        self.setProperty('with_change_repeat_failures_results_nonflaky_failures', ["test/failure1.html", "test/pre-existent/failure.html", "test/pre-existent/flaky.html"])
-        self.setProperty('with_change_repeat_failures_results_flakies', ["test/failure2.html"])
         self.setProperty('without_change_repeat_failures_results_nonflaky_failures', ["test/pre-existent/failure.html"])
         self.setProperty('without_change_repeat_failures_results_flakies', ["test/pre-existent/flaky.html"])
         self.setProperty('without_change_repeat_failures_results_exceed_failure_limit', True)
-        expected_infrastructure_error = 'One of the steps for retrying the failed tests has exited early, but this steps should run without "--exit-after-n-failures" switch, so they should not exit early.'
+        expected_infrastructure_error = 'The step "layout-tests-repeat-failures-without-change" has exited early, but this step should run without "--exit-after-n-failures" switch, so it should not exit early.'
         self.expect_outcome(result=RETRY, state_string=f'Unexpected infrastructure issue: {expected_infrastructure_error}\nRetrying build [retry count is 0 of 3] (retry)')
         step_result = self.run_step()
         self.assertEqual(len(self._emails_list), 1)
         self.assertTrue(expected_infrastructure_error in self._emails_list[0])
         return step_result
 
-    def test_step_retry_with_change_pass(self):
+    def test_step_retry_without_change_success(self):
         self.configureStep()
         self.configureCommonProperties()
         first_run_failures = ["test/failure1.html", "test/failure2.html", "test/pre-existent/flaky1.html", "test/pre-existent/flaky2.html"]
         first_run_flakies = ["test/flaky1.html", "test/flaky2.html"]
         self.setProperty('first_run_failures', first_run_failures)
         self.setProperty('first_run_flakies', first_run_flakies)
-        self.setProperty('with_change_repeat_failures_results_nonflaky_failures', [])
-        self.setProperty('with_change_repeat_failures_results_flakies', [])
-        self.setProperty('with_change_repeat_failures_retcode', SUCCESS)
+        self.setProperty('without_change_repeat_failures_results_nonflaky_failures', [])
+        self.setProperty('without_change_repeat_failures_results_flakies', first_run_failures)
+        self.setProperty('without_change_repeat_failures_retcode', SUCCESS)
         self.expect_outcome(result=SUCCESS, state_string='Passed layout tests')
         step_result = self.run_step()
         self.assertEqual(len(self._emails_list), 1)
@@ -3531,16 +3444,16 @@ class TestAnalyzeLayoutTestsResultsRedTree(BuildStepMixinAdditions, unittest.Tes
             self.assertTrue(f'Test name: <a href="https://github.com/WebKit/WebKit/blob/main/LayoutTests/{flaky_test}">{flaky_test}</a>' in self._emails_list[0])
         return step_result
 
-    def test_step_retry_with_change_warnings(self):
+    def test_step_retry_without_change_warnings(self):
         self.configureStep()
         self.configureCommonProperties()
         first_run_failures = ["test/failure1.html", "test/failure2.html", "test/pre-existent/flaky1.html", "test/pre-existent/flaky2.html"]
         first_run_flakies = ["test/flaky1.html", "test/flaky2.html"]
         self.setProperty('first_run_failures', first_run_failures)
         self.setProperty('first_run_flakies', first_run_flakies)
-        self.setProperty('with_change_repeat_failures_results_nonflaky_failures', [])
-        self.setProperty('with_change_repeat_failures_results_flakies', ["test/pre-existent/flaky1.html"])
-        self.setProperty('with_change_repeat_failures_retcode', WARNINGS)
+        self.setProperty('without_change_repeat_failures_results_nonflaky_failures', [])
+        self.setProperty('without_change_repeat_failures_results_flakies', first_run_failures)
+        self.setProperty('without_change_repeat_failures_retcode', WARNINGS)
         self.expect_outcome(result=SUCCESS, state_string='Passed layout tests')
         step_result = self.run_step()
         self.assertEqual(len(self._emails_list), 1)
@@ -3549,16 +3462,16 @@ class TestAnalyzeLayoutTestsResultsRedTree(BuildStepMixinAdditions, unittest.Tes
             self.assertTrue(f'Test name: <a href="https://github.com/WebKit/WebKit/blob/main/LayoutTests/{flaky_test}">{flaky_test}</a>' in self._emails_list[0])
         return step_result
 
-    def test_step_retry_with_change_error_with_flakies(self):
+    def test_step_retry_without_change_failure(self):
         self.configureStep()
         self.configureCommonProperties()
         first_run_failures = ["test/failure1.html", "test/failure2.html", "test/pre-existent/flaky1.html", "test/pre-existent/flaky2.html"]
         first_run_flakies = ["test/flaky1.html", "test/flaky2.html"]
         self.setProperty('first_run_failures', first_run_failures)
         self.setProperty('first_run_flakies', first_run_flakies)
-        self.setProperty('with_change_repeat_failures_results_nonflaky_failures', [])
-        self.setProperty('with_change_repeat_failures_results_flakies', ["test/pre-existent/flaky1.html"])
-        self.setProperty('with_change_repeat_failures_retcode', FAILURE)
+        self.setProperty('without_change_repeat_failures_results_nonflaky_failures', [])
+        self.setProperty('without_change_repeat_failures_results_flakies', first_run_failures)
+        self.setProperty('without_change_repeat_failures_retcode', FAILURE)
         self.expect_outcome(result=SUCCESS, state_string='Passed layout tests')
         step_result = self.run_step()
         self.assertEqual(len(self._emails_list), 1)
@@ -3572,28 +3485,10 @@ class TestAnalyzeLayoutTestsResultsRedTree(BuildStepMixinAdditions, unittest.Tes
         self.configureCommonProperties()
         self.setProperty('first_run_failures', ["test/failure1.html", "test/failure2.html", "test/pre-existent/failure.html", "test/pre-existent/flaky.html"])
         self.setProperty('first_run_flakies', ["test/flaky1.html", "test/flaky2.html"])
-        self.setProperty('with_change_repeat_failures_timedout', True)
+        self.setProperty('without_change_repeat_failures_timedout', True)
         self.setProperty('without_change_repeat_failures_results_nonflaky_failures', ["test/pre-existent/failure.html"])
         self.setProperty('without_change_repeat_failures_results_flakies', ["test/pre-existent/flaky.html"])
-        self.expect_outcome(result=FAILURE, state_string='Found 2 new test failures: test/failure1.html test/failure2.html (failure)')
-        step_result = self.run_step()
-        self.assertEqual(len(self._emails_list), 2)
-        expected_infrastructure_error = 'The step "layout-tests-repeat-failures-with-change" reached the timeout but the step "layout-tests-repeat-failures-without-change" ended. Not trying to repeat this. Reporting 2 failures from the first run.'
-        self.assertTrue(expected_infrastructure_error in self._emails_list[0])
-        self.assertTrue('Subject: Layout test failure for Patch' in self._emails_list[1])
-        for failed_test in ['test/failure1.html', 'test/failure2.html']:
-            self.assertTrue(failed_test in self._emails_list[1])
-        return step_result
-
-    def test_step_retry_with_change_unexpected_error(self):
-        self.configureStep()
-        self.configureCommonProperties()
-        self.setProperty('first_run_failures', ["test/failure1.html", "test/failure2.html", "test/pre-existent/failure.html", "test/pre-existent/flaky.html"])
-        self.setProperty('first_run_flakies', ["test/flaky1.html", "test/flaky2.html"])
-        self.setProperty('with_change_repeat_failures_results_nonflaky_failures', [])
-        self.setProperty('with_change_repeat_failures_results_flakies', [])
-        self.setProperty('with_change_repeat_failures_retcode', FAILURE)
-        expected_infrastructure_error = 'The step "layout-tests-repeat-failures" failed to generate any list of failures or flakies and returned an error code.'
+        expected_infrastructure_error = 'The step "layout-tests-repeat-failures-without-change" was interrumped because it reached the timeout.'
         self.expect_outcome(result=RETRY, state_string=f'Unexpected infrastructure issue: {expected_infrastructure_error}\nRetrying build [retry count is 0 of 3] (retry)')
         step_result = self.run_step()
         self.assertEqual(len(self._emails_list), 1)
@@ -3605,9 +3500,6 @@ class TestAnalyzeLayoutTestsResultsRedTree(BuildStepMixinAdditions, unittest.Tes
         self.configureCommonProperties()
         self.setProperty('first_run_failures', ["test/failure1.html", "test/failure2.html", "test/pre-existent/failure.html", "test/pre-existent/flaky.html"])
         self.setProperty('first_run_flakies', ["test/flaky1.html", "test/flaky2.html"])
-        self.setProperty('with_change_repeat_failures_results_nonflaky_failures', ["test/failure1.html", "test/failure2.html"])
-        self.setProperty('with_change_repeat_failures_results_flakies', [])
-        self.setProperty('with_change_repeat_failures_retcode', FAILURE)
         self.setProperty('without_change_repeat_failures_results_nonflaky_failures', [])
         self.setProperty('without_change_repeat_failures_results_flakies', [])
         self.setProperty('without_change_repeat_failures_retcode', FAILURE)
@@ -3623,7 +3515,6 @@ class TestAnalyzeLayoutTestsResultsRedTree(BuildStepMixinAdditions, unittest.Tes
         self.configureCommonProperties()
         self.setProperty('first_run_failures', ["test/failure1.html", "test/failure2.html", "test/pre-existent/failure.html", "test/pre-existent/flaky.html"])
         self.setProperty('first_run_flakies', ["test/flaky1.html", "test/flaky2.html"])
-        self.setProperty('with_change_repeat_failures_timedout', True)
         self.setProperty('without_change_repeat_failures_timedout', True)
         expected_infrastructure_error = 'The step "layout-tests-repeat-failures-without-change" was interrumped because it reached the timeout.'
         self.expect_outcome(result=RETRY, state_string=f'Unexpected infrastructure issue: {expected_infrastructure_error}\nRetrying build [retry count is 0 of 3] (retry)')
@@ -3637,8 +3528,6 @@ class TestAnalyzeLayoutTestsResultsRedTree(BuildStepMixinAdditions, unittest.Tes
         self.configureCommonProperties()
         self.setProperty('first_run_failures', ["test/failure1.html", "test/failure2.html", "test/pre-existent/failure.html", "test/pre-existent/flaky.html"])
         self.setProperty('first_run_flakies', ["test/flaky1.html", "test/flaky2.html"])
-        self.setProperty('with_change_repeat_failures_results_nonflaky_failures', ["test/failure1.html", "test/pre-existent/failure.html", "test/pre-existent/flaky.html"])
-        self.setProperty('with_change_repeat_failures_results_flakies', ["test/failure2.html"])
         self.setProperty('without_change_repeat_failures_timedout', True)
         expected_infrastructure_error = 'The step "layout-tests-repeat-failures-without-change" was interrumped because it reached the timeout.'
         self.expect_outcome(result=RETRY, state_string=f'Unexpected infrastructure issue: {expected_infrastructure_error}\nRetrying build [retry count is 0 of 3] (retry)')
@@ -3652,8 +3541,6 @@ class TestAnalyzeLayoutTestsResultsRedTree(BuildStepMixinAdditions, unittest.Tes
         self.configureCommonProperties()
         self.setProperty('first_run_failures', ["test/failure1.html", "test/failure2.html", "test/pre-existent/failure.html", "test/pre-existent/flaky.html"])
         self.setProperty('first_run_flakies', ["test/flaky1.html", "test/flaky2.html"])
-        self.setProperty('with_change_repeat_failures_results_nonflaky_failures', ["test/failure1.html", "test/pre-existent/failure.html", "test/pre-existent/flaky.html"])
-        self.setProperty('with_change_repeat_failures_results_flakies', ["test/failure2.html"])
         self.setProperty('without_change_repeat_failures_timedout', True)
         self.setProperty('retry_count', 2)
         expected_infrastructure_error = 'The step "layout-tests-repeat-failures-without-change" was interrumped because it reached the timeout.'
@@ -3668,8 +3555,6 @@ class TestAnalyzeLayoutTestsResultsRedTree(BuildStepMixinAdditions, unittest.Tes
         self.configureCommonProperties()
         self.setProperty('first_run_failures', ["test/failure1.html", "test/failure2.html", "test/pre-existent/failure.html", "test/pre-existent/flaky.html"])
         self.setProperty('first_run_flakies', ["test/flaky1.html", "test/flaky2.html"])
-        self.setProperty('with_change_repeat_failures_results_nonflaky_failures', ["test/failure1.html", "test/pre-existent/failure.html", "test/pre-existent/flaky.html"])
-        self.setProperty('with_change_repeat_failures_results_flakies', ["test/failure2.html"])
         self.setProperty('without_change_repeat_failures_timedout', True)
         self.setProperty('retry_count', 3)
         expected_infrastructure_error = 'The step "layout-tests-repeat-failures-without-change" was interrumped because it reached the timeout.'
@@ -5746,6 +5631,40 @@ All tests successfully passed!
         self.expect_outcome(result=SUCCESS, state_string='run-api-tests-without-change')
         return self.run_step()
 
+    def test_special_characters_in_test_name(self):
+        self.setup_step(RunAPITestsWithoutChange())
+        self.setProperty('fullPlatform', 'mac-catalina')
+        self.setProperty('platform', 'mac')
+        self.setProperty('configuration', 'release')
+        self.setProperty('buildername', 'API-Tests-macOS-EWS')
+        self.setProperty('buildnumber', '11525')
+        self.setProperty('workername', 'ews155')
+        self.setProperty('first_run_failures', ['suite.test1(foo:)', 'suite.test2'])
+        self.setProperty('second_run_failures', ['suite.test1(foo:)', 'suite.test3'])
+
+        self.expectRemoteCommands(
+            ExpectShell(workdir='wkdir',
+                        log_environ=False,
+                        command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', f'python3 Tools/Scripts/run-api-tests --timestamps --no-build --release --verbose --json-output={self.jsonFileName} \'suite.test1(foo:)\' suite.test2 suite.test3 > logs.txt 2>&1 ; ret=$? ; grep "Ran " logs.txt ; exit $ret'],
+                        logfiles={'json': self.jsonFileName},
+                        timeout=3 * 60 * 60
+                        )
+            .log('stdio', stdout='''...
+worker/0 TestWTF.WTF_Variant.OperatorAmpersand Passed
+worker/0 TestWTF.WTF_Variant.Ref Passed
+worker/0 TestWTF.WTF_Variant.RefPtr Passed
+worker/0 TestWTF.WTF_Variant.RetainPtr Passed
+worker/0 TestWTF.WTF_Variant.VisitorUsingMakeVisitor Passed
+worker/0 TestWTF.WTF_Variant.VisitorUsingSwitchOn Passed
+Ran 1888 tests of 1888 with 1888 successful
+------------------------------
+All tests successfully passed!
+''')
+            .exit(0),
+        )
+        self.expect_outcome(result=SUCCESS, state_string='run-api-tests-without-change')
+        return self.run_step()
+
     def test_one_failure(self):
         self.setup_step(RunAPITestsWithoutChange())
         self.setProperty('fullPlatform', 'mac-catalina')
@@ -6071,12 +5990,7 @@ class TestPrintConfiguration(BuildStepMixinAdditions, unittest.TestCase):
     def tearDown(self):
         return self.tear_down_test_build_step()
 
-    def test_success_mac(self):
-        self.setup_step(PrintConfiguration())
-        self.setProperty('buildername', 'macOS-Sequoia-Release-WK2-Tests-EWS')
-        self.setProperty('platform', 'mac-sequoia')
-
-        self.expectRemoteCommands(
+    mac_remote_commands = [
             ExpectShell(command=['hostname'], workdir='wkdir', timeout=60, log_environ=False).exit(0)
             .log('stdio', stdout='ews150.apple.com'),
             ExpectShell(command=['df', '-hl'], workdir='wkdir', timeout=60, log_environ=False).exit(0)
@@ -6087,39 +6001,35 @@ class TestPrintConfiguration(BuildStepMixinAdditions, unittest.TestCase):
             ExpectShell(command=['date'], workdir='wkdir', timeout=60, log_environ=False).exit(0)
             .log('stdio', stdout='Tue Apr  9 15:30:52 PDT 2019'),
             ExpectShell(command=['sw_vers'], workdir='wkdir', timeout=60, log_environ=False).exit(0)
-            .log('stdio', stdout='''ProductName:	macOS
-ProductVersion:	15.0
-BuildVersion:	24A335'''),
+            .log('stdio', stdout='''\
+ProductName:		macOS
+ProductVersion:		15.7.3
+BuildVersion:		24G419
+'''),
             ExpectShell(command=['system_profiler', 'SPSoftwareDataType', 'SPHardwareDataType'], workdir='wkdir', timeout=60, log_environ=False).exit(0)
             .log('stdio', stdout='Configuration version: Software: System Software Overview: System Version: macOS 11.4 (20F71) Kernel Version: Darwin 20.5.0 Boot Volume: Macintosh HD Boot Mode: Normal Computer Name: bot1020 User Name: WebKit Build Worker (buildbot) Secure Virtual Memory: Enabled System Integrity Protection: Enabled Time since boot: 27 seconds Hardware: Hardware Overview: Model Name: Mac mini Model Identifier: Macmini8,1 Processor Name: 6-Core Intel Core i7 Processor Speed: 3.2 GHz Number of Processors: 1 Total Number of Cores: 6 L2 Cache (per Core): 256 KB L3 Cache: 12 MB Hyper-Threading Technology: Enabled Memory: 32 GB System Firmware Version: 1554.120.19.0.0 (iBridge: 18.16.14663.0.0,0) Serial Number (system): C07DXXXXXXXX Hardware UUID: F724DE6E-706A-5A54-8D16-000000000000 Provisioning UDID: E724DE6E-006A-5A54-8D16-000000000000 Activation Lock Status: Disabled Xcode 12.5 Build version 12E262'),
             ExpectShell(command=['cat', '/usr/share/zoneinfo/+VERSION'], workdir='wkdir', timeout=60, log_environ=False).exit(0),
             ExpectShell(command=['xcodebuild', '-sdk', '-version'], workdir='wkdir', timeout=60, log_environ=False)
-            .log('stdio', stdout='''MacOSX15.sdk - macOS 15.0 (macosx15.0)
-SDKVersion: 15.0
-Path: /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX15.sdk
-PlatformVersion: 15.0
+            .log('stdio', stdout='''\
+MacOSX26.2.sdk - macOS 26.2 (macosx26.2)
+SDKVersion: 26.2
+Path: /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX26.2.sdk
+PlatformVersion: 26.2
 PlatformPath: /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform
-BuildID: E7931D9A-726E-11EF-B57C-DCEFEEF80074
-ProductBuildVersion: 24A336
-ProductCopyright: 1983-2024 Apple Inc.
+BuildID: 05A94E40-D000-11F0-8431-777054EDFE1B
+ProductBuildVersion: 25C57
+ProductCopyright: 1983-2025 Apple Inc.
 ProductName: macOS
-ProductUserVisibleVersion: 15.0
-ProductVersion: 15.0
-iOSSupportVersion: 18.0
+ProductUserVisibleVersion: 26.2
+ProductVersion: 26.2
+iOSSupportVersion: 26.2
 
-Xcode 16.0
-Build version 16A242d''')
+Xcode 26.2
+Build version 17C52''')
             .exit(0),
-        )
-        self.expect_outcome(result=SUCCESS, state_string='OS: Sequoia (15.0), Xcode: 16.0')
-        return self.run_step()
+    ]
 
-    def test_success_ios_simulator(self):
-        self.setup_step(PrintConfiguration())
-        self.setProperty('buildername', 'Apple-iOS-17-Simulator-Release-WK2-Tests')
-        self.setProperty('platform', 'ios-simulator-17')
-
-        self.expectRemoteCommands(
+    ios_remote_commands = [
             ExpectShell(command=['hostname'], workdir='wkdir', timeout=60, log_environ=False).exit(0)
             .log('stdio', stdout='ews152.apple.com'),
             ExpectShell(command=['df', '-hl'], workdir='wkdir', timeout=60, log_environ=False).exit(0)
@@ -6151,9 +6061,70 @@ ProductVersion: 17.5
 Xcode 15.4
 Build version 15F31d''')
             .exit(0),
-        )
+    ]
+
+    def test_success_mac(self):
+        self.setup_step(PrintConfiguration())
+        self.setProperty('buildername', 'macOS-Sequoia-Release-WK2-Tests-EWS')
+        self.setProperty('platform', 'mac-sequoia')
+
+        self.expectRemoteCommands(*self.mac_remote_commands)
+        self.expect_outcome(result=SUCCESS, state_string='OS: Sequoia (15.7.3), Xcode: 26.2')
+        return self.run_step()
+
+    @defer.inlineCallbacks
+    def test_failure_deployment_target_different_major_version(self):
+        self.setup_step(PrintConfiguration())
+        self.setProperty('buildername', 'macOS-Sequoia-Release-WK2-Tests')
+        self.setProperty('platform', 'mac-sequoia')
+        self.setProperty('deployment_target_builder', '14.0')
+
+        self.expectRemoteCommands(*self.mac_remote_commands)
+
+        # Configuration step will have completed successfully but stopped the
+        # build with a cancellation text.
+        self.expect_outcome(result=SUCCESS, state_string='OS: Sequoia (15.7.3), Xcode: 26.2')
+        rc = yield self.run_step()
+        self.assertEqual(self.build.results, FAILURE)
+        self.assertIn('Error: Builder deploys to 14.0, but this machine is running 15.7.3', self.build.text)
+        return rc
+
+    def test_success_deployment_target_earlier_minor_release(self):
+        self.setup_step(PrintConfiguration())
+        self.setProperty('buildername', 'macOS-Sequoia-Release-WK2-Tests')
+        self.setProperty('platform', 'mac-sequoia')
+        self.setProperty('deployment_target_builder', '15.4')
+
+        self.expectRemoteCommands(*self.mac_remote_commands)
+        self.expect_outcome(result=SUCCESS, state_string='OS: Sequoia (15.7.3), Xcode: 26.2')
+        return self.run_step()
+
+    def test_success_ios_simulator(self):
+        self.setup_step(PrintConfiguration())
+        self.setProperty('buildername', 'Apple-iOS-17-Simulator-Release-WK2-Tests')
+        self.setProperty('platform', 'ios-simulator-17')
+
+        self.expectRemoteCommands(*self.ios_remote_commands)
         self.expect_outcome(result=SUCCESS, state_string='OS: Sonoma (14.5), Xcode: 15.4')
         return self.run_step()
+
+    @defer.inlineCallbacks
+    def test_failure_ios_version_mismatch(self):
+        self.setup_step(PrintConfiguration())
+        self.setProperty('buildername', 'Apple-iOS-17-Simulator-Release-WK2-Tests')
+        self.setProperty('platform', 'ios-simulator-17')
+        self.setProperty('os_version_builder', '26.0')
+        self.setProperty('xcode_version_builder', '26.0')
+
+        self.expectRemoteCommands(*self.ios_remote_commands)
+
+        # Configuration step will have completed successfully but stopped the
+        # build with a cancellation text.
+        self.expect_outcome(result=SUCCESS, state_string='OS: Sonoma (14.5), Xcode: 15.4')
+        rc = yield self.run_step()
+        self.assertEqual(self.build.results, FAILURE)
+        self.assertIn('Error: OS/SDK version mismatch, please inform an admin.', self.build.text)
+        return rc
 
     def test_success_webkitpy(self):
         self.setup_step(PrintConfiguration())
@@ -9817,7 +9788,7 @@ class TestBuildSwift(BuildStepMixinAdditions, unittest.TestCase):
 
 class TestScanBuild(BuildStepMixinAdditions, unittest.TestCase):
     WORK_DIR = 'wkdir'
-    EXPECTED_BUILD_COMMAND = ['/bin/bash', '--posix', '-o', 'pipefail', '-c', f'Tools/Scripts/build-and-analyze --output-dir wkdir/build/{SCAN_BUILD_OUTPUT_DIR} --configuration release --only-smart-pointers --analyzer-path=wkdir/llvm-project/build/bin/clang --preprocessor-additions=CLANG_WEBKIT_BRANCH=1 --scan-build-path=../llvm-project/clang/tools/scan-build/bin/scan-build --sdkroot=macosx 2>&1 | python3 Tools/Scripts/filter-test-logs scan-build --output build-log.txt']
+    EXPECTED_BUILD_COMMAND = ['/bin/bash', '--posix', '-o', 'pipefail', '-c', f'Tools/Scripts/build-and-analyze --output-dir wkdir/build/{SCAN_BUILD_OUTPUT_DIR} --configuration release --only-smart-pointers --toolchains=org.webkit.swift --swift-conditions=SWIFT_WEBKIT_TOOLCHAIN --scan-build-path=../llvm-project/clang/tools/scan-build/bin/scan-build --sdkroot=macosx 2>&1 | python3 Tools/Scripts/filter-test-logs scan-build --output build-log.txt']
     EXPECTED_IOS_BUILD_COMMAND = ['/bin/bash', '--posix', '-o', 'pipefail', '-c', f'Tools/Scripts/build-and-analyze --output-dir wkdir/build/{SCAN_BUILD_OUTPUT_DIR} --configuration release --only-smart-pointers --toolchains=org.webkit.swift --swift-conditions=SWIFT_WEBKIT_TOOLCHAIN --scan-build-path=../llvm-project/clang/tools/scan-build/bin/scan-build --sdkroot=iphonesimulator 2>&1 | python3 Tools/Scripts/filter-test-logs scan-build --output build-log.txt']
 
     def setUp(self):
@@ -9830,7 +9801,7 @@ class TestScanBuild(BuildStepMixinAdditions, unittest.TestCase):
         self.setup_step(ScanBuild())
         self.setProperty('configuration', 'release')
         self.setProperty('builddir', self.WORK_DIR)
-        self.setProperty('fullPlatform', 'mac')
+        self.setProperty('fullPlatform', 'mac-tahoe')
         self.setProperty('architecture', 'arm64')
 
     @expectedFailure
@@ -9853,7 +9824,7 @@ class TestScanBuild(BuildStepMixinAdditions, unittest.TestCase):
         self.expect_outcome(result=FAILURE, state_string='Failed to build and analyze WebKit')
         rc = self.run_step()
         expected_steps = [
-            GenerateS3URL('mac-arm64-release-scan-build', extension='txt', content_type='text/plain'),
+            GenerateS3URL('mac-tahoe-arm64-release-scan-build', extension='txt', content_type='text/plain'),
             UploadFileToS3('build-log.txt', links={'scan-build': 'Full build log'}, content_type='text/plain'),
             ValidateChange(verifyBugClosed=False, addURLs=False),
             RevertAppliedChanges(exclude=['new*', 'scan-build-output*']),
@@ -9941,32 +9912,10 @@ class TestScanBuild(BuildStepMixinAdditions, unittest.TestCase):
         self.expect_outcome(result=SUCCESS, state_string='Found 0 issues')
         return self.run_step()
 
-    def test_success_mac_tahoe(self):
-        self.configureStep()
-        self.setProperty('fullPlatform', 'mac-tahoe')
-        next_steps = []
-        self.patch(self.build, 'addStepsAfterCurrentStep', lambda s: next_steps.extend(s))
-        expected_build_command = ['/bin/bash', '--posix', '-o', 'pipefail', '-c', f'Tools/Scripts/build-and-analyze --output-dir wkdir/build/{SCAN_BUILD_OUTPUT_DIR} --configuration release --only-smart-pointers --toolchains={SWIFT_TOOLCHAIN_BUNDLE_IDENTIFIER} --swift-conditions=SWIFT_WEBKIT_TOOLCHAIN --scan-build-path=../llvm-project/clang/tools/scan-build/bin/scan-build --sdkroot=macosx 2>&1 | python3 Tools/Scripts/filter-test-logs scan-build --output build-log.txt']
-        self.expectRemoteCommands(
-            ExpectShell(workdir=self.WORK_DIR,
-                        command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', f'/bin/rm -rf wkdir/build/{SCAN_BUILD_OUTPUT_DIR}'],
-                        log_environ=False,
-                        timeout=2 * 60 * 60)
-            .exit(0),
-            ExpectShell(workdir=self.WORK_DIR,
-                        command=expected_build_command,
-                        log_environ=False,
-                        timeout=2 * 60 * 60)
-            .log('stdio', stdout='ANALYZE SUCCEEDED No issues found.\n')
-            .exit(0)
-        )
-        self.expect_outcome(result=SUCCESS, state_string='Found 0 issues')
-        return self.run_step()
-
 
 class TestScanBuildWithoutChange(BuildStepMixinAdditions, unittest.TestCase):
     WORK_DIR = 'wkdir'
-    EXPECTED_BUILD_COMMAND = ['/bin/bash', '--posix', '-o', 'pipefail', '-c', f'Tools/Scripts/build-and-analyze --output-dir wkdir/build/{SCAN_BUILD_OUTPUT_DIR}-baseline --configuration release --only-smart-pointers --analyzer-path=wkdir/llvm-project/build/bin/clang --preprocessor-additions=CLANG_WEBKIT_BRANCH=1 --scan-build-path=../llvm-project/clang/tools/scan-build/bin/scan-build --sdkroot=macosx 2>&1 | python3 Tools/Scripts/filter-test-logs scan-build --output build-log.txt']
+    EXPECTED_BUILD_COMMAND = ['/bin/bash', '--posix', '-o', 'pipefail', '-c', f'Tools/Scripts/build-and-analyze --output-dir wkdir/build/{SCAN_BUILD_OUTPUT_DIR}-baseline --configuration release --only-smart-pointers --toolchains=org.webkit.swift --swift-conditions=SWIFT_WEBKIT_TOOLCHAIN --scan-build-path=../llvm-project/clang/tools/scan-build/bin/scan-build --sdkroot=macosx 2>&1 | python3 Tools/Scripts/filter-test-logs scan-build --output build-log.txt']
 
     def setUp(self):
         self.maxDiff = None
@@ -9980,7 +9929,7 @@ class TestScanBuildWithoutChange(BuildStepMixinAdditions, unittest.TestCase):
         self.setup_step(ScanBuildWithoutChange(analyze_safercpp_results=analyze_safercpp_results))
         self.setProperty('configuration', 'release')
         self.setProperty('builddir', self.WORK_DIR)
-        self.setProperty('fullPlatform', 'mac')
+        self.setProperty('fullPlatform', 'mac-tahoe')
         self.setProperty('architecture', 'arm64')
 
     @expectedFailure
@@ -10003,7 +9952,7 @@ class TestScanBuildWithoutChange(BuildStepMixinAdditions, unittest.TestCase):
         self.expect_outcome(result=FAILURE, state_string='Failed to build and analyze WebKit')
         rc = self.run_step()
         expected_steps = [
-            GenerateS3URL('mac-arm64-release-scan-build-without-change', extension='txt', content_type='text/plain'),
+            GenerateS3URL('mac-tahoe-arm64-release-scan-build-without-change', extension='txt', content_type='text/plain'),
             UploadFileToS3('build-log.txt', links={'scan-build-without-change': 'Full build log'}, content_type='text/plain'),
         ]
         self.assertEqual(expected_steps, next_steps)
@@ -10776,8 +10725,7 @@ class TestTrigger(BuildStepMixinAdditions, unittest.TestCase):
         self.assertIn('architecture', props)
         self.assertIn('codebase', props)
         self.assertIn('retry_count', props)
-        self.assertIn('os_version_builder', props)
-        self.assertIn('xcode_version_builder', props)
+        self.assertIn('deployment_target_builder', props)
         self.assertIn('ews_revision', props)
         self.assertIn('parent_buildnumber', props)
         self.assertIn('parent_builderid', props)

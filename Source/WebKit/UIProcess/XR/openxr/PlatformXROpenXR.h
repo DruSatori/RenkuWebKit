@@ -37,6 +37,9 @@ class GLDisplay;
 
 namespace WebKit {
 
+#if ENABLE(WEBXR_HIT_TEST)
+class OpenXRHitTestManager;
+#endif
 class OpenXRInput;
 class OpenXRLayer;
 class OpenXRSwapchain;
@@ -57,7 +60,7 @@ public:
     void endSessionIfExists(WebPageProxy&) override;
 
     void scheduleAnimationFrame(WebPageProxy&, std::optional<PlatformXR::RequestData>&&, PlatformXR::Device::RequestFrameCallback&& onFrameUpdateCallback) override;
-    void submitFrame(WebPageProxy&, Vector<XRDeviceLayer>&&) override;
+    void submitFrame(WebPageProxy&, Vector<PlatformXR::DeviceLayer>&&) override;
 
 #if ENABLE(WEBXR_HIT_TEST)
     void requestHitTestSource(WebPageProxy&, const PlatformXR::HitTestOptions&, CompletionHandler<void(WebCore::ExceptionOr<PlatformXR::HitTestSource>)>&&) override;
@@ -101,7 +104,7 @@ private:
 #endif
     PlatformXR::FrameData populateFrameData(Box<RenderState>);
     void beginFrame(Box<RenderState>);
-    void endFrame(Box<RenderState>, Vector<XRDeviceLayer>&&);
+    void endFrame(Box<RenderState>, Vector<PlatformXR::DeviceLayer>&&);
     void renderLoop(Box<RenderState>);
     XrEnvironmentBlendMode blendModeForSessionMode(Box<RenderState>) const;
 
@@ -137,6 +140,10 @@ private:
     XrSpace m_floorSpace { XR_NULL_HANDLE };
 
     PlatformXR::LayerHandle m_nextLayerHandle { 1 };
+
+#if ENABLE(WEBXR_HIT_TEST)
+    std::unique_ptr<OpenXRHitTestManager> m_hitTestManager;
+#endif
 };
 
 } // namespace WebKit

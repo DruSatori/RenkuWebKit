@@ -157,7 +157,8 @@ void HTMLProgressElement::appendShadowTreeForAutoAppearance(ShadowRoot& root)
     ScriptDisallowedScope::EventAllowedScope innerScope { innerElement };
     innerElement->setUserAgentPart(UserAgentParts::webkitProgressInnerElement());
     innerElement->setInlineStyleProperty(CSSPropertyAppearance, "inherit"_s);
-    innerElement->setInlineStyleProperty(CSSPropertyDisplay, "-internal-auto-base(inline-block, none) !important"_s);
+    innerElement->setInlineStyleProperty(CSSPropertyDisplay, "-internal-auto-base(inline-block, none)"_s, IsImportant::Yes);
+    ScriptDisallowedScope::EventAllowedScope rootScope { root };
     root.appendChild(innerElement);
 
     Ref barElement = HTMLDivElement::create(document);
@@ -182,7 +183,8 @@ void HTMLProgressElement::appendShadowTreeForBaseAppearance(ShadowRoot& root)
     ScriptDisallowedScope::EventAllowedScope trackScope { trackElement };
     trackElement->setUserAgentPart(UserAgentParts::sliderTrack());
     trackElement->setInlineStyleProperty(CSSPropertyAppearance, "inherit"_s);
-    trackElement->setInlineStyleProperty(CSSPropertyDisplay, "-internal-auto-base(none, inline-block) !important"_s);
+    trackElement->setInlineStyleProperty(CSSPropertyDisplay, "-internal-auto-base(none, inline-block)"_s, IsImportant::Yes);
+    ScriptDisallowedScope::EventAllowedScope rootScope { root };
     root.appendChild(trackElement);
 
     Ref fillElement = HTMLDivElement::create(document);

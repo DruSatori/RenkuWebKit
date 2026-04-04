@@ -124,6 +124,7 @@ public:
     virtual double zoomScale() const { notImplemented(); return 1; }
     virtual double minimumZoomScale() const { notImplemented(); return 1; }
     virtual double maximumZoomScale() const { notImplemented(); return 1; }
+    virtual bool enhancedWindowingEnabled() const { notImplemented(); return false; }
 
     // Viewports
 
@@ -217,6 +218,7 @@ public:
     // Touches
 
     virtual void touchDownAtPoint(long, long, long, JSValueRef) { notImplemented(); }
+    virtual void touchDownAtPointWithMajorRadius(long, long, float, float, JSValueRef) { notImplemented(); }
     virtual void liftUpAtPoint(long, long, long, JSValueRef) { notImplemented(); }
     virtual void singleTapAtPoint(long, long, JSValueRef) { notImplemented(); }
     virtual void singleTapAtPointWithModifiers(long, long, JSValueRef, JSValueRef) { notImplemented(); }

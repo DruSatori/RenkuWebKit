@@ -1,6 +1,6 @@
 module WebKit_Internal [system] {
     module AppKitSPI {
-        requires cplusplus20
+        requires objc
         header "../../Platform/spi/mac/AppKitSPI.h"
         export *
     }
@@ -74,6 +74,12 @@ module WebKit_Internal [system] {
     module WKTextSelectionController {
         requires cplusplus20
         header "../../UIProcess/mac/WKTextSelectionController.h"
+        export *
+    }
+
+    module WKPDFHUDView {
+        requires objc
+        header "../../UIProcess/PDF/WKPDFHUDView.h"
         export *
     }
 
@@ -309,6 +315,12 @@ module WebKit_Internal [system] {
         requires objc
     }
 
+    module WKTextEffectManager {
+        header "../../UIProcess/Cocoa/WKTextEffectManager.h"
+        export *
+        requires objc
+    }
+
     module WKPreferencesInternal {
         header "../../UIProcess/API/Cocoa/WKPreferencesInternal.h"
         export *
@@ -323,6 +335,12 @@ module WebKit_Internal [system] {
 
     module WKSeparatedImageView {
         header "../../UIProcess/Cocoa/Separated/WKSeparatedImageView.h"
+        export *
+        requires objc
+    }
+
+    module WKStageModeOrbitSimulator {
+        header "../../Shared/Model/WKStageModeOrbitSimulator.h"
         export *
         requires objc
     }

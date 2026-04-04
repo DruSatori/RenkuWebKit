@@ -28,7 +28,7 @@
 
 #include "CommonCryptoDERUtilities.h"
 #include "JsonWebKey.h"
-#include <pal/PALSwift.h>
+#include <pal/crypto/CryptoTypes.h>
 #include <wtf/text/Base64.h>
 
 namespace WebCore {
@@ -97,77 +97,33 @@ bool CryptoKeyEC::platformSupportedCurve(NamedCurve curve)
     return curve == NamedCurve::P256 || curve == NamedCurve::P384 || curve == NamedCurve::P521;
 }
 
-#if !defined(CLANG_WEBKIT_BRANCH)
-
-static pal::ECCurve namedCurveToCryptoKitCurve(CryptoKeyEC::NamedCurve curve)
-{
-    switch (curve) {
-    case CryptoKeyEC::NamedCurve::P256:
-        return pal::ECCurve::p256();
-    case CryptoKeyEC::NamedCurve::P384:
-        return pal::ECCurve::p384();
-    case CryptoKeyEC::NamedCurve::P521:
-        return pal::ECCurve::p521();
-    }
-
-    ASSERT_NOT_REACHED();
-    return pal::ECCurve::p256();
-}
-static PlatformECKeyContainer toPlatformKey(pal::ECKey key)
-{
-    return makeUniqueRefWithoutFastMallocCheck<pal::ECKey>(key);
-}
-
-#endif
-
 std::optional<CryptoKeyPair> CryptoKeyEC::platformGeneratePair(CryptoAlgorithmIdentifier identifier, NamedCurve curve, bool extractable, CryptoKeyUsageBitmap usages)
 {
-#if !defined(CLANG_WEBKIT_BRANCH)
-    auto privateKey = CryptoKeyEC::create(identifier, curve, CryptoKeyType::Private, toPlatformKey(pal::ECKey::init(namedCurveToCryptoKitCurve(curve))), extractable, usages);
-    auto publicKey = CryptoKeyEC::create(identifier, curve, CryptoKeyType::Public, toPlatformKey(privateKey->platformKey()->toPub()), true, usages);
+    Ref privateKey = CryptoKeyEC::create(identifier, curve, CryptoKeyType::Private, PAL::Crypto::PlatformECKey(curve), extractable, usages);
+    Ref publicKey = CryptoKeyEC::create(identifier, curve, CryptoKeyType::Public, privateKey->platformKey().toPub(), true, usages);
     return CryptoKeyPair { WTF::move(publicKey), WTF::move(privateKey) };
-#else
-    UNUSED_PARAM(identifier);
-    UNUSED_PARAM(curve);
-    UNUSED_PARAM(extractable);
-    UNUSED_PARAM(usages);
-    RELEASE_ASSERT_NOT_REACHED_WITH_MESSAGE("CLANG_WEBKIT_BRANCH");
-#endif
 }
 
 RefPtr<CryptoKeyEC> CryptoKeyEC::platformImportRaw(CryptoAlgorithmIdentifier identifier, NamedCurve curve, Vector<uint8_t>&& keyData, bool extractable, CryptoKeyUsageBitmap usages)
 {
-#if !defined(CLANG_WEBKIT_BRANCH)
     if (!doesUncompressedPointMatchNamedCurve(curve, keyData.size()))
         return nullptr;
 
-    auto rv = pal::ECKey::importX963Pub(keyData.span(), namedCurveToCryptoKitCurve(curve));
-    if (!rv.getErrorCode().isSuccess() || !rv.getKey())
+    auto rv = PAL::Crypto::PlatformECKey::importX963Pub(keyData.span(), curve);
+    if (!rv)
         return nullptr;
-    return create(identifier, curve, CryptoKeyType::Public, toPlatformKey(rv.getKey().get()), extractable, usages);
-#else
-    UNUSED_PARAM(identifier);
-    UNUSED_PARAM(curve);
-    UNUSED_PARAM(keyData);
-    UNUSED_PARAM(extractable);
-    UNUSED_PARAM(usages);
-    RELEASE_ASSERT_NOT_REACHED_WITH_MESSAGE("CLANG_WEBKIT_BRANCH");
-#endif
+    return create(identifier, curve, CryptoKeyType::Public, WTF::move(*rv), extractable, usages);
 }
 
 Vector<uint8_t> CryptoKeyEC::platformExportRaw() const
 {
-#if !defined(CLANG_WEBKIT_BRANCH)
     size_t expectedSize = 2 * keySizeInBytes() + 1; // Per Section 2.3.4 of http://www.secg.org/sec1-v2.pdf
-    auto rv = platformKey()->exportX963Pub();
-    if (rv.errorCode != Cpp::ErrorCodes::Success)
+    auto rv = platformKey().exportX963Pub();
+    if (rv.errorCode != PAL::Crypto::Error::Success)
         return { };
     if (rv.result.size() != expectedSize)
         return { };
     return WTF::move(rv.result);
-#else
-    RELEASE_ASSERT_NOT_REACHED_WITH_MESSAGE("CLANG_WEBKIT_BRANCH");
-#endif
 }
 
 RefPtr<CryptoKeyEC> CryptoKeyEC::platformImportJWKPublic(CryptoAlgorithmIdentifier identifier, NamedCurve curve, Vector<uint8_t>&& x, Vector<uint8_t>&& y, bool extractable, CryptoKeyUsageBitmap usages)
@@ -182,7 +138,6 @@ RefPtr<CryptoKeyEC> CryptoKeyEC::platformImportJWKPublic(CryptoAlgorithmIdentifi
 
 RefPtr<CryptoKeyEC> CryptoKeyEC::platformImportJWKPrivate(CryptoAlgorithmIdentifier identifier, NamedCurve curve, Vector<uint8_t>&& x, Vector<uint8_t>&& y, Vector<uint8_t>&& d, bool extractable, CryptoKeyUsageBitmap usages)
 {
-#if !defined(CLANG_WEBKIT_BRANCH)
     if (!doesFieldElementMatchNamedCurve(curve, x.size()) || !doesFieldElementMatchNamedCurve(curve, y.size()) || !doesFieldElementMatchNamedCurve(curve, d.size()))
         return nullptr;
 
@@ -194,25 +149,14 @@ RefPtr<CryptoKeyEC> CryptoKeyEC::platformImportJWKPrivate(CryptoAlgorithmIdentif
     binaryInput.appendVector(y);
     binaryInput.appendVector(d);
 
-    auto rv = pal::ECKey::importX963Private(binaryInput.span(), namedCurveToCryptoKitCurve(curve));
-    if (!rv.getErrorCode().isSuccess() || !rv.getKey())
+    auto rv = PAL::Crypto::PlatformECKey::importX963Private(binaryInput.span(), curve);
+    if (!rv)
         return nullptr;
-    return create(identifier, curve, CryptoKeyType::Private, toPlatformKey(rv.getKey().get()), extractable, usages);
-#else
-    UNUSED_PARAM(identifier);
-    UNUSED_PARAM(curve);
-    UNUSED_PARAM(x);
-    UNUSED_PARAM(y);
-    UNUSED_PARAM(d);
-    UNUSED_PARAM(extractable);
-    UNUSED_PARAM(usages);
-    RELEASE_ASSERT_NOT_REACHED_WITH_MESSAGE("CLANG_WEBKIT_BRANCH");
-#endif
+    return create(identifier, curve, CryptoKeyType::Private, WTF::move(*rv), extractable, usages);
 }
 
 bool CryptoKeyEC::platformAddFieldElements(JsonWebKey& jwk) const
 {
-#if !defined(CLANG_WEBKIT_BRANCH)
     size_t keySizeInBytes = this->keySizeInBytes();
     size_t publicKeySize = keySizeInBytes * 2 + 1; // 04 + X + Y per Section 2.3.4 of http://www.secg.org/sec1-v2.pdf
     size_t privateKeySize = keySizeInBytes * 3 + 1; // 04 + X + Y + D
@@ -220,15 +164,15 @@ bool CryptoKeyEC::platformAddFieldElements(JsonWebKey& jwk) const
     Vector<uint8_t> result(privateKeySize);
     switch (type()) {
     case CryptoKeyType::Public: {
-        auto rv = platformKey()->exportX963Pub();
-        if (rv.errorCode != Cpp::ErrorCodes::Success)
+        auto rv = platformKey().exportX963Pub();
+        if (rv.errorCode != PAL::Crypto::Error::Success)
             return false;
         result = WTF::move(rv.result);
         break;
     }
     case CryptoKeyType::Private: {
-        auto rv = platformKey()->exportX963Private();
-        if (rv.errorCode != Cpp::ErrorCodes::Success)
+        auto rv = platformKey().exportX963Private();
+        if (rv.errorCode != PAL::Crypto::Error::Success)
             return false;
         result = WTF::move(rv.result);
         break;
@@ -244,13 +188,8 @@ bool CryptoKeyEC::platformAddFieldElements(JsonWebKey& jwk) const
     if (result.size() > publicKeySize)
         jwk.d = base64URLEncodeToString(result.subspan(publicKeySize, keySizeInBytes));
     return true;
-#else
-    UNUSED_PARAM(jwk);
-    RELEASE_ASSERT_NOT_REACHED_WITH_MESSAGE("CLANG_WEBKIT_BRANCH");
-#endif
 }
 
-#if !defined(CLANG_WEBKIT_BRANCH)
 static std::span<const uint8_t> getOID(CryptoKeyEC::NamedCurve curve)
 {
     switch (curve) {
@@ -262,7 +201,6 @@ static std::span<const uint8_t> getOID(CryptoKeyEC::NamedCurve curve)
         return Secp521r1;
     }
 }
-#endif
 
 // Per https://www.ietf.org/rfc/rfc5280.txt
 // SubjectPublicKeyInfo ::= SEQUENCE { algorithm AlgorithmIdentifier, subjectPublicKey BIT STRING }
@@ -274,7 +212,6 @@ static std::span<const uint8_t> getOID(CryptoKeyEC::NamedCurve curve)
 // secp521r1 OBJECT IDENTIFIER      ::= { iso(1) identified-organization(3) certicom(132) curve(0) 35 }
 RefPtr<CryptoKeyEC> CryptoKeyEC::platformImportSpki(CryptoAlgorithmIdentifier identifier, NamedCurve curve, Vector<uint8_t>&& keyData, bool extractable, CryptoKeyUsageBitmap usages)
 {
-#if !defined(CLANG_WEBKIT_BRANCH)
     // The following is a loose check on the provided SPKI key, it aims to extract AlgorithmIdentifier, ECParameters, and Key.
     // Once the underlying crypto library is updated to accept SPKI EC Key, we should remove this hack.
     // <rdar://problem/30987628>
@@ -303,29 +240,20 @@ RefPtr<CryptoKeyEC> CryptoKeyEC::platformImportSpki(CryptoAlgorithmIdentifier id
         return platformImportRaw(identifier, curve, Vector<uint8_t>(keyData.subspan(index, keyData.size() - index)), extractable, usages);
 
     // CryptoKit can read pure compressed so no need for index++ here.
-    auto rv = pal::ECKey::importCompressedPub(keyData.subspan(index, keyData.size() - index), namedCurveToCryptoKitCurve(curve));
-    if (!rv.getErrorCode().isSuccess() || !rv.getKey())
+    auto rv = PAL::Crypto::PlatformECKey::importCompressedPub(keyData.subspan(index, keyData.size() - index), curve);
+    if (!rv)
         return nullptr;
-    return create(identifier, curve, CryptoKeyType::Public, toPlatformKey(rv.getKey().get()), extractable, usages);
-#else
-    UNUSED_PARAM(identifier);
-    UNUSED_PARAM(curve);
-    UNUSED_PARAM(keyData);
-    UNUSED_PARAM(extractable);
-    UNUSED_PARAM(usages);
-    RELEASE_ASSERT_NOT_REACHED_WITH_MESSAGE("CLANG_WEBKIT_BRANCH");
-#endif
+    return create(identifier, curve, CryptoKeyType::Public, WTF::move(*rv), extractable, usages);
 }
 
 Vector<uint8_t> CryptoKeyEC::platformExportSpki() const
 {
-#if !defined(CLANG_WEBKIT_BRANCH)
     size_t expectedKeySize = 2 * keySizeInBytes() + 1; // Per Section 2.3.4 of http://www.secg.org/sec1-v2.pdf
     Vector<uint8_t> keyBytes(expectedKeySize);
     size_t keySize = keyBytes.size();
 
-    auto rv = platformKey()->exportX963Pub();
-    if (rv.errorCode != Cpp::ErrorCodes::Success)
+    auto rv = platformKey().exportX963Pub();
+    if (rv.errorCode != PAL::Crypto::Error::Success)
         return { };
     if (rv.result.size() != expectedKeySize)
         return { };
@@ -354,9 +282,6 @@ Vector<uint8_t> CryptoKeyEC::platformExportSpki() const
     result.appendVector(keyBytes);
 
     return result;
-#else
-    RELEASE_ASSERT_NOT_REACHED_WITH_MESSAGE("CLANG_WEBKIT_BRANCH");
-#endif
 }
 
 // Per https://www.ietf.org/rfc/rfc5208.txt
@@ -366,7 +291,6 @@ Vector<uint8_t> CryptoKeyEC::platformExportSpki() const
 // OpenSSL uses custom ECParameters. We follow OpenSSL as a compatibility concern.
 RefPtr<CryptoKeyEC> CryptoKeyEC::platformImportPkcs8(CryptoAlgorithmIdentifier identifier, NamedCurve curve, Vector<uint8_t>&& keyData, bool extractable, CryptoKeyUsageBitmap usages)
 {
-#if !defined(CLANG_WEBKIT_BRANCH)
     // The following is a loose check on the provided PKCS8 key, it aims to extract AlgorithmIdentifier, ECParameters, and Key.
     // Once the underlying crypto library is updated to accept PKCS8 EC Key, we should remove this hack.
     // <rdar://problem/30987628>
@@ -416,29 +340,20 @@ RefPtr<CryptoKeyEC> CryptoKeyEC::platformImportPkcs8(CryptoAlgorithmIdentifier i
         return nullptr;
     keyBinary.append(keyData.subspan(privateKeyPos, privateKeySize));
 
-    auto rv = pal::ECKey::importX963Private(keyBinary.span(), namedCurveToCryptoKitCurve(curve));
-    if (!rv.getErrorCode().isSuccess() || !rv.getKey())
+    auto rv = PAL::Crypto::PlatformECKey::importX963Private(keyBinary.span(), curve);
+    if (!rv)
         return nullptr;
-    return create(identifier, curve, CryptoKeyType::Private, toPlatformKey(rv.getKey().get()), extractable, usages);
-#else
-    UNUSED_PARAM(identifier);
-    UNUSED_PARAM(curve);
-    UNUSED_PARAM(keyData);
-    UNUSED_PARAM(extractable);
-    UNUSED_PARAM(usages);
-    RELEASE_ASSERT_NOT_REACHED_WITH_MESSAGE("CLANG_WEBKIT_BRANCH");
-#endif
+    return create(identifier, curve, CryptoKeyType::Private, WTF::move(*rv), extractable, usages);
 }
 
 Vector<uint8_t> CryptoKeyEC::platformExportPkcs8() const
 {
-#if !defined(CLANG_WEBKIT_BRANCH)
     size_t keySizeInBytes = this->keySizeInBytes();
     size_t expectedKeySize = keySizeInBytes * 3 + 1; // 04 + X + Y + D
     Vector<uint8_t> keyBytes(expectedKeySize);
 
-    auto rv = platformKey()->exportX963Private();
-    if (rv.errorCode != Cpp::ErrorCodes::Success)
+    auto rv = platformKey().exportX963Private();
+    if (rv.errorCode != PAL::Crypto::Error::Success)
         return { };
     if (rv.result.size() != expectedKeySize)
         return { };
@@ -485,9 +400,6 @@ Vector<uint8_t> CryptoKeyEC::platformExportPkcs8() const
     result.append(keyBytes.subspan(0, publicKeySize - 1));
 
     return result;
-#else
-    RELEASE_ASSERT_NOT_REACHED_WITH_MESSAGE("CLANG_WEBKIT_BRANCH");
-#endif
 }
 
 } // namespace WebCore

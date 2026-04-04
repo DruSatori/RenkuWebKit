@@ -81,6 +81,7 @@ list(APPEND WebKit_SOURCES
     UIProcess/Cocoa/XPCConnectionTerminationWatchdog.mm
 
     UIProcess/PDF/WKPDFHUDView.mm
+    UIProcess/PDF/WKPDFHUDView.swift
     UIProcess/PDF/WKPDFPageNumberIndicator.mm
 
     WebProcess/InjectedBundle/API/c/mac/WKBundlePageMac.mm
@@ -157,6 +158,7 @@ list(APPEND WebKit_PRIVATE_INCLUDE_DIRECTORIES
     "${WEBKIT_DIR}/WebProcess/WebPage/Cocoa"
     "${WEBKIT_DIR}/WebProcess/WebPage/RemoteLayerTree"
     "${WEBKIT_DIR}/WebProcess/WebPage/mac"
+    "${WEBKIT_DIR}/WebProcess/WebCoreSupport/cocoa"
     "${WEBKIT_DIR}/WebProcess/WebCoreSupport/mac"
     "${WEBKIT_DIR}/webpushd"
     "${WEBKITLEGACY_DIR}"

@@ -255,14 +255,6 @@ selectors = [
 requires = ["HAVE_UIKIT_SCROLLBAR_COLOR_SPI"]
 
 [[temporary-usage]]
-request = "rdar://164431329"
-cleanup = "rdar://164667890"
-selectors = [
-    { name = "buildMenuOfType:", class = "AVLegibleMediaOptionsMenuController" },
-]
-requires = ["HAVE_AVLEGIBLEMEDIAOPTIONSMENUCONTROLLER"]
-
-[[temporary-usage]]
 request = "rdar://165789536"
 cleanup = "rdar://165842824"
 selectors = [
@@ -308,3 +300,21 @@ selectors = [
     { name = "_lookToScrollGroupName", class = "UIScrollView" },
 ]
 requires = ["PLATFORM_VISION"]
+
+[[temporary-usage]]
+request = "rdar://165789536"
+cleanup = "rdar://173046822"
+selectors = [
+    { name = "cancelAllAnimations", class = "?" },
+    { name = "cancelAnimationForSuggestionWithUUID:", class = "?" },
+    { name = "startAnimationForSuggestionWithUUID:writingDirection:effectType:completion:", class = "?" },
+]
+requires = ["ENABLE_WRITING_TOOLS_TEXT_EFFECTS"]
+
+[[staging]]
+request = "rdar://171222829"
+selectors = [
+    { name = "setPresentingAppBundleID:", class = "?" },
+    { name = "setPresentingAppProcessIdentifier:", class = "?" },
+]
+requires = ["ENABLE_AIRPLAY_PICKER", "ENABLE_WIRELESS_PLAYBACK_MEDIA_PLAYER"]

@@ -752,69 +752,6 @@
     "imported/w3c/web-platform-tests/IndexedDB/database-names-by-origin.html": [
         "slow"
     ],
-    "imported/w3c/web-platform-tests/IndexedDB/idb-binary-key-roundtrip.htm": [
-        "slow"
-    ],
-    "imported/w3c/web-platform-tests/IndexedDB/idbcursor-continuePrimaryKey-exception-order.htm": [
-        "slow"
-    ],
-    "imported/w3c/web-platform-tests/IndexedDB/idbdatabase_createObjectStore10-1000ends.htm": [
-        "slow"
-    ],
-    "imported/w3c/web-platform-tests/IndexedDB/idbdatabase_createObjectStore8-parameters.htm": [
-        "slow"
-    ],
-    "imported/w3c/web-platform-tests/IndexedDB/idbindex-multientry-big.htm": [
-        "slow"
-    ],
-    "imported/w3c/web-platform-tests/IndexedDB/idbindex-rename.html": [
-        "slow"
-    ],
-    "imported/w3c/web-platform-tests/IndexedDB/idbobjectstore-rename-store.html": [
-        "slow"
-    ],
-    "imported/w3c/web-platform-tests/IndexedDB/interleaved-cursors-large.html": [
-        "slow"
-    ],
-    "imported/w3c/web-platform-tests/IndexedDB/interleaved-cursors-small.html": [
-        "slow"
-    ],
-    "imported/w3c/web-platform-tests/IndexedDB/key-conversion-exceptions.htm": [
-        "slow"
-    ],
-    "imported/w3c/web-platform-tests/IndexedDB/key_valid.html": [
-        "slow"
-    ],
-    "imported/w3c/web-platform-tests/IndexedDB/keypath_maxsize.htm": [
-        "slow"
-    ],
-    "imported/w3c/web-platform-tests/IndexedDB/large-requests-abort.html": [
-        "slow"
-    ],
-    "imported/w3c/web-platform-tests/IndexedDB/nested-cloning-basic.html": [
-        "slow"
-    ],
-    "imported/w3c/web-platform-tests/IndexedDB/nested-cloning-large-multiple.html": [
-        "slow"
-    ],
-    "imported/w3c/web-platform-tests/IndexedDB/nested-cloning-large.html": [
-        "slow"
-    ],
-    "imported/w3c/web-platform-tests/IndexedDB/nested-cloning-small.html": [
-        "slow"
-    ],
-    "imported/w3c/web-platform-tests/IndexedDB/parallel-cursors-upgrade.html": [
-        "slow"
-    ],
-    "imported/w3c/web-platform-tests/IndexedDB/request-abort-ordering.html": [
-        "slow"
-    ],
-    "imported/w3c/web-platform-tests/IndexedDB/request-event-ordering.html": [
-        "slow"
-    ],
-    "imported/w3c/web-platform-tests/IndexedDB/writer-starvation.htm": [
-        "slow"
-    ],
     "imported/w3c/web-platform-tests/XMLHttpRequest/progress-events-response-data-gzip.htm": [
         "slow"
     ],
@@ -1742,12 +1679,6 @@
     "imported/w3c/web-platform-tests/cookies/attributes/path.html": [
         "slow"
     ],
-    "imported/w3c/web-platform-tests/cookies/attributes/resources/domain-child.sub.html": [
-        "slow"
-    ],
-    "imported/w3c/web-platform-tests/cookies/attributes/resources/secure-non-secure-child.html": [
-        "slow"
-    ],
     "imported/w3c/web-platform-tests/cookies/attributes/secure-non-secure.html": [
         "slow"
     ],
@@ -1764,9 +1695,6 @@
         "slow"
     ],
     "imported/w3c/web-platform-tests/cookies/ordering/ordering.sub.html": [
-        "slow"
-    ],
-    "imported/w3c/web-platform-tests/cookies/ordering/resources/ordering-child.sub.html": [
         "slow"
     ],
     "imported/w3c/web-platform-tests/cookies/partitioned-cookies/partitioned-cookies-a-b-a-embed.tentative.https.html": [
@@ -1794,9 +1722,6 @@
         "slow"
     ],
     "imported/w3c/web-platform-tests/cookies/samesite-none-secure/cookies-without-samesite-must-be-secure.https.html": [
-        "slow"
-    ],
-    "imported/w3c/web-platform-tests/cookies/samesite-none-secure/cookies-without-samesite-must-be-secure.https.tentative.html": [
         "slow"
     ],
     "imported/w3c/web-platform-tests/cookies/samesite/fetch.https.html": [
@@ -1841,10 +1766,7 @@
     "imported/w3c/web-platform-tests/cookies/size/name-and-value.html": [
         "slow"
     ],
-    "imported/w3c/web-platform-tests/cookies/third-party-cookies/resources/third-party-cookies-cross-site-embed.html": [
-        "slow"
-    ],
-    "imported/w3c/web-platform-tests/cookies/third-party-cookies/resources/third-party-cookies-cross-site-window.html": [
+    "imported/w3c/web-platform-tests/cookies/third-party-cookies/third-party-cookie-heuristics.tentative.https.html": [
         "slow"
     ],
     "imported/w3c/web-platform-tests/cookies/third-party-cookies/third-party-cookies.tentative.https.html": [
@@ -2078,10 +2000,10 @@
     "imported/w3c/web-platform-tests/css/selectors/focus-visible-018-2.html": [
         "slow"
     ],
-    "imported/w3c/web-platform-tests/css/selectors/invalidation/media-loading-pseudo-classes-in-has.html": [
+    "imported/w3c/web-platform-tests/css/selectors/invalidation/media-loading-pseudo-classes-in-has.sub.html": [
         "slow"
     ],
-    "imported/w3c/web-platform-tests/css/selectors/media/media-loading-state.html": [
+    "imported/w3c/web-platform-tests/css/selectors/media/media-loading-state.sub.html": [
         "slow"
     ],
     "imported/w3c/web-platform-tests/custom-elements/ElementInternals-role.html": [
@@ -2241,6 +2163,102 @@
         "slow"
     ],
     "imported/w3c/web-platform-tests/editing/crashtests/insertparagraph-in-listitem-in-svg-followed-by-collapsible-spaces.html": [
+        "slow"
+    ],
+    "imported/w3c/web-platform-tests/editing/other/cloning-attributes-at-splitting-element.tentative.html": [
+        "slow"
+    ],
+    "imported/w3c/web-platform-tests/editing/other/copy-paste-in-styled-inline-editing-host.https.html": [
+        "slow"
+    ],
+    "imported/w3c/web-platform-tests/editing/other/delete-in-child-of-head.tentative.html": [
+        "slow"
+    ],
+    "imported/w3c/web-platform-tests/editing/other/delete-in-child-of-html.tentative.html": [
+        "slow"
+    ],
+    "imported/w3c/web-platform-tests/editing/other/delete-in-last-definition-list-item-when-parent-list-is-editing-host.html": [
+        "slow"
+    ],
+    "imported/w3c/web-platform-tests/editing/other/delete-in-last-list-item-when-parent-list-is-editing-host.html": [
+        "slow"
+    ],
+    "imported/w3c/web-platform-tests/editing/other/delete-without-unwrapping-first-line-of-child-block.html": [
+        "slow"
+    ],
+    "imported/w3c/web-platform-tests/editing/other/editing-around-select-element.tentative.html": [
+        "slow"
+    ],
+    "imported/w3c/web-platform-tests/editing/other/formatblock-preserving-selection.tentative.html": [
+        "slow"
+    ],
+    "imported/w3c/web-platform-tests/editing/other/indent-preserving-selection.tentative.html": [
+        "slow"
+    ],
+    "imported/w3c/web-platform-tests/editing/other/input-in-text-control-which-is-also-editing-host.tentative.html": [
+        "slow"
+    ],
+    "imported/w3c/web-platform-tests/editing/other/insert-list-preserving-selection.tentative.html": [
+        "slow"
+    ],
+    "imported/w3c/web-platform-tests/editing/other/insert-paragraph-in-void-element.tentative.html": [
+        "slow"
+    ],
+    "imported/w3c/web-platform-tests/editing/other/insert-text-in-void-element.tentative.html": [
+        "slow"
+    ],
+    "imported/w3c/web-platform-tests/editing/other/inserthtml-do-not-preserve-inline-styles.html": [
+        "slow"
+    ],
+    "imported/w3c/web-platform-tests/editing/other/insertlinebreak-with-white-space-style.tentative.html": [
+        "slow"
+    ],
+    "imported/w3c/web-platform-tests/editing/other/insertparagraph-in-child-of-head.tentative.html": [
+        "slow"
+    ],
+    "imported/w3c/web-platform-tests/editing/other/insertparagraph-in-child-of-html.tentative.html": [
+        "slow"
+    ],
+    "imported/w3c/web-platform-tests/editing/other/insertparagraph-in-editing-host-cannot-have-div.tentative.html": [
+        "slow"
+    ],
+    "imported/w3c/web-platform-tests/editing/other/insertparagraph-in-inline-editing-host.tentative.html": [
+        "slow"
+    ],
+    "imported/w3c/web-platform-tests/editing/other/insertparagraph-in-non-splittable-element.html": [
+        "slow"
+    ],
+    "imported/w3c/web-platform-tests/editing/other/insertparagraph-with-white-space-style.tentative.html": [
+        "slow"
+    ],
+    "imported/w3c/web-platform-tests/editing/other/join-different-white-space-style-left-line-and-right-paragraph.html": [
+        "slow"
+    ],
+    "imported/w3c/web-platform-tests/editing/other/join-different-white-space-style-left-paragraph-and-right-line.html": [
+        "slow"
+    ],
+    "imported/w3c/web-platform-tests/editing/other/join-different-white-space-style-paragraphs.html": [
+        "slow"
+    ],
+    "imported/w3c/web-platform-tests/editing/other/justify-preserving-selection.tentative.html": [
+        "slow"
+    ],
+    "imported/w3c/web-platform-tests/editing/other/keeping-attributes-at-joining-elements.tentative.html": [
+        "slow"
+    ],
+    "imported/w3c/web-platform-tests/editing/other/outdent-preserving-selection.tentative.html": [
+        "slow"
+    ],
+    "imported/w3c/web-platform-tests/editing/other/typing-around-link-element-after-joining-paragraphs.html": [
+        "slow"
+    ],
+    "imported/w3c/web-platform-tests/editing/other/typing-around-link-element-at-collapsed-selection.tentative.html": [
+        "slow"
+    ],
+    "imported/w3c/web-platform-tests/editing/other/typing-around-link-element-at-non-collapsed-selection.tentative.html": [
+        "slow"
+    ],
+    "imported/w3c/web-platform-tests/editing/other/undo-insertparagraph-after-moving-split-nodes.html": [
         "slow"
     ],
     "imported/w3c/web-platform-tests/editing/run/backcolor.html": [
@@ -2937,30 +2955,6 @@
         "slow"
     ],
     "imported/w3c/web-platform-tests/eventsource/shared-worker/eventsource-constructor-non-same-origin.htm": [
-        "slow"
-    ],
-    "imported/w3c/web-platform-tests/feature-policy/feature-policy-frame-policy-allowed-for-all.https.sub.html": [
-        "slow"
-    ],
-    "imported/w3c/web-platform-tests/feature-policy/feature-policy-frame-policy-allowed-for-self.https.sub.html": [
-        "slow"
-    ],
-    "imported/w3c/web-platform-tests/feature-policy/feature-policy-frame-policy-allowed-for-some-override.https.sub.html": [
-        "slow"
-    ],
-    "imported/w3c/web-platform-tests/feature-policy/feature-policy-frame-policy-allowed-for-some.https.sub.html": [
-        "slow"
-    ],
-    "imported/w3c/web-platform-tests/feature-policy/feature-policy-frame-policy-disallowed-for-all.https.sub.html": [
-        "slow"
-    ],
-    "imported/w3c/web-platform-tests/feature-policy/feature-policy-nested-header-policy-allowed-for-all.https.sub.html": [
-        "slow"
-    ],
-    "imported/w3c/web-platform-tests/feature-policy/feature-policy-nested-header-policy-allowed-for-self.https.sub.html": [
-        "slow"
-    ],
-    "imported/w3c/web-platform-tests/feature-policy/feature-policy-nested-header-policy-disallowed-for-all.https.sub.html": [
         "slow"
     ],
     "imported/w3c/web-platform-tests/fetch/api/request/request-keepalive-quota.html": [
@@ -3947,6 +3941,9 @@
     "imported/w3c/web-platform-tests/html/semantics/forms/form-submission-0/submit-entity-body.html": [
         "slow"
     ],
+    "imported/w3c/web-platform-tests/html/semantics/forms/input-change-event-properties.html": [
+        "slow"
+    ],
     "imported/w3c/web-platform-tests/html/semantics/forms/textfieldselection/select-event.html": [
         "slow"
     ],
@@ -3965,7 +3962,13 @@
     "imported/w3c/web-platform-tests/html/semantics/forms/the-input-element/show-picker-disabled-readonly.html": [
         "slow"
     ],
+    "imported/w3c/web-platform-tests/html/semantics/forms/the-input-element/show-picker-does-not-focus.html": [
+        "slow"
+    ],
     "imported/w3c/web-platform-tests/html/semantics/forms/the-input-element/show-picker-user-gesture.html": [
+        "slow"
+    ],
+    "imported/w3c/web-platform-tests/html/semantics/forms/the-label-element/control-active-with-multiple-clicks.html": [
         "slow"
     ],
     "imported/w3c/web-platform-tests/html/semantics/forms/the-select-element/customizable-select-listbox/select-listbox-home-end-pagedown-pageup.optional.html": [
@@ -5301,6 +5304,30 @@
         "slow"
     ],
     "imported/w3c/web-platform-tests/payment-request/payment-request-constructor-thcrash.https.html": [
+        "slow"
+    ],
+    "imported/w3c/web-platform-tests/permissions-policy/permissions-policy-frame-policy-allowed-for-all.https.sub.html": [
+        "slow"
+    ],
+    "imported/w3c/web-platform-tests/permissions-policy/permissions-policy-frame-policy-allowed-for-self.https.sub.html": [
+        "slow"
+    ],
+    "imported/w3c/web-platform-tests/permissions-policy/permissions-policy-frame-policy-allowed-for-some-override.https.sub.html": [
+        "slow"
+    ],
+    "imported/w3c/web-platform-tests/permissions-policy/permissions-policy-frame-policy-allowed-for-some.https.sub.html": [
+        "slow"
+    ],
+    "imported/w3c/web-platform-tests/permissions-policy/permissions-policy-frame-policy-disallowed-for-all.https.sub.html": [
+        "slow"
+    ],
+    "imported/w3c/web-platform-tests/permissions-policy/permissions-policy-nested-header-policy-allowed-for-all.https.sub.html": [
+        "slow"
+    ],
+    "imported/w3c/web-platform-tests/permissions-policy/permissions-policy-nested-header-policy-allowed-for-self.https.sub.html": [
+        "slow"
+    ],
+    "imported/w3c/web-platform-tests/permissions-policy/permissions-policy-nested-header-policy-disallowed-for-all.https.sub.html": [
         "slow"
     ],
     "imported/w3c/web-platform-tests/picture-in-picture/leave-picture-in-picture.html": [
@@ -6753,6 +6780,9 @@
         "slow"
     ],
     "imported/w3c/web-platform-tests/webrtc/RTCPeerConnection-ondatachannel.html": [
+        "slow"
+    ],
+    "imported/w3c/web-platform-tests/webrtc/RTCPeerConnection-onicecandidateerror.https.html": [
         "slow"
     ],
     "imported/w3c/web-platform-tests/webrtc/RTCPeerConnection-perfect-negotiation-stress-glare-linear.https.html": [

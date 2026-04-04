@@ -21,7 +21,7 @@
 // ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF
 // THE POSSIBILITY OF SUCH DAMAGE.
 
-#if ENABLE_GPU_PROCESS_MODEL && canImport(RealityCoreRenderer, _version: 11) && compiler(>=6.2)
+#if ENABLE_GPU_PROCESS_MODEL && canImport(RealityCoreRenderer, _version: 11)
 
 @_weakLinked import DirectResource
 import Metal
@@ -29,6 +29,22 @@ import Metal
 @_weakLinked @_spi(UsdLoaderAPI) import _USDKit_RealityKit
 @_spi(RealityCoreRendererAPI) import RealityKit
 @_spi(SGInternal) import RealityKit
+
+extension simd_float4x4 {
+    var minor: simd_float3x3 {
+        .init(
+            [columns.0.x, columns.0.y, columns.0.z],
+            [columns.1.x, columns.1.y, columns.1.z],
+            [columns.2.x, columns.2.y, columns.2.z]
+        )
+    }
+
+    func transformPosition(_ position: simd_float3) -> simd_float3 {
+        var result = simd_mul(self, simd_float4(position, 1))
+        result /= result.w
+        return simd_float3(result.x, result.y, result.z)
+    }
+}
 
 func mapSemantic(_ semantic: LowLevelMesh.VertexSemantic) -> _Proto_LowLevelMeshResource_v1.VertexSemantic {
     switch semantic {
@@ -141,23 +157,23 @@ extension _Proto_LowLevelTextureResource_v1.Descriptor {
     }
 }
 
-private func mapSemantic(_ semantic: Int) -> _Proto_LowLevelMeshResource_v1.VertexSemantic {
+private func mapSemantic(_ semantic: WKBridgeVertexSemantic) -> _Proto_LowLevelMeshResource_v1.VertexSemantic {
     switch semantic {
-    case 0: .position
-    case 1: .color
-    case 2: .normal
-    case 3: .tangent
-    case 4: .bitangent
-    case 5: .uv0
-    case 6: .uv1
-    case 7: .uv2
-    case 8: .uv3
-    case 9: .uv4
-    case 10: .uv5
-    case 11: .uv6
-    case 12: .uv7
-    case 13: .unspecified
-    default: .unspecified
+    case .position: .position
+    case .color: .color
+    case .normal: .normal
+    case .tangent: .tangent
+    case .bitangent: .bitangent
+    case .UV0: .uv0
+    case .UV1: .uv1
+    case .UV2: .uv2
+    case .UV3: .uv3
+    case .UV4: .uv4
+    case .UV5: .uv5
+    case .UV6: .uv6
+    case .UV7: .uv7
+    case .unspecified: .unspecified
+    @unknown default: .unspecified
     }
 }
 
@@ -168,7 +184,7 @@ extension _Proto_LowLevelMeshResource_v1.Descriptor {
         descriptor.vertexAttributes = llmDescriptor.vertexAttributes.map { attribute in
             .init(
                 semantic: mapSemantic(attribute.semantic),
-                format: MTLVertexFormat(rawValue: UInt(attribute.format)) ?? .invalid,
+                format: attribute.format,
                 layoutIndex: attribute.layoutIndex,
                 offset: attribute.offset
             )
