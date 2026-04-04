@@ -131,7 +131,6 @@ namespace WebCore {
         void print(LocalFrame&, const WebCore::StringWithDirection&) override;
 
         void exceededDatabaseQuota(LocalFrame&, const String& databaseName, DatabaseDetails) override;
-        void reachedMaxAppCacheSize(int64_t spaceNeeded) override;
 
         void attachRootGraphicsLayer(LocalFrame&, GraphicsLayer*) override;
         void setNeedsOneShotDrawingSynchronization() override;

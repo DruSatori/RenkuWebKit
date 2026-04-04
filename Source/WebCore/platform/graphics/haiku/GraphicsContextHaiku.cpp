@@ -559,7 +559,7 @@ void GraphicsContextHaiku::clipOut(const FloatRect& rect)
     m_view->ClipToInverseRect(rect);
 }
 
-void GraphicsContextHaiku::drawFocusRing(const Path& path, float width, const Color& color)
+void GraphicsContextHaiku::drawFocusRing(const Path& path, float width, const Color& color, float zoomFactor)
 {
     HGTRACE(("drawFocusRing(path): (--todo print values)\n"));
     if (width <= 0 || !color.isVisible())
@@ -574,7 +574,7 @@ void GraphicsContextHaiku::drawFocusRing(const Path& path, float width, const Co
     m_view->StrokeShape(path.platformPath(), B_SOLID_HIGH);
 }
 
-void GraphicsContextHaiku::drawFocusRing(const Vector<FloatRect>& rects, float /*offset*/, float width, const Color& color)
+void GraphicsContextHaiku::drawFocusRing(const Vector<FloatRect>& rects, float width, const Color& color, float zoomFactor)
 {
     HGTRACE(("drawFocusRing(rects): (--todo print values)\n"));
     if (width <= 0 || !color.isVisible())

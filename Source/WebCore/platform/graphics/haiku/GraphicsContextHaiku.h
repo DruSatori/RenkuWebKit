@@ -75,8 +75,8 @@ public:
     void resetClip() override;
     void drawLinesForText(const FloatPoint&, float thickness, std::span<const FloatSegment> lineSegments, bool printing, bool doubleLines = false, StrokeStyle = WebCore::StrokeStyle::SolidStroke) override;
     void drawDotsForDocumentMarker(const FloatRect&, DocumentMarkerLineStyle) override;
-    void drawFocusRing(const Vector<FloatRect>&, float offset, float width, const Color&) override;
-    void drawFocusRing(const Path&, float width, const Color&) override;
+    void drawFocusRing(const Vector<FloatRect>&, float width, const Color&, float zoomFactor) override;
+    void drawFocusRing(const Path&, float width, const Color&, float zoomFactor) override;
     void scale(const FloatSize&) override;
     void rotate(float angleInRadians) override;
     void translate(float x, float y) override;
