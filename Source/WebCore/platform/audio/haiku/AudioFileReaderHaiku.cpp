@@ -38,18 +38,12 @@ public:
     AudioFileReader(const void* data, size_t dataSize);
     ~AudioFileReader();
 
-    PassRefPtr<AudioBus> createBus(float sampleRate, bool mixToMono);
+    RefPtr<AudioBus> createBus(float sampleRate, bool mixToMono);
 
 private:
     BDataIO* m_data;
     BMediaFile* m_file;
 };
-
-AudioFileReader::AudioFileReader(const char* filePath)
-{
-    m_data = new BFile(filePath, B_READ_ONLY);
-    m_file = new BMediaFile(m_data);
-}
 
 AudioFileReader::AudioFileReader(const void* data, size_t dataSize)
 {
@@ -64,7 +58,7 @@ AudioFileReader::~AudioFileReader()
     delete m_data;
 }
 
-PassRefPtr<AudioBus> AudioFileReader::createBus(float sampleRate, bool mixToMono)
+RefPtr<AudioBus> AudioFileReader::createBus(float sampleRate, bool mixToMono)
 {
     BMediaTrack* track = m_file->TrackAt(0);
 
@@ -86,14 +80,9 @@ PassRefPtr<AudioBus> AudioFileReader::createBus(float sampleRate, bool mixToMono
     }
 }
 
-PassRefPtr<AudioBus> createBusFromAudioFile(const char* filePath, bool mixToMono, float sampleRate)
+RefPtr<AudioBus> createBusFromInMemoryAudioFile(std::span<const uint8_t> data, bool mixToMono, float sampleRate)
 {
-    return AudioFileReader(filePath).createBus(sampleRate, mixToMono);
-}
-
-PassRefPtr<AudioBus> createBusFromInMemoryAudioFile(const void* data, size_t dataSize, bool mixToMono, float sampleRate)
-{
-    return AudioFileReader(data, dataSize).createBus(sampleRate, mixToMono);
+    return AudioFileReader(data.data(), data.size()).createBus(sampleRate, mixToMono);
 }
 
 } // WebCore

@@ -22,19 +22,20 @@
 #include "AudioBus.h"
 
 #include "AudioFileReader.h"
-#include "FileSystem.h"
-#include <wtf/text/CString.h>
-#include <wtf/text/StringConcatenate.h>
+
+#include <Resources.h>
+#include <TypeConstants.h>
 
 namespace WebCore {
 
-PassRefPtr<AudioBus> AudioBus::loadPlatformResource(const char* name, float sampleRate)
+RefPtr<AudioBus> AudioBus::loadPlatformResource(const char* name, float sampleRate)
 {
-    String absoluteFilename(makeString(DATA_DIR, "/webaudio/resources/", name, ".wav"));
-    if (!fileExists(absoluteFilename))
-        absoluteFilename = makeString(UNINSTALLED_AUDIO_RESOURCES_DIR, "/", name, ".wav");
+    BResources resources;
+    // TODO initialize resource to webkit library? Or to the main app?
+    size_t size = 0;
+    const uint8_t* data = (const uint8_t*)resources.LoadResource(B_ANY_TYPE, name, &size);
 
-    return createBusFromAudioFile(absoluteFilename.utf8().data(), false, sampleRate);
+    return createBusFromInMemoryAudioFile(std::span<const uint8_t>(data, size), false, sampleRate);
 }
 
 } // namespace WebCore

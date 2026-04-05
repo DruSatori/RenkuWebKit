@@ -26,6 +26,7 @@
 #include "config.h"
 #include "PlatformStrategiesHaiku.h"
 
+#include "WebCore/AudioDestination.h"
 #include "WebCore/BlobRegistryImpl.h"
 #include "WebCore/MediaStrategy.h"
 #include "WebCore/NetworkStorageSession.h"
@@ -136,10 +137,9 @@ bool PlatformStrategiesHaiku::getRawCookies(const NetworkStorageSession& session
 class WebMediaStrategy final : public MediaStrategy {
 private:
 #if ENABLE(WEB_AUDIO)
-    std::unique_ptr<AudioDestination> createAudioDestination(AudioIOCallback& callback, const String& inputDeviceId,
-        unsigned numberOfInputChannels, unsigned numberOfOutputChannels, float sampleRate) override
+    Ref<AudioDestination> createAudioDestination(const AudioDestinationCreationOptions& options) override
     {
-        return AudioDestination::create(callback, inputDeviceId, numberOfInputChannels, numberOfOutputChannels, sampleRate);
+        return AudioDestination::create(options);
     }
 #endif
 };

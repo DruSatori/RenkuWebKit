@@ -22,28 +22,21 @@
 
 #include "AudioDestinationHaiku.h"
 
+#include "NotImplemented.h"
+
 #include "Logging.h"
 
 namespace WebCore {
 
-std::unique_ptr<AudioDestination> AudioDestination::create(AudioIOCallback& callback, const String&, unsigned numberOfInputChannels, unsigned numberOfOutputChannels, float sampleRate)
+WTF::Ref<WebCore::AudioDestination> AudioDestination::create(const CreationOptions& options)
 {
-    // FIXME: make use of inputDeviceId as appropriate.
-
-    // FIXME: Add support for local/live audio input.
-    if (numberOfInputChannels)
-        LOG(Media, "AudioDestination::create(%u, %u, %f) - unhandled input channels", numberOfInputChannels, numberOfOutputChannels, sampleRate);
-
-    // FIXME: Add support for multi-channel (> stereo) output.
-    if (numberOfOutputChannels != 2)
-        LOG(Media, "AudioDestination::create(%u, %u, %f) - unhandled output channels", numberOfInputChannels, numberOfOutputChannels, sampleRate);
-
-    return std::make_unique<AudioDestinationHaiku>(callback, sampleRate);
+    return adoptRef(*new AudioDestinationHaiku(options));
 }
 
 float AudioDestination::hardwareSampleRate()
 {
     // FIXME get the actual sample rate from the media kit
+    notImplemented();
     return 44100;
 }
 
@@ -51,16 +44,20 @@ unsigned long AudioDestination::maxChannelCount()
 {
     // FIXME: query the default audio hardware device to return the actual number
     // of channels of the device. Also see corresponding FIXME in create().
+    notImplemented();
     return 0;
 }
 
 
-static const unsigned framesToPull = 128;
-AudioDestinationHaiku::AudioDestinationHaiku(AudioIOCallback& callback, float sampleRate)
-    : m_callback(callback)
-    , m_renderBus(AudioBus::create(2, framesToPull, false))
-    , m_sampleRate(sampleRate)
-    , m_isPlaying(false)
+unsigned AudioDestinationHaiku::framesPerBuffer() const
+{
+    notImplemented();
+    return 0;
+}
+
+
+AudioDestinationHaiku::AudioDestinationHaiku(const CreationOptions& options)
+    : AudioDestination(options)
 {
     // FIXME implement
 }
@@ -71,15 +68,17 @@ AudioDestinationHaiku::~AudioDestinationHaiku()
 }
 
 
-void AudioDestinationHaiku::start()
+void AudioDestinationHaiku::start(Function<void(Function<void()>&&)>&& dispatchToRenderThread, CompletionHandler<void(bool)>&& completionHandler)
 {
-    // FIXME implement
+    notImplemented();
 }
 
-void AudioDestinationHaiku::stop()
+
+void AudioDestinationHaiku::stop(CompletionHandler<void(bool)>&& completionHandler)
 {
-    // FIXME implement
+    notImplemented();
 }
+
 
 } // namespace WebCore
 

@@ -22,23 +22,25 @@
 #include "AudioDestination.h"
 
 #include "AudioBus.h"
+#include <wtf/ThreadSafeWeakPtr.h>
 
 namespace WebCore {
 
-class AudioDestinationHaiku : public AudioDestination {
+class AudioDestinationHaiku : public AudioDestination, public ThreadSafeRefCountedAndCanMakeThreadSafeWeakPtr<AudioDestinationHaiku, WTF::DestructionThread::Main> {
 public:
-    AudioDestinationHaiku(AudioIOCallback&, float sampleRate);
+    AudioDestinationHaiku(const CreationOptions& options);
     ~AudioDestinationHaiku();
 
-    void start() override;
-    void stop() override;
+    void ref() const final { ThreadSafeRefCountedAndCanMakeThreadSafeWeakPtr::ref(); }
+    void deref() const final { ThreadSafeRefCountedAndCanMakeThreadSafeWeakPtr::deref(); }
+
+    WEBCORE_EXPORT void start(Function<void(Function<void()>&&)>&& dispatchToRenderThread, CompletionHandler<void(bool)>&&) final;
+    WEBCORE_EXPORT void stop(CompletionHandler<void(bool)>&&) final;
 
     bool isPlaying() override { return m_isPlaying; }
-    float sampleRate() const override { return m_sampleRate; }
-    //AudioIOCallback& callback() const override { return m_callback; }
+    unsigned framesPerBuffer() const final;
 
 private:
-    AudioIOCallback& m_callback;
     RefPtr<AudioBus> m_renderBus;
 
     float m_sampleRate;
