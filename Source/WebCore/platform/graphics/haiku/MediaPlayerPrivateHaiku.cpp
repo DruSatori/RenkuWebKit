@@ -105,9 +105,9 @@ MediaPlayerPrivate::~MediaPlayerPrivate()
 }
 
 #if ENABLE(MEDIA_SOURCE)
-void MediaPlayerPrivate::load(const String& url, WebCore::MediaSourcePrivateClient*)
+void MediaPlayerPrivate::load(const URL& url, const LoadOptions&, WebCore::MediaSourcePrivateClient&)
 {
-    load(url);
+    load(url.string());
 }
 #endif
 

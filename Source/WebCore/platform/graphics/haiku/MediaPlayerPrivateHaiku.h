@@ -62,7 +62,7 @@ public:
 
         void load(const String& url) override;
 #if ENABLE(MEDIA_SOURCE)
-        void load(const String& url, MediaSourcePrivateClient*) override;
+        void load(const URL& url, const LoadOptions&, MediaSourcePrivateClient&) override;
 #endif
         void cancelLoad() override;
 
