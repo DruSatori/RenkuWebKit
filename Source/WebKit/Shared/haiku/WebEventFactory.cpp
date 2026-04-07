@@ -35,6 +35,7 @@
 #include <AppDefs.h>
 #include <InterfaceDefs.h>
 #include <Message.h>
+#include <UnicodeChar.h>
 #include <View.h>
 
 namespace WebKit {
@@ -119,31 +120,21 @@ WebMouseEvent WebEventFactory::createWebMouseEvent(const BMessage* message)
         IntPoint(viewPosition), IntPoint(globalPosition), deltaX, deltaY, 0, clickCount, 0, WebEventInputSource::UserDriven);
 }
 
-
 WebKeyboardEvent WebEventFactory::createWebKeyboardEvent(const BMessage* message)
-{
-    WebEventType type;
-    auto messageType = message->what;
-    if (messageType == B_KEY_DOWN || messageType == B_UNMAPPED_KEY_DOWN)
-        type = WebEventType::KeyDown;
-    else if (messageType == B_KEY_UP || messageType == B_UNMAPPED_KEY_UP)
-        type = WebEventType::KeyUp;
-    else
-        WTF_UNREACHABLE();
-
+{  
     int32 nativeVirtualKeyCode;
     int32 nativeModifiers;
     int32 rawChar;
     bool autorepeat;
     const char* bytes;
     status_t status = B_OK;
-    message->FindInt32("key", &nativeVirtualKeyCode); // y
-    message->FindInt32("modifiers", &nativeModifiers); // y
-    message->FindBool("be:key_repeat", &autorepeat); // n
-    status = message->FindInt32("raw_char", &rawChar); // n
+    message->FindInt32("key", &nativeVirtualKeyCode);
+    message->FindInt32("modifiers", &nativeModifiers);
+    message->FindBool("be:key_repeat", &autorepeat);
+    status = message->FindInt32("raw_char", &rawChar);
     if (status != B_OK)
         rawChar = 0;
-    status = message->FindString("bytes", &bytes); //n
+    status = message->FindString("bytes", &bytes);
     if (status != B_OK)
         bytes = "";
 
@@ -159,6 +150,18 @@ WebKeyboardEvent WebEventFactory::createWebKeyboardEvent(const BMessage* message
     if (nativeModifiers & B_CAPS_LOCK)
         modifiers.add(WebEventModifier::CapsLockKey);
 
+    auto messageType = message->what;
+    WebEventType type;
+    if (messageType == B_KEY_UP || messageType == B_UNMAPPED_KEY_UP) {
+        type = WebEventType::KeyUp;
+    }  else if (messageType == B_UNMAPPED_KEY_DOWN || messageType == B_KEY_DOWN) {
+        // Determine if the key produces a printable character using the full
+        // UTF-8 sequence from the message.
+        bool isPrintable = !BUnicodeChar::IsControl(BUnicodeChar::FromUTF8(bytes));
+        type = isPrintable ? WebEventType::Char : WebEventType::RawKeyDown;
+    } else {
+        WTF_UNREACHABLE();
+    }
     return WebKeyboardEvent(
         WebEvent{ type, modifiers, MonotonicTime::now() }, //WebEvent
         String::fromUTF8(bytes), // text
@@ -171,7 +174,7 @@ WebKeyboardEvent WebEventFactory::createWebKeyboardEvent(const BMessage* message
         0,
         autorepeat,
         false, // isKeypad
-        false); //isSystemKey
+        false); // isSystemKey
 }
 
 WebWheelEvent WebEventFactory::createWebWheelEvent(const BMessage* message)

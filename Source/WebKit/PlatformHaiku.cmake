@@ -49,6 +49,7 @@ list(APPEND WebKit_SOURCES
     WebProcess/InjectedBundle/haiku/InjectedBundleHaiku.cpp
     WebProcess/WebPage/haiku/WebInspectorHaiku.cpp
     WebProcess/WebPage/haiku/WebPageHaiku.cpp
+    WebProcess/WebCoreSupport/haiku/WebEditorClientHaiku.cpp
 )
 
 if (USE_COORDINATED_GRAPHICS)

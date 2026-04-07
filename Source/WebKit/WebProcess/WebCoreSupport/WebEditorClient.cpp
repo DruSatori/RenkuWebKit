@@ -418,7 +418,7 @@ WebCore::DOMPasteAccessResponse WebEditorClient::requestDOMPasteAccess(WebCore::
     return page ? page->requestDOMPasteAccess(pasteAccessCategory, frameID, originIdentifier) : WebCore::DOMPasteAccessResponse::DeniedForGesture;
 }
 
-#if !PLATFORM(COCOA) && !USE(GLIB)
+#if !PLATFORM(COCOA) && !USE(GLIB) && !PLATFORM(HAIKU)
 
 void WebEditorClient::handleKeyboardEvent(KeyboardEvent& event)
 {
@@ -432,7 +432,7 @@ void WebEditorClient::handleInputMethodKeydown(KeyboardEvent&)
     notImplemented();
 }
 
-#endif // !PLATFORM(COCOA) && !USE(GLIB)
+#endif // !PLATFORM(COCOA) && !USE(GLIB) && !PLATFORM(HAIKU)
 
 void WebEditorClient::textFieldDidBeginEditing(Element& element)
 {

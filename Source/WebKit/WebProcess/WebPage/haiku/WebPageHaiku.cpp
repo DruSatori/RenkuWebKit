@@ -73,9 +73,11 @@ bool WebPage::platformCanHandleRequest(const ResourceRequest&)
     return false;
 }
 
-const char* WebPage::interpretKeyEvent(const KeyboardEvent* event)
+// On Haiku, editor commands are handled by WebEditorClientHaiku::handleKeyboardEvent()
+// which has its own command table. This function is not called in the normal pipeline.
+const char* WebPage::interpretKeyEvent(const KeyboardEvent*)
 {
-    notImplemented();
+    ASSERT_NOT_REACHED();
     return 0;
 }
 
@@ -113,27 +115,31 @@ bool WebPage::handleEditingKeyboardEvent(WebCore::KeyboardEvent& event)
     if (!platformEvent)
         return false;
 
-    // Only handle KeyDown events — text insertion must not happen on KeyUp
-	// to avoid double input. KeyUp is handled separately by WebKit.
-    if (platformEvent->type() == PlatformEvent::Type::KeyUp)
+    // Only Char events produce text insertion. RawKeyDown is handled via
+    // interpretKeyEvent() -> editor.command().execute() by WebCore directly.
+    // KeyUp never produces text input.
+    if (platformEvent->type() != PlatformEvent::Type::Char)
         return false;
 
-    auto& editor = m_page->focusController().focusedOrMainFrame()->editor();
+    auto* localFrame = m_page->focusController().focusedOrMainFrame();
+    if (!localFrame)
+        return false;
 
+    auto& editor = localFrame->editor();
     if (!editor.canEdit())
         return false;
 
-    // Insert text for printable characters
-    if (!platformEvent->text().isEmpty() && !platformEvent->controlKey() && !platformEvent->altKey()) {
-        if (platformEvent->text().length() == 1) {
-            UChar ch = platformEvent->text()[0];
-            if (ch < ' ')
-                return false;
-        }
-        return editor.insertText(platformEvent->text(), &event);
+    const String& text = platformEvent->text();
+    if (text.isEmpty() || platformEvent->controlKey() || platformEvent->altKey())
+        return false;
+
+    if (text.length() == 1) {
+        UChar ch = text[0U];
+        if (ch < ' ' || ch == 0x7F)
+            return false;
     }
 
-    return false;
+    return editor.insertText(text, &event);
 }
 
 void WebPage::getPlatformEditorState(LocalFrame& frame, EditorState& result) const
