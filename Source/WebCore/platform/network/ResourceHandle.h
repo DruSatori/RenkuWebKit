@@ -159,7 +159,6 @@ public:
     void continueAfterWillSendRequest(ResourceRequest&&);
 #endif
 
-    bool hasAuthenticationChallenge() const;
     bool NODELETE hasAuthenticationChallenge() const;
     void clearAuthentication();
     WEBCORE_EXPORT virtual void cancel();
