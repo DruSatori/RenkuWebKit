@@ -249,7 +249,6 @@ http/tests/security/XFrameOptions/x-frame-options-ancestors-same-origin-deny.htm
 http/tests/security/XFrameOptions/x-frame-options-ignore-deny-meta-tag-parent-same-origin-deny.html [ Failure ]
 http/tests/security/XFrameOptions/x-frame-options-multiple-headers-sameorigin-deny.html [ Failure ]
 http/tests/security/XFrameOptions/x-frame-options-parent-same-origin-deny.html [ Failure ]
-http/tests/security/block-top-level-navigations-by-sandboxed-iframe-with-propagated-user-gesture.html [ Failure ]
 http/tests/security/block-top-level-navigations-by-third-party-sandboxed-iframe.html [ Failure ]
 http/tests/security/contentSecurityPolicy/embed-redirect-allowed.html [ Failure ]
 http/tests/security/contentSecurityPolicy/embed-redirect-allowed2.html [ Failure ]
@@ -258,18 +257,12 @@ http/tests/security/contentSecurityPolicy/iframe-redirect-allowed-by-child-src.h
 http/tests/security/contentSecurityPolicy/iframe-redirect-allowed-by-child-src2.html [ Failure ]
 http/tests/security/contentSecurityPolicy/iframe-redirect-allowed-by-frame-src.html [ Failure ]
 http/tests/security/contentSecurityPolicy/iframe-redirect-allowed-by-frame-src2.html [ Failure ]
-http/tests/security/contentSecurityPolicy/object-redirect-allowed.html [ Failure ]
-http/tests/security/contentSecurityPolicy/object-redirect-allowed2.html [ Failure ]
 http/tests/security/contentSecurityPolicy/upgrade-insecure-requests/proper-nested-upgrades.html [ Failure ]
-http/tests/security/cross-frame-access-put.html [ Failure ]
 http/tests/security/cross-origin-blob-transfer.html [ Failure ]
 http/tests/security/cross-origin-local-storage.html [ Failure ]
-http/tests/security/file-system-access-via-dataTransfer.html [ Failure ]
 http/tests/site-isolation/inspector/debugger/pause-in-cross-origin-iframe.html [ Pass ]
 http/tests/site-isolation/inspector/debugger/scriptParsed-frame-target.html [ Pass ]
 http/tests/site-isolation/inspector/debugger/setBreakpoint-cross-origin-iframe.html [ Pass ]
-[ Debug ] http/tests/site-isolation/inspector/runtime/evaluate-in-cross-origin-iframe.html [ Crash ]
-[ Debug ] http/tests/site-isolation/inspector/page/override-user-agent-cross-origin-iframe.html [ Crash ]
 http/tests/ssl/applepay/page-cache-active-apple-pay-session.html [ Failure ]
 http/tests/ssl/applepay/page-cache-inactive-apple-pay-session.html [ Failure ]
 http/tests/ssl/media-stream/get-user-media-secure-connection.html [ Failure ]
@@ -374,11 +367,8 @@ imported/w3c/web-platform-tests/websockets/back-forward-cache-with-open-websocke
 inspector/dom/inspect-template-node.html [ Failure ]
 inspector/dom/inspect.html [ Failure ]
 inspector/dom/willDestroyDOMNode.html [ Failure ]
-inspector/runtime/execution-context-in-scriptless-page.html [ Failure ]
+inspector/dom-debugger/attribute-modified-style.html [ Failure ]
 inspector/runtime/executionContextCreated-onEnable.html [ Failure ]
-inspector/shadow-realm-console.html [ Failure ]
-inspector/unit-tests/target-manager.html [ Failure ]
-inspector/unit-tests/weakmap-utilities.html [ Failure ]
 js/dom/dfg-inline-resolve.html [ Failure ]
 js/dom/modules/import-from-handler.html [ Failure ]
 js/dom/modules/import-from-javascript-url.html [ Failure ]
@@ -525,10 +515,15 @@ imported/w3c/web-platform-tests/cookies/third-party-cookies/third-party-cookies.
 ####################################
 # Tests with intentional text fail #
 ####################################
-# The following two tests have a different console log with Site Isolation enabled
+# The following tests have a different console log with Site Isolation enabled
 # vs disabled. The difference is that with Site Isolation enabled, the error message
 # only includes the protocol and origin of a RemoteFrame when with Site Isolation
 # is disabled the other frame is a LocalFrame which we log the URL with the
 # full path.
 http/tests/security/block-top-level-navigation-to-different-scheme-by-third-party-iframes.html [ Failure ]
+http/tests/security/block-top-level-navigations-by-sandboxed-iframe-with-propagated-user-gesture.html [ Failure ]
 http/tests/security/block-top-level-navigations-by-third-party-iframes.html [ Failure ]
+
+# This test has different output with site isolation enabled. A copy with site isolation enabled is
+# stored and run separately at http/tests/site-isolation/inspector/unit-tests/target-manager.html.
+inspector/unit-tests/target-manager.html [ Skip ]

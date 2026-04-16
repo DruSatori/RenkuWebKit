@@ -451,7 +451,7 @@ static MediaElementSessionInfo mediaElementSessionInfoForSession(const MediaElem
     return { };
 }
 
-static bool preferMediaControlsForCandidateSessionOverOtherCandidateSession(const MediaElementSessionInfo& session, const MediaElementSessionInfo& otherSession)
+static bool NODELETE preferMediaControlsForCandidateSessionOverOtherCandidateSession(const MediaElementSessionInfo& session, const MediaElementSessionInfo& otherSession)
 {
     MediaElementSession::PlaybackControlsPurpose purpose = session.purpose;
     ASSERT(purpose == otherSession.purpose);
@@ -6086,12 +6086,6 @@ void HTMLMediaElement::mediaPlayerRateChanged()
         pauseWatchtimeTimer();
 
     updateSleepDisabling();
-
-#if ENABLE(WEB_AUDIO)
-    // Notify the audio source node if playback rate changed
-    if (RefPtr audioSourceNode = m_audioSourceNode)
-        audioSourceNode->setPlaybackRate(m_reportedPlaybackRate);
-#endif
 
     endProcessingMediaPlayerCallback();
 }

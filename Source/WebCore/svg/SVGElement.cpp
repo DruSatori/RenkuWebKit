@@ -613,6 +613,11 @@ bool SVGElement::isAnimatedStyleAttribute(const QualifiedName& attributeName) co
     return SVGPropertyAnimatorFactory::isKnownAttribute(attributeName) || propertyRegistry().isAnimatedStylePropertyAttribute(attributeName);
 }
 
+bool SVGElement::hasAttributeOrIsAnimatingProperty(const QualifiedName& attributeName) const
+{
+    return hasAttribute(attributeName) || propertyRegistry().isAnimatingProperty(attributeName);
+}
+
 RefPtr<SVGAttributeAnimator> SVGElement::createAnimator(const QualifiedName& attributeName, AnimationMode animationMode, CalcMode calcMode, bool isAccumulated, bool isAdditive)
 {
     // Property animator, e.g. "fill" or "fill-opacity".
@@ -1015,6 +1020,8 @@ bool SVGElement::hasPresentationalHintsForAttribute(const QualifiedName& name) c
 {
     if (cssPropertyIdForSVGAttributeName(name, document().settings()) > 0)
         return true;
+    if (name.matches(XMLNames::langAttr) || name.matches(HTMLNames::langAttr))
+        return true;
     return StyledElement::hasPresentationalHintsForAttribute(name);
 }
 
@@ -1023,6 +1030,8 @@ void SVGElement::collectPresentationalHintsForAttribute(const QualifiedName& nam
     CSSPropertyID propertyID = cssPropertyIdForSVGAttributeName(name, document().settings());
     if (propertyID > 0)
         addPropertyToPresentationalHintStyle(style, propertyID, value);
+    else if (name.matches(XMLNames::langAttr) || (name.matches(HTMLNames::langAttr) && !hasAttributeWithoutSynchronization(XMLNames::langAttr)))
+        mapLanguageAttributeToLocale(value, style);
 }
 
 void SVGElement::updateSVGRendererForElementChange()

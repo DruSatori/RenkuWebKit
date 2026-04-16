@@ -1077,6 +1077,7 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     css/CSSGroupingRule.h
     css/CSSImportRule.h
     css/CSSMediaRule.h
+    css/CSSNamespacePrefixMap.h
     css/CSSPageDescriptors.h
     css/CSSPageRule.h
     css/CSSPrimitiveValue.h
@@ -3334,6 +3335,8 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     style/values/non-standard/StyleWebKitOverflowScrolling.h
     style/values/non-standard/StyleWebKitTextStrokeWidth.h
     style/values/non-standard/StyleWebKitTouchCallout.h
+
+    style/values/outline/StyleOutlineOffset.h
 
     style/values/overflow/StyleBlockEllipsis.h
     style/values/overflow/StyleMaximumLines.h

@@ -13,6 +13,9 @@ http/tests/accessibility [ Skip ]
 # ACCELERATED_OVERFLOW_SCROLLING is disabled
 fast/repaint/overflow-scroll-touch-repaint.html [ Skip ]
 
+# Application Manifest is not supported
+webkit.org/b/158205 applicationmanifest/ [ Skip ]
+
 # CONTENT_FILTERING is disabled
 contentfiltering [ Skip ]
 
@@ -4518,6 +4521,7 @@ fast/flexbox/missing-repaint-when-flext-item-never-had-layout.html [ Skip ] # Fa
 
 fast/canvas/fillText-edge-clip-shadow.html [ ImageOnlyFailure ]
 fast/canvas/fillText-edge-shadow.html [ ImageOnlyFailure ]
+fast/canvas/fillText-edge-shadow-mix.html [ ImageOnlyFailure ]
 
 webkit.org/b/286284 fast/canvas/canvas-image-shadow.html [ Failure ]
 webkit.org/b/286284 webgl/2.0.y/conformance/canvas/to-data-url-test.html [ Failure ]

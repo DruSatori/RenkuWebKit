@@ -526,6 +526,15 @@ private:
         struct Li : ContainerTag<HTMLLIElement, PermittedParents::FlowContent> {
             static constexpr ElementName tagName = ElementNames::HTML::li;
             static constexpr std::array<CharacterType, 2> tagNameCharacters { 'l', 'i' };
+
+            static RefPtr<HTMLElement> parseChild(ContainerNode& parent, HTMLFastPathParser& self)
+            {
+                bool wasInsideOfTagLi = self.m_insideOfTagLi;
+                self.m_insideOfTagLi = true;
+                auto result = ContainerTag<HTMLLIElement, PermittedParents::FlowContent>::parseChild(parent, self);
+                self.m_insideOfTagLi = wasInsideOfTagLi;
+                return result;
+            }
         };
 
         struct Label : ContainsPhrasingContentTag<HTMLLabelElement, PermittedParents::PhrasingOrFlowContent> {
@@ -886,7 +895,7 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 
     bool NODELETE parsingFailed() const { return m_parseResult != HTMLFastPathResult::Succeeded; }
 
-    void NODELETE didFail(HTMLFastPathResult result)
+    void didFail(HTMLFastPathResult result)
     {
         if (m_parseResult == HTMLFastPathResult::Succeeded)
             m_parseResult = result;
@@ -983,7 +992,7 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
         return parseSpecificElements<Tags...>(tagName, parent);
     }
 
-    template<void* = nullptr> RefPtr<HTMLElement> parseSpecificElements(ElementName, ContainerNode&)
+    template<void* = nullptr> RefPtr<HTMLElement> NODELETE parseSpecificElements(ElementName, ContainerNode&)
     {
         return didFail(HTMLFastPathResult::FailedParsingSpecificElements, nullptr);
     }

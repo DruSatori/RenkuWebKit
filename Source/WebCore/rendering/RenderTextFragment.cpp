@@ -87,15 +87,12 @@ void RenderTextFragment::setTextInternal(const String& newText, bool force)
     ASSERT(!textNode() || textNode()->renderer() == this);
 }
 
-Vector<char16_t> RenderTextFragment::previousCharacter() const
+char32_t RenderTextFragment::previousCharacter() const
 {
     if (start()) {
         String original = textNode() ? textNode()->data() : contentString();
-        if (!original.isNull() && start() <= original.length()) {
-            Vector<char16_t> previous;
-            previous.append(original[start() - 1]);
-            return previous;
-        }
+        if (start() <= original.length())
+            return StringView(original).codePointBefore(start());
     }
     return RenderText::previousCharacter();
 }
