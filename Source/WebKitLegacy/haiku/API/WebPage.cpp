@@ -1012,6 +1012,7 @@ void BWebPage::MessageReceived(BMessage* message)
         BRect updateRect;
         message->FindRect("update rect", &updateRect);
         int32 index = 0;
+        // Collapse all next pending draw messages into one
         while (BMessage* nextMessage = queue->FindMessage(message->what, index)) {
             BHandler* target = 0;
             nextMessage->FindPointer("target", reinterpret_cast<void**>(&target));

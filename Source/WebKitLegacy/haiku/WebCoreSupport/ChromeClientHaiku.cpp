@@ -258,6 +258,7 @@ KeyboardUIMode ChromeClientHaiku::keyboardUIMode()
 
 void ChromeClientHaiku::invalidateRootView(const IntRect& rect)
 {
+    m_webPage->draw(BRect(rect));
 }
 
 void ChromeClientHaiku::invalidateContentsAndRootView(const IntRect& rect)
