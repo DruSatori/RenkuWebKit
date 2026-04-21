@@ -32,6 +32,7 @@
 #include "WebDataListSuggestionsDropdown.h"
 #include "WebViewBase.h"
 
+#include <WebCore/Cursor.h>
 #include "WebCore/Region.h"
 
 #include <View.h>
@@ -132,12 +133,18 @@ void PageClientImpl::toolTipChanged(const String&, const String& newToolTip)
 
 void PageClientImpl::setCursor(const WebCore::Cursor& cursor)
 {
-    //fWebView.setCursor(cursor);
+    if (fWebView.LockLooper()) {
+        fWebView.SetViewCursor(cursor.platformCursor());
+        fWebView.UnlockLooper();
+    }
 }
 
-void PageClientImpl::setCursorHiddenUntilMouseMoves(bool /* hiddenUntilMouseMoves */)
+void PageClientImpl::setCursorHiddenUntilMouseMoves(bool hiddenUntilMouseMoves)
 {
-    notImplemented();
+    if (!hiddenUntilMouseMoves)
+        return;
+    // Restore cursor automatically when mouse moves
+    setCursor(WebCore::noneCursor());
 }
 
 void PageClientImpl::registerEditCommand(Ref<WebEditCommandProxy>&& command, UndoOrRedo undoOrRedo)
