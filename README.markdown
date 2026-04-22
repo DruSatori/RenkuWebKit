@@ -244,6 +244,21 @@ This is currently broken.
 
 There are more tests, but the build-\* scripts must be working before we can run them.
 
+### Testing build bot infrastructure ###
+
+We provide a build bot for post-commit builds. This is triggered whenever there is a new commit
+to WebKit so that people can easily check if their changes have broken the Haiku build.
+
+This can be run locally to test the configuration:
+
+    ./start-local-buildbot-server --post-commit --base-temp-dir /Other/buildbot_workdir/
+
+The buildbot needs enough space to run a build, if your system partition is too small, it will fail.
+The --base-temp-dir option allows to store the build director in a different place.
+
+To start a build, go to http://localhost:8710/#/builders and find the Haiku builder you are
+interested in. Then click the "Force" button to start a build.
+
 ## Status of WebKit2 port ##
 
 The Haiku port currently uses the WebKitLegacy API. Eventually we should move to

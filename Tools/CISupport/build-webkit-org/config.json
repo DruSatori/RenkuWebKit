@@ -262,7 +262,9 @@
                   { "name": "wpe-linux-queue-1-bot-2", "platform": "wpe" },
                   { "name": "wpe-linux-queue-1-bot-3", "platform": "wpe" },
                   { "name": "wpe-linux-queue-1-bot-4", "platform": "wpe" },
-                  { "name": "wpe-linux-queue-1-bot-5", "platform": "wpe" }
+                  { "name": "wpe-linux-queue-1-bot-5", "platform": "wpe" },
+
+                  { "name": "haiku-bot-1", "platform": "haiku" }
                 ],
 
   "builders":   [
@@ -810,6 +812,11 @@
                     "name": "WPE-Linux-ARM64-bit-Release-JS-Tests", "factory": "TestJSFactory",
                     "platform": "wpe", "configuration": "release", "architectures": ["arm64"],
                     "workernames": ["wpe-linux-bot-40"]
+                  },
+                  {
+                    "name": "Haiku-64-bit-Release-Build", "factory": "BuildFactory",
+                    "platform": "haiku", "configuration": "release", "architectures": ["x86_64"],
+                    "workernames": ["haiku-bot-1"]
                   }
                 ],
 
@@ -836,7 +843,8 @@
                                      "WPE-Linux-ARM64-bit-Release-Debian-Stable-Build",
                                      "WPE-Linux-ARM32-bit-Release-Debian-Stable-Build",
                                      "WPE-Linux-64-bit-Release-Non-Unified-Build",
-                                     "WPE-Linux-ARM64-bit-Release-Build"]
+                                     "WPE-Linux-ARM64-bit-Release-Build",
+                                     "Haiku-64-bit-Release-Build"]
                   },
                   { "type": "PlatformSpecificScheduler", "platform": "mac-tahoe", "branch": "main", "treeStableTimer": 45.0,
                   "builderNames": ["Apple-Tahoe-Release-Build", "Apple-Tahoe-Debug-Build", "Apple-Tahoe-LLINT-CLoop-BuildAndTest", "Apple-Tahoe-Safer-CPP-Checks"]
