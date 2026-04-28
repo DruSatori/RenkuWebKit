@@ -26,16 +26,20 @@
 #pragma once
 #include "WebContextMenuProxy.h"
 #if ENABLE(CONTEXT_MENUS)
+
+#include "WebViewBase.h"
+
 namespace WebKit {
 class WebContextMenuProxyHaiku final : public WebContextMenuProxy {
 public:
-    static auto create(WebPageProxy& page, FrameInfoData&& frameInfo, ContextMenuContextData&& context, const UserData& userData)
+    static auto create(WebViewBase& view, WebPageProxy& page, FrameInfoData&& frameInfo, ContextMenuContextData&& context, const UserData& userData)
     {
-        return adoptRef(*new WebContextMenuProxyHaiku(page, WTF::move(frameInfo), WTF::move(context), userData));
+        return adoptRef(*new WebContextMenuProxyHaiku(view, page, WTF::move(frameInfo), WTF::move(context), userData));
     }
 private:
-    WebContextMenuProxyHaiku(WebPageProxy&, FrameInfoData&&, ContextMenuContextData&&, const UserData&);
+    WebContextMenuProxyHaiku(WebViewBase&, WebPageProxy&, FrameInfoData&&, ContextMenuContextData&&, const UserData&);
     void showContextMenuWithItems(Vector<Ref<WebContextMenuItem>>&&) override;
+    WebViewBase& m_view;
 };
 } // namespace WebKit
 #endif // ENABLE(CONTEXT_MENUS)
