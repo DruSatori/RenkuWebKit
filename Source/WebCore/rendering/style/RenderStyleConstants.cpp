@@ -26,7 +26,7 @@
 #include "config.h"
 #include "RenderStyleConstants.h"
 
-#include "CSSPrimitiveValueMappings.h"
+#include "StyleKeyword+Mappings.h"
 #include <wtf/text/TextStream.h>
 
 namespace WebCore {
@@ -520,6 +520,7 @@ TextStream& operator<<(TextStream& ts, EventListenerRegionType listenerType)
     case EventListenerRegionType::NonPassiveGestureEnd: ts << "active gesture end"_s; break;
     case EventListenerRegionType::GestureStart: ts << "gesture start"_s; break;
     case EventListenerRegionType::NonPassiveGestureStart: ts << "active gesture start"_s; break;
+    case EventListenerRegionType::Dblclick: ts << "dblclick"_s; break;
     }
     return ts;
 }

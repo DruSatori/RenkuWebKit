@@ -1712,6 +1712,7 @@ enum class RenderPassClosureReason
 enum class QueueSubmitReason
 {
     // Flush/Finish/Wait
+    EGLBindTexImage,
     EGLSwapBuffers,
     EGLWaitClient,
     GLFinish,
@@ -1764,6 +1765,7 @@ enum class QueueSubmitReason
     // Others
     DeferredFlush,
     DrawOverlay,
+    TileMemoryFallback,
 
     InvalidEnum,
     EnumCount = InvalidEnum,

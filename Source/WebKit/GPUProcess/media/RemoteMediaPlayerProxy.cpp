@@ -56,6 +56,7 @@
 #include <WebCore/NotImplemented.h>
 #include <WebCore/ResourceError.h>
 #include <WebCore/SecurityOrigin.h>
+#include <wtf/Borrow.h>
 #include <wtf/MemoryFootprint.h>
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/UniqueRef.h>
@@ -293,6 +294,10 @@ void RemoteMediaPlayerProxy::setVolumeLocked(bool volumeLocked)
 void RemoteMediaPlayerProxy::setVolume(double volume)
 {
     protect(m_player)->setVolume(volume);
+#if ENABLE(WEB_AUDIO) && PLATFORM(COCOA)
+    if (RefPtr provider = m_remoteAudioSourceProvider)
+        provider->setVolume(volume);
+#endif
 }
 
 void RemoteMediaPlayerProxy::setMuted(bool muted)
@@ -334,6 +339,12 @@ void RemoteMediaPlayerProxy::setPageIsVisible(bool visible)
 {
     ALWAYS_LOG(LOGIDENTIFIER, visible);
     protect(m_player)->setPageIsVisible(visible);
+}
+
+void RemoteMediaPlayerProxy::setViewportVisibility(ViewportVisibility visibility)
+{
+    ALWAYS_LOG(LOGIDENTIFIER, visibility);
+    protect(m_player)->setViewportVisibility(visibility);
 }
 
 void RemoteMediaPlayerProxy::setShouldMaintainAspectRatio(bool maintainRatio)
@@ -463,19 +474,19 @@ void RemoteMediaPlayerProxy::mediaPlayerReadyStateChanged()
 
 void RemoteMediaPlayerProxy::mediaPlayerVolumeChanged()
 {
-    protect(m_webProcessConnection)->send(Messages::MediaPlayerPrivateRemote::VolumeChanged(protect(m_player)->volume()), m_id);
+    m_webProcessConnection->send(Messages::MediaPlayerPrivateRemote::VolumeChanged(m_player->volume()), m_id);
 }
 
 void RemoteMediaPlayerProxy::mediaPlayerMuteChanged()
 {
-    protect(m_webProcessConnection)->send(Messages::MediaPlayerPrivateRemote::MuteChanged(protect(m_player)->muted()), m_id);
+    m_webProcessConnection->send(Messages::MediaPlayerPrivateRemote::MuteChanged(m_player->muted()), m_id);
 }
 
 static MediaTimeUpdateData timeUpdateData(const MediaPlayer& player, MediaTime time)
 {
     return {
         time,
-        player.timeIsProgressing(),
+        player.timeIsProgressing() ? player.effectiveRate() : 0.0,
         MonotonicTime::now()
     };
 }
@@ -666,7 +677,7 @@ void RemoteMediaPlayerProxy::addRemoteAudioTrackProxy(WebCore::AudioTrackPrivate
     track.setLogger(protect(m_logger), mediaPlayerLogIdentifier());
 #endif
 
-    for (auto& audioTrack : m_audioTracks) {
+    for (auto& audioTrack : borrow(m_audioTracks).get()) {
         if (audioTrack.get() == track)
             return;
         if (audioTrack->id() == track.id()) {
@@ -680,7 +691,7 @@ void RemoteMediaPlayerProxy::addRemoteAudioTrackProxy(WebCore::AudioTrackPrivate
 
 void RemoteMediaPlayerProxy::audioTrackSetEnabled(TrackID trackId, bool enabled)
 {
-    for (auto& track : m_audioTracks) {
+    for (Ref track : borrow(m_audioTracks).get()) {
         if (track->id() == trackId) {
             track->setEnabled(enabled);
             return;
@@ -699,7 +710,7 @@ void RemoteMediaPlayerProxy::addRemoteVideoTrackProxy(WebCore::VideoTrackPrivate
     track.setLogger(protect(m_logger), mediaPlayerLogIdentifier());
 #endif
 
-    for (auto& videoTrack : m_videoTracks) {
+    for (auto& videoTrack : borrow(m_videoTracks).get()) {
         if (videoTrack.get() == track)
             return;
         if (videoTrack->id() == track.id()) {
@@ -713,7 +724,7 @@ void RemoteMediaPlayerProxy::addRemoteVideoTrackProxy(WebCore::VideoTrackPrivate
 
 void RemoteMediaPlayerProxy::videoTrackSetSelected(TrackID trackId, bool selected)
 {
-    for (auto& track : m_videoTracks) {
+    for (Ref track : borrow(m_videoTracks).get()) {
         if (track->id() == trackId) {
             track->setSelected(selected);
             return;
@@ -732,7 +743,7 @@ void RemoteMediaPlayerProxy::addRemoteTextTrackProxy(WebCore::InbandTextTrackPri
     track.setLogger(protect(m_logger), mediaPlayerLogIdentifier());
 #endif
 
-    for (auto& textTrack : m_textTracks) {
+    for (auto& textTrack : borrow(m_textTracks).get()) {
         if (textTrack.get() == track)
             return;
         if (textTrack->id() == track.id()) {
@@ -746,7 +757,7 @@ void RemoteMediaPlayerProxy::addRemoteTextTrackProxy(WebCore::InbandTextTrackPri
 
 void RemoteMediaPlayerProxy::textTrackSetMode(TrackID trackId, WebCore::InbandTextTrackPrivate::Mode mode)
 {
-    for (auto& track : m_textTracks) {
+    for (Ref track : borrow(m_textTracks).get()) {
         if (track->id() == trackId) {
             track->setMode(mode);
             return;

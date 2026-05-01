@@ -1,6 +1,7 @@
 /*
  * (C) 1999-2003 Lars Knoll (knoll@kde.org)
  * Copyright (C) 2004-2023 Apple Inc. All rights reserved.
+ * Copyright (C) 2026 Samuel Weinig <sam@webkit.org>
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Library General Public
@@ -84,6 +85,7 @@ public:
     bool isCounter() const { return m_classType == ClassType::Counter; }
     bool isCrossfadeValue() const { return m_classType == ClassType::Crossfade; }
     bool isCursorImageValue() const { return m_classType == ClassType::CursorImage; }
+    bool isCustomIdentValue() const { return m_classType == ClassType::CustomIdent; }
     bool isCustomPropertyValue() const { return m_classType == ClassType::CustomProperty; }
     bool isDynamicRangeLimitValue() const { return m_classType == ClassType::DynamicRangeLimit; }
     bool isEasingFunctionValue() const { return m_classType == ClassType::EasingFunction; }
@@ -91,6 +93,7 @@ public:
     bool isFilterValue() const { return m_classType == ClassType::Filter; }
     bool isFontFaceSrcLocalValue() const { return m_classType == ClassType::FontFaceSrcLocal; }
     bool isFontFaceSrcResourceValue() const { return m_classType == ClassType::FontFaceSrcResource; }
+    bool isFontFamilyNameValue() const { return m_classType == ClassType::FontFamilyName; }
     bool isFontFeatureValue() const { return m_classType == ClassType::FontFeature; }
     bool isFontStyleRangeValue() const { return m_classType == ClassType::FontStyleRange; }
     bool isFontStyleWithAngleValue() const { return m_classType == ClassType::FontStyleWithAngle; }
@@ -103,6 +106,7 @@ public:
     bool isGridLineNamesValue() const { return m_classType == ClassType::GridLineNames; }
     bool isGridLineValue() const { return m_classType == ClassType::GridLineValue; }
     bool isGridTemplateAreasValue() const { return m_classType == ClassType::GridTemplateAreas; }
+    bool isKeywordValue() const { return m_classType == ClassType::Keyword; }
     bool isImageSetOptionValue() const { return m_classType == ClassType::ImageSetOption; }
     bool isImageSetValue() const { return m_classType == ClassType::ImageSet; }
     bool isImageValue() const { return m_classType == ClassType::Image; }
@@ -121,6 +125,7 @@ public:
     bool isRect() const { return m_classType == ClassType::Rect; }
     bool isReflectValue() const { return m_classType == ClassType::Reflect; }
     bool isScrollValue() const { return m_classType == ClassType::Scroll; }
+    bool isStringValue() const { return m_classType == ClassType::String; }
     bool isSubgridValue() const { return m_classType == ClassType::Subgrid; }
     bool isTextShadowPropertyValue() const { return m_classType == ClassType::TextShadowProperty; }
     bool isTransformListValue() const { return m_classType == ClassType::TransformList; }
@@ -171,12 +176,6 @@ public:
     static constexpr size_t ValueSeparatorBits = 2;
     enum ValueSeparator : uint8_t { SpaceSeparator, CommaSeparator, SlashSeparator };
 
-    inline bool isCustomIdent() const;
-    inline String customIdent() const;
-
-    inline bool isString() const;
-    inline String string() const;
-
     inline bool isInteger() const;
     inline int integer(const CSSToLengthConversionData&) const;
     inline int integerDeprecated() const;
@@ -185,10 +184,6 @@ public:
     inline const CSSValue& second() const; // CSSValuePair
     inline const Quad& quad() const; // CSSValueQuad
     inline const Rect& rect() const; // CSSSValueRect
-
-    // FIXME: Should these be named isIdent and ident instead?
-    inline bool isValueID() const;
-    inline CSSValueID valueID() const;
 
     bool customMayDependOnBaseURL() const { return false; }
     IterationStatus customVisitChildren(NOESCAPE const Function<IterationStatus(CSSValue&)>&) const { return IterationStatus::Continue; }
@@ -226,6 +221,7 @@ protected:
         ColorScheme,
 #endif
         Counter,
+        CustomIdent,
         CustomProperty,
         DynamicRangeLimit,
         EasingFunction,
@@ -233,6 +229,7 @@ protected:
         Font,
         FontFaceSrcLocal,
         FontFaceSrcResource,
+        FontFamilyName,
         FontFeature,
         FontStyleRange,
         FontStyleWithAngle,
@@ -240,6 +237,7 @@ protected:
         GridLineNames,
         GridLineValue,
         GridTemplateAreas,
+        Keyword,
         OffsetRotate,
         Path,
         ShorthandSubstitution,
@@ -256,6 +254,7 @@ protected:
         URL,
         UnicodeRange,
         ValuePair,
+        String,
         Substitution,
         View,
 

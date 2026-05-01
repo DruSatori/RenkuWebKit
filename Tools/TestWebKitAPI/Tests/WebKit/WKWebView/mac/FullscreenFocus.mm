@@ -56,16 +56,16 @@ static bool didExitFullscreen;
 namespace TestWebKitAPI {
 
 // FIXME: Re-enable this test once webkit.org/b/248093 is resolved. Flaky timeout on Sonoma+ rdar://136717743
-#if (!defined(NDEBUG) || (PLATFORM(MAC) && __MAC_OS_X_VERSION_MIN_REQUIRED >= 140000))
+#if (!defined(NDEBUG) || PLATFORM(MAC))
 TEST(Fullscreen, DISABLED_Focus)
 #else
 TEST(Fullscreen, Focus)
 #endif
 {
-    auto configuration = adoptNS([[WKWebViewConfiguration alloc] init]);
+    RetainPtr configuration = adoptNS([[WKWebViewConfiguration alloc] init]);
     [configuration preferences].elementFullscreenEnabled = YES;
-    auto webView = adoptNS([[TestWKWebView alloc] initWithFrame:NSMakeRect(0, 0, 300, 300) configuration:configuration.get() addToWindow:YES]);
-    auto handler = adoptNS([[FullscreenFocusUIDelegate alloc] init]);
+    RetainPtr webView = adoptNS([[TestWKWebView alloc] initWithFrame:NSMakeRect(0, 0, 300, 300) configuration:configuration.get() addToWindow:YES]);
+    RetainPtr handler = adoptNS([[FullscreenFocusUIDelegate alloc] init]);
     [webView _setFullscreenDelegate:handler.get()];
 
     bool canplaythrough = false;

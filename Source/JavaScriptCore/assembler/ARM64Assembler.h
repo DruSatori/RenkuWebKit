@@ -264,6 +264,7 @@ public:
         : m_indexOfLastWatchpoint(INT_MIN)
         , m_indexOfTailOfLastWatchpoint(INT_MIN)
     {
+        m_jumpsToLink.reserveInitialCapacity(64);
     }
     
     AssemblerBuffer& buffer() LIFETIME_BOUND { return m_buffer; }
@@ -1809,6 +1810,13 @@ public:
     ALWAYS_INLINE void smull2v(FPRegisterID vd, FPRegisterID vn, FPRegisterID vm, SIMDLane inputLane) { smullv(vd, vn, vm, inputLane, 1, 0); }
     ALWAYS_INLINE void umullv(FPRegisterID vd, FPRegisterID vn, FPRegisterID vm, SIMDLane inputLane) { smullv(vd, vn, vm, inputLane, 0, 1); }
     ALWAYS_INLINE void umull2v(FPRegisterID vd, FPRegisterID vn, FPRegisterID vm, SIMDLane inputLane) { smullv(vd, vn, vm, inputLane, 1, 1); }
+
+    // SDOT Vd.4S, Vn.16B, Vm.16B — signed dot product, accumulating into Vd
+    // Requires FEAT_DotProd (ARMv8.2-A optional, ARMv8.4-A mandatory)
+    ALWAYS_INLINE void sdotv(FPRegisterID vd, FPRegisterID vn, FPRegisterID vm)
+    {
+        insn(0b01001110'10'0'00000'10010'1'00000'00000 | (vm << 16) | (vn << 5) | vd);
+    }
 
     ALWAYS_INLINE void sqrdmlahv(FPRegisterID vd, FPRegisterID vn, FPRegisterID vm, SIMDLane lane)
     {

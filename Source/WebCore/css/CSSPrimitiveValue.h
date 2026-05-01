@@ -2,6 +2,7 @@
  * (C) 1999-2003 Lars Knoll (knoll@kde.org)
  * Copyright (C) 2004-2023 Apple Inc. All rights reserved.
  * Copyright (C) 2007 Alexey Proskuryakov <ap@webkit.org>
+ * Copyright (C) 2026 Samuel Weinig <sam@webkit.org>
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Library General Public
@@ -21,10 +22,8 @@
 
 #pragma once
 
-#include <WebCore/CSSAttrValue.h>
 #include <WebCore/CSSCalcValue.h>
 #include <WebCore/CSSPrimitiveNumericUnits.h>
-#include <WebCore/CSSPropertyNames.h>
 #include <WebCore/CSSValue.h>
 #include <WebCore/CSSValueKeywords.h>
 #include <WebCore/LayoutUnit.h>
@@ -57,7 +56,6 @@ public:
 
     // FIXME: Some of these use primitiveUnitType() and some use NODELETE primitiveType(). Many that use primitiveUnitType() are likely broken with calc().
     bool isAngle() const { return unitCategory(primitiveType()) == CSSUnitCategory::Angle; }
-    bool isAttr() const { return primitiveUnitType() == CSSUnitType::CSS_ATTR; }
     bool isFontIndependentLength() const { return isFontIndependentLength(primitiveUnitType()); }
     bool isFontRelativeLength() const { return isFontRelativeLength(primitiveUnitType()); }
     bool isParentFontRelativeLength() const { return isPercentage() || (isFontRelativeLength() && !isRootFontRelativeLength()); }
@@ -88,27 +86,6 @@ public:
     static Ref<CSSPrimitiveValue> create(double, CSSUnitType);
     static Ref<CSSPrimitiveValue> NODELETE createInteger(double);
     static Ref<CSSPrimitiveValue> create(Ref<CSSCalc::Value>);
-    static Ref<CSSPrimitiveValue> NODELETE create(Ref<CSSAttrValue>);
-
-    static inline Ref<CSSPrimitiveValue> create(CSSValueID);
-    bool isValueID() const { return primitiveUnitType() == CSSUnitType::CSS_VALUE_ID; }
-    CSSValueID valueID() const { return isValueID() ? m_value.valueID : CSSValueInvalid; }
-
-    static Ref<CSSPrimitiveValue> NODELETE create(CSSPropertyID);
-    bool isPropertyID() const { return primitiveUnitType() == CSSUnitType::CSS_PROPERTY_ID; }
-    CSSPropertyID propertyID() const { return isPropertyID() ? m_value.propertyID : CSSPropertyInvalid; }
-
-    bool isString() const { return primitiveUnitType() == CSSUnitType::CSS_STRING; }
-    static Ref<CSSPrimitiveValue> create(String);
-
-    static Ref<CSSPrimitiveValue> createCustomIdent(String);
-    bool isCustomIdent() const { return primitiveUnitType() == CSSUnitType::CustomIdent; }
-    String customIdent() const { ASSERT(isCustomIdent()); return stringValue(); }
-
-    static Ref<CSSPrimitiveValue> createFontFamily(String);
-    bool isFontFamily() const { return primitiveUnitType() == CSSUnitType::CSS_FONT_FAMILY; }
-
-    static inline CSSPrimitiveValue& implicitInitialValue();
 
     ~CSSPrimitiveValue();
 
@@ -176,7 +153,6 @@ public:
 
     WEBCORE_EXPORT String stringValue() const;
     const CSSCalc::Value* cssCalcValue() const { return isCalculated() ? m_value.calc : nullptr; }
-    const CSSAttrValue* cssAttrValue() const { return isAttr() ? m_value.attr : nullptr; }
 
     String customCSSText(const CSS::SerializationContext&) const;
 
@@ -192,16 +168,11 @@ private:
     friend LazyNeverDestroyed<CSSPrimitiveValue>;
     friend bool CSSValue::addHash(Hasher&) const;
 
-    explicit CSSPrimitiveValue(CSSPropertyID);
     CSSPrimitiveValue(const String&, CSSUnitType);
     CSSPrimitiveValue(double, CSSUnitType);
     explicit CSSPrimitiveValue(Ref<CSSCalc::Value>);
-    explicit CSSPrimitiveValue(Ref<CSSAttrValue>);
 
-    CSSPrimitiveValue(StaticCSSValueTag, CSSValueID);
     CSSPrimitiveValue(StaticCSSValueTag, double, CSSUnitType);
-    enum ImplicitInitialValueTag { ImplicitInitialValue };
-    CSSPrimitiveValue(StaticCSSValueTag, ImplicitInitialValueTag);
 
     CSSUnitType primitiveUnitType() const { return static_cast<CSSUnitType>(m_primitiveUnitType); }
     void setPrimitiveUnitType(CSSUnitType type) { m_primitiveUnitType = std::to_underlying(type); }
@@ -220,7 +191,11 @@ private:
 
     // MARK: Non-converting
     double doubleValue(const CSSToLengthConversionData&) const;
-    double doubleValueNoConversionDataRequired() const { ASSERT(!isCalculated()); return m_value.number; }
+    double doubleValueNoConversionDataRequired() const
+    {
+        ASSERT(!isCalculated());
+        return m_value.number;
+    }
     double doubleValueDeprecated() const;
     double doubleValueDividingBy100IfPercentage(const CSSToLengthConversionData&) const;
     double NODELETE doubleValueDividingBy100IfPercentageNoConversionDataRequired() const;
@@ -244,16 +219,10 @@ private:
     static constexpr bool isViewportPercentageLength(CSSUnitType);
 
     union {
-        CSSPropertyID propertyID;
-        CSSValueID valueID;
         double number;
-        StringImpl* string;
         const CSSCalc::Value* calc;
-        const CSSAttrValue* attr;
     } m_value;
 };
-
-template<typename TargetType> constexpr TargetType fromCSSValueID(CSSValueID);
 
 constexpr bool CSSPrimitiveValue::isFontIndependentLength(CSSUnitType type)
 {
@@ -658,111 +627,6 @@ template<typename T> T CSSPrimitiveValue::resolveAsLengthDeprecated() const
 {
     ASSERT(isLength());
     return valueDeprecated<T>(CSSUnitType::CSS_PX);
-}
-
-// MARK: valueID(...)
-
-inline CSSValueID valueID(const CSSPrimitiveValue& value)
-{
-    return value.valueID();
-}
-
-inline CSSValueID valueID(const CSSPrimitiveValue* value)
-{
-    return value ? valueID(*value) : CSSValueInvalid;
-}
-
-inline CSSValueID valueID(const CSSValue& value)
-{
-    auto* primitiveValue = dynamicDowncast<CSSPrimitiveValue>(value);
-    return primitiveValue ? valueID(*primitiveValue) : CSSValueInvalid;
-}
-
-inline CSSValueID valueID(const CSSValue* value)
-{
-    return value ? valueID(*value) : CSSValueInvalid;
-}
-
-inline bool isValueID(const CSSPrimitiveValue& value, CSSValueID id)
-{
-    return valueID(value) == id;
-}
-
-inline bool isValueID(const CSSPrimitiveValue* value, CSSValueID id)
-{
-    return valueID(value) == id;
-}
-
-inline bool isValueID(const RefPtr<CSSPrimitiveValue>& value, CSSValueID id)
-{
-    return valueID(value.get()) == id;
-}
-
-inline bool isValueID(const Ref<CSSPrimitiveValue>& value, CSSValueID id)
-{
-    return valueID(value.get()) == id;
-}
-
-inline bool isValueID(const CSSValue& value, CSSValueID id)
-{
-    return valueID(value) == id;
-}
-
-inline bool isValueID(const CSSValue* value, CSSValueID id)
-{
-    return valueID(value) == id;
-}
-
-inline bool isValueID(const RefPtr<CSSValue>& value, CSSValueID id)
-{
-    return isValueID(value.get(), id);
-}
-
-inline bool isValueID(const Ref<CSSValue>& value, CSSValueID id)
-{
-    return isValueID(value.get(), id);
-}
-
-inline bool isCustomIdentValue(const CSSValue& value)
-{
-    auto* primitiveValue = dynamicDowncast<CSSPrimitiveValue>(value);
-    return primitiveValue && primitiveValue->isCustomIdent();
-}
-
-inline bool CSSValue::isValueID() const
-{
-    auto* value = dynamicDowncast<CSSPrimitiveValue>(*this);
-    return value && value->isValueID();
-}
-
-inline CSSValueID CSSValue::valueID() const
-{
-    auto* value = dynamicDowncast<CSSPrimitiveValue>(*this);
-    return value ? value->valueID() : CSSValueInvalid;
-}
-
-inline bool CSSValue::isCustomIdent() const
-{
-    auto* value = dynamicDowncast<CSSPrimitiveValue>(*this);
-    return value && value->isCustomIdent();
-}
-
-inline String CSSValue::customIdent() const
-{
-    ASSERT(isCustomIdent());
-    return downcast<CSSPrimitiveValue>(*this).stringValue();
-}
-
-inline bool CSSValue::isString() const
-{
-    auto* value = dynamicDowncast<CSSPrimitiveValue>(*this);
-    return value && value->isString();
-}
-
-inline String CSSValue::string() const
-{
-    ASSERT(isString());
-    return downcast<CSSPrimitiveValue>(*this).stringValue();
 }
 
 inline bool CSSValue::isInteger() const

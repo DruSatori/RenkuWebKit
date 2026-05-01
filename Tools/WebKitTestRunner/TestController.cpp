@@ -29,6 +29,7 @@
 #include "DataFunctions.h"
 #include "DictionaryFunctions.h"
 #include "EventSenderProxy.h"
+#include "ExternalURLBlockingHelpers.h"
 #include "Options.h"
 #include "PlatformWebView.h"
 #include "StringFunctions.h"
@@ -530,6 +531,20 @@ void TestController::tooltipDidChange(WKPageRef, WKStringRef tooltip, const void
 void TestController::tooltipDidChange(WKStringRef tooltip)
 {
     m_tooltipCallbacks.notifyListeners(tooltip);
+}
+
+static void cursorDidChangeForTesting(WKStringRef cursorInfo, const void*)
+{
+    TestController::singleton().cursorDidChange(cursorInfo);
+}
+
+void TestController::cursorDidChange(WKStringRef cursorInfo)
+{
+    m_cursorCallbacks.notifyListeners(cursorInfo);
+#if PLATFORM(MAC)
+    if (m_mainWebView)
+        m_mainWebView->updateCursorOverlayImage();
+#endif
 }
 
 void TestController::Callbacks::append(WKJSHandleRef handle)
@@ -1439,6 +1454,7 @@ bool TestController::resetStateToConsistentValues(const TestOptions& options, Re
     WKContextSetCacheModel(TestController::singleton().context(), kWKCacheModelDocumentBrowser);
 
     WKWebsiteDataStoreResetServiceWorkerFetchTimeoutForTesting(websiteDataStore());
+    WKWebsiteDataStoreClearCrossOriginPreflightResultCacheForTesting(websiteDataStore());
 
     WKWebsiteDataStoreSetResourceLoadStatisticsEnabled(websiteDataStore(), true);
     WKWebsiteDataStoreClearAllDeviceOrientationPermissions(websiteDataStore());
@@ -1615,6 +1631,11 @@ bool TestController::resetStateToConsistentValues(const TestOptions& options, Re
         m_finishExitFullscreenHandler();
 
     m_tooltipCallbacks.clear();
+    m_cursorCallbacks.clear();
+    if (m_mainWebView && m_mainWebView->options().shouldShowCursor())
+        WKPageSetCursorDidChangeCallbackForTesting(mainWebView()->page(), cursorDidChangeForTesting, nullptr);
+    else
+        WKPageSetCursorDidChangeCallbackForTesting(mainWebView()->page(), nullptr, nullptr);
     m_beginSwipeCallbacks.clear();
     m_willEndSwipeCallbacks.clear();
     m_didEndSwipeCallbacks.clear();
@@ -1948,6 +1969,7 @@ if (window.testRunner) {
     let createHandle = (object) => object ? window.webkit.createJSHandle(object) : undefined;
 
     testRunner.installTooltipDidChangeCallback = callback => post(['InstallTooltipCallback', createHandle(callback)]);
+    testRunner.installCursorDidChangeCallback = callback => post(['InstallCursorCallback', createHandle(callback)]);
     testRunner.installDidBeginSwipeCallback = callback => post(['InstallBeginSwipeCallback', createHandle(callback)]);
     testRunner.installWillEndSwipeCallback = callback => post(['InstallWillEndSwipeCallback', createHandle(callback)]);
     testRunner.installDidEndSwipeCallback = callback => post(['InstallDidEndSwipeCallback', createHandle(callback)]);
@@ -2477,6 +2499,12 @@ void TestController::didReceiveScriptMessage(WKScriptMessageRef message, Complet
 
     if (WKStringIsEqualToUTF8CString(command, "InstallTooltipCallback")) {
         m_tooltipCallbacks.append(dynamic_wk_cast<WKJSHandleRef>(argument));
+        return completionHandler(nullptr);
+    }
+
+    if (WKStringIsEqualToUTF8CString(command, "InstallCursorCallback")) {
+        m_cursorCallbacks.append(dynamic_wk_cast<WKJSHandleRef>(argument));
+        WKPageSetCursorDidChangeCallbackForTesting(mainWebView()->page(), cursorDidChangeForTesting, nullptr);
         return completionHandler(nullptr);
     }
 
@@ -3432,6 +3460,11 @@ void TestController::didReceiveSynchronousMessageFromInjectedBundle(WKStringRef 
 
     if (WKStringIsEqualToUTF8CString(messageName, "AXSearchPredicate"))
         return completionHandler(handleAXSearchPredicate(dictionaryValue(messageBody)).get());
+
+    if (WKStringIsEqualToUTF8CString(messageName, "AXPerformAction")) {
+        handleAXPerformAction(dictionaryValue(messageBody));
+        return completionHandler(nullptr);
+    }
 #endif
 
     completionHandler(protectedCurrentInvocation()->didReceiveSynchronousMessageFromInjectedBundle(messageName, messageBody).get());
@@ -4226,7 +4259,37 @@ void TestController::decidePolicyForNavigationAction(WKPageRef page, WKNavigatio
     m_shouldSwapToDefaultSessionOnNextNavigation = false;
 
     auto request = adoptWK(WKNavigationActionCopyRequest(navigationAction));
-    if (auto targetFrame = adoptWK(WKNavigationActionCopyTargetFrameInfo(navigationAction)); targetFrame && m_dumpPolicyDelegateCallbacks) {
+    auto targetFrame = adoptWK(WKNavigationActionCopyTargetFrameInfo(navigationAction));
+
+    // Block access to external URLs in subframe navigations when site isolation is enabled.
+    // With site isolation, the injected bundle's willSendRequestForFrame callback cannot emit
+    // the console message because WKBundleFrameGetJavaScriptContext returns null for provisional
+    // frames in the new process. Without site isolation, the injected bundle handles this.
+    if (targetFrame && !WKFrameInfoGetIsMainFrame(targetFrame.get()) && protectedCurrentInvocation()->options().siteIsolationEnabled()) {
+        if (auto url = adoptWK(WKURLRequestCopyURL(request.get()))) {
+            auto host = adoptWK(WKURLCopyHostName(url.get()));
+            auto scheme = adoptWK(WKURLCopyScheme(url.get()));
+            if (isExternalURLBlockable(host.get(), scheme.get())) {
+                bool mainFrameIsExternal = false;
+                WKFrameRef mainFrame = WKPageGetMainFrame(page);
+                if (mainFrame) {
+                    auto mainFrameURL = adoptWK(WKFrameCopyURL(mainFrame));
+                    if (!mainFrameURL || WKStringIsEqualToUTF8CString(adoptWK(WKURLCopyString(mainFrameURL.get())).get(), "about:blank"))
+                        mainFrameURL = adoptWK(WKFrameCopyProvisionalURL(mainFrame));
+                    mainFrameIsExternal = isMainFrameURLExternal(mainFrameURL.get());
+                }
+                if (!mainFrameIsExternal && !m_allowedHosts.count(toSTD(host))) {
+                    auto urlString = adoptWK(WKURLCopyString(url.get()));
+                    auto blockedURL = sanitizeExternalURL(urlString.get());
+                    protectedCurrentInvocation()->outputText(makeString("CONSOLE MESSAGE: Blocked access to external URL "_s, blockedURL, '\n'));
+                    WKFramePolicyListenerIgnore(listener);
+                    return;
+                }
+            }
+        }
+    }
+
+    if (targetFrame && m_dumpPolicyDelegateCallbacks) {
         protectedCurrentInvocation()->outputText(makeString(" - decidePolicyForNavigationAction\n"_s, string(request.get(), page),
             " is main frame - "_s, targetFrame && WKFrameInfoGetIsMainFrame(targetFrame.get()) ? "yes"_s : "no"_s,
             " should open URLs externally - "_s, WKNavigationActionGetShouldOpenExternalSchemes(navigationAction) ? "yes"_s : "no"_s, '\n'));
@@ -4234,6 +4297,10 @@ void TestController::decidePolicyForNavigationAction(WKPageRef page, WKNavigatio
 
     if (m_policyDelegateEnabled) {
         auto url = adoptWK(WKURLRequestCopyURL(request.get()));
+        if (!url) {
+            WKFramePolicyListenerUse(listener);
+            return;
+        }
         auto urlScheme = adoptWK(WKURLCopyScheme(url.get()));
 
         StringBuilder stringBuilder;
@@ -5699,6 +5766,19 @@ WKRetainPtr<WKTypeRef> TestController::handleAXSearchPredicate(WKDictionaryRef m
     }
 
     return tokenArray;
+}
+
+void TestController::handleAXPerformAction(WKDictionaryRef messageBody)
+{
+    uint64_t elementToken = uint64Value(messageBody, "elementToken");
+    WKStringRef actionName = stringValue(messageBody, "actionName");
+
+    AXUIElementRef element = static_cast<AXUIElementRef>(getAXElement(elementToken));
+    if (!element)
+        return;
+
+    RetainPtr actionNameCF = adoptCF(CFStringCreateWithCString(kCFAllocatorDefault, toSTD(actionName).c_str(), kCFStringEncodingUTF8));
+    AXUIElementPerformAction(element, actionNameCF.get());
 }
 
 #endif // PLATFORM(MAC)

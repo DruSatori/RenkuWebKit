@@ -30,8 +30,8 @@
 #import "Helpers/PlatformUtilities.h"
 #import "Helpers/Test.h"
 #import "Helpers/cocoa/TestWKWebView.h"
-#import "WebCoreTestSupport.h"
 #import <JavaScriptCore/JSContext.h>
+#import <WebCoreTestSupport/WebCoreTestSupport.h>
 #import <WebKit/WKPreferencesPrivate.h>
 #import <WebKit/WKUIDelegatePrivate.h>
 #import <WebKit/_WKFullscreenDelegate.h>
@@ -95,7 +95,7 @@ TEST_F(PreferredAudioBufferSize, VideoOnly)
 }
 
 // rdar://136784916
-#if PLATFORM(MAC) && __MAC_OS_X_VERSION_MIN_REQUIRED >= 140000
+#if PLATFORM(MAC)
 TEST_F(PreferredAudioBufferSize, DISABLED_VideoWithAudio)
 #else
 TEST_F(PreferredAudioBufferSize, VideoWithAudio)

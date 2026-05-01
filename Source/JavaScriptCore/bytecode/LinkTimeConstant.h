@@ -61,6 +61,8 @@ class JSGlobalObject;
     v(resolvePromiseWithFirstResolvingFunctionCallCheck, nullptr) \
     v(rejectPromiseWithFirstResolvingFunctionCallCheck, nullptr) \
     v(fulfillPromiseWithFirstResolvingFunctionCallCheck, nullptr) \
+    v(newResolvedPromise, nullptr) \
+    v(newRejectedPromise, nullptr) \
     v(resolveWithInternalMicrotaskForAsyncAwait, nullptr) \
     v(asyncGeneratorQueueEnqueue, nullptr) \
     v(asyncGeneratorQueueDequeueResolve, nullptr) \
@@ -92,7 +94,6 @@ class JSGlobalObject;
     v(Iterator, nullptr) \
     v(min, nullptr) \
     v(Promise, nullptr) \
-    v(InternalPromise, nullptr) \
     v(defaultPromiseThen, nullptr) \
     v(repeatCharacter, nullptr) \
     v(isArray, nullptr) \

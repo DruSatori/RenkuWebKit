@@ -429,8 +429,8 @@ static NSString *overrideBundleIdentifier(id, SEL)
     }
 
 #if USE(BROWSERENGINEKIT)
-    auto nsAlternatives = adoptNS([[NSTextAlternatives alloc] initWithPrimaryString:primaryString alternativeStrings:alternativeStrings]);
-    auto alternatives = adoptNS([[BETextAlternatives alloc] _initWithNSTextAlternatives:nsAlternatives.get()]);
+    RetainPtr nsAlternatives = adoptNS([[NSTextAlternatives alloc] initWithPrimaryString:primaryString alternativeStrings:alternativeStrings]);
+    RetainPtr alternatives = adoptNS([[BETextAlternatives alloc] _initWithNSTextAlternatives:nsAlternatives.get()]);
     [self.asyncTextInput insertTextAlternatives:alternatives.get()];
 #else
     [self.textInputContentView insertText:primaryString alternatives:alternativeStrings style:UITextAlternativeStyleNone];
@@ -441,7 +441,7 @@ static NSString *overrideBundleIdentifier(id, SEL)
 
 static RetainPtr<BEKeyEntry> wrap(WebEvent *webEvent)
 {
-    auto uiKeyEvent = adoptNS([allocUIKeyEventInstance() initWithWebEvent:webEvent]);
+    RetainPtr uiKeyEvent = adoptNS([allocUIKeyEventInstance() initWithWebEvent:webEvent]);
     return adoptNS([[BEKeyEntry alloc] _initWithUIKitKeyEvent:uiKeyEvent.get()]);
 }
 
@@ -583,7 +583,7 @@ static WebEvent *unwrap(BEKeyEntry *event)
 
 - (void)expectElementTagsInOrder:(NSArray<NSString *> *)tagNames
 {
-    auto remainingTags = adoptNS([tagNames mutableCopy]);
+    RetainPtr remainingTags = adoptNS([tagNames mutableCopy]);
     NSArray<NSString *> *tagsInBody = self.tagsInBody;
     for (NSString *tag in tagsInBody.reverseObjectEnumerator) {
         if ([tag isEqualToString:[remainingTags lastObject]])
@@ -823,9 +823,15 @@ static IterationStatus forEachCALayer(CALayer *layer, IterationStatus(^visitor)(
 
 - (CGImageRef)snapshotAfterScreenUpdates
 {
+    return [self snapshotAfterScreenUpdatesInRect:CGRectNull];
+}
+
+- (CGImageRef)snapshotAfterScreenUpdatesInRect:(CGRect)rect
+{
     __block RetainPtr<CGImage> result;
     __block bool done = false;
     RetainPtr configuration = adoptNS([WKSnapshotConfiguration new]);
+    [configuration setRect:rect];
     [configuration setAfterScreenUpdates:YES];
     [self takeSnapshotWithConfiguration:configuration.get() completionHandler:^(TestWebKitAPI::Util::PlatformImage *snapshot, NSError *) {
         result = TestWebKitAPI::Util::convertToCGImage(snapshot);
@@ -864,7 +870,8 @@ static IterationStatus forEachCALayer(CALayer *layer, IterationStatus(^visitor)(
 #ifdef __cplusplus
 
 @implementation TestMessageHandler {
-    NSMutableDictionary<NSString *, dispatch_block_t> *_messageHandlers;
+    RetainPtr<NSMutableDictionary<NSString *, dispatch_block_t>> _messageHandlers;
+    RetainPtr<NSMutableArray<NSString *>> _receivedMessages;
 }
 
 - (void)addMessage:(NSString *)message withHandler:(dispatch_block_t)handler
@@ -872,7 +879,7 @@ static IterationStatus forEachCALayer(CALayer *layer, IterationStatus(^visitor)(
     if (!_messageHandlers)
         _messageHandlers = [NSMutableDictionary dictionary];
 
-    _messageHandlers[message] = adoptNS([handler copy]).autorelease();
+    _messageHandlers.get()[message] = adoptNS([handler copy]).autorelease();
 }
 
 - (void)removeMessage:(NSString *)message
@@ -882,10 +889,19 @@ static IterationStatus forEachCALayer(CALayer *layer, IterationStatus(^visitor)(
 
 - (void)userContentController:(WKUserContentController *)userContentController didReceiveScriptMessage:(WKScriptMessage *)message
 {
-    if (dispatch_block_t handler = _messageHandlers[message.body])
+    if (!_receivedMessages)
+        _receivedMessages = adoptNS([[NSMutableArray alloc] init]);
+    [_receivedMessages addObject:message.body];
+
+    if (dispatch_block_t handler = _messageHandlers.get()[message.body])
         handler();
     if (_didReceiveScriptMessage)
         _didReceiveScriptMessage(message.body);
+}
+
+- (NSArray<NSString *> *)receivedMessages
+{
+    return _receivedMessages.get();
 }
 
 @end
@@ -1046,7 +1062,7 @@ static InputSessionChangeCount nextInputSessionChangeCount()
 
 - (instancetype)initWithFrame:(CGRect)frame
 {
-    auto defaultConfiguration = adoptNS([[WKWebViewConfiguration alloc] init]);
+    RetainPtr defaultConfiguration = adoptNS([[WKWebViewConfiguration alloc] init]);
     return [self initWithFrame:frame configuration:defaultConfiguration.get()];
 }
 
@@ -1193,6 +1209,18 @@ static UIWindowScene *windowScene()
         EXPECT_WK_STREQ(receivedMessages.takeFirst().get(), expectedMessage);
     }
     [self.configuration.userContentController removeScriptMessageHandlerForName:@"testHandler"];
+}
+
+- (void)waitForMessagesUnordered:(NSArray<NSString *> *)expectedMessages
+{
+    if (!_testHandler) {
+        _testHandler = adoptNS([[TestMessageHandler alloc] init]);
+        [[self.configuration userContentController] addScriptMessageHandler:_testHandler.get() name:@"testHandler"];
+    }
+
+    RetainPtr expected = [NSCountedSet setWithArray:expectedMessages];
+    while (![expected isSubsetOfSet:[NSCountedSet setWithArray:[_testHandler receivedMessages]]])
+        TestWebKitAPI::Util::spinRunLoop();
 }
 
 - (void)performAfterLoading:(dispatch_block_t)actions
@@ -1367,11 +1395,21 @@ static UIWindowScene *windowScene()
     return [self sampleColorsWithInterval:TestWebKitAPI::CGImagePixelReader::defaultWebViewSamplingInterval];
 }
 
+- (Vector<WebCore::Color>)sampleColorsInRect:(CGRect)rect
+{
+    return [self sampleColorsInRect:rect withInterval:TestWebKitAPI::CGImagePixelReader::defaultWebViewSamplingInterval];
+}
+
 - (Vector<WebCore::Color>)sampleColorsWithInterval:(unsigned)interval
+{
+    return [self sampleColorsInRect:CGRectNull withInterval:TestWebKitAPI::CGImagePixelReader::defaultWebViewSamplingInterval];
+}
+
+- (Vector<WebCore::Color>)sampleColorsInRect:(CGRect)rect withInterval:(unsigned)interval
 {
     [self waitForNextPresentationUpdate];
     Vector<WebCore::Color> samples;
-    TestWebKitAPI::CGImagePixelReader reader { [self snapshotAfterScreenUpdates] };
+    TestWebKitAPI::CGImagePixelReader reader { [self snapshotAfterScreenUpdatesInRect:rect] };
     for (unsigned x = interval; x < reader.width() - interval; x += interval) {
         for (unsigned y = interval; y < reader.height() - interval; y += interval)
             samples.append(reader.at(x, y));
@@ -1401,7 +1439,7 @@ static UIWindowScene *windowScene()
     unichar c = character;
     RetainPtr characters = adoptNS([[NSString alloc] initWithCharacters:&c length:1]);
 
-    auto firstWebEvent = adoptNS([[WebEvent alloc] initWithKeyEventType:WebEventKeyDown timeStamp:CFAbsoluteTimeGetCurrent() characters:characters.get() charactersIgnoringModifiers:characters.get() modifiers:0 isRepeating:NO withFlags:0 withInputManagerHint:nil keyCode:0 isTabKey:NO]);
+    RetainPtr firstWebEvent = adoptNS([[WebEvent alloc] initWithKeyEventType:WebEventKeyDown timeStamp:CFAbsoluteTimeGetCurrent() characters:characters.get() charactersIgnoringModifiers:characters.get() modifiers:0 isRepeating:NO withFlags:0 withInputManagerHint:nil keyCode:0 isTabKey:NO]);
     [self handleKeyEvent:firstWebEvent.get() completion:[=](WebEvent *event, BOOL) {
         EXPECT_TRUE([event isEqual:firstWebEvent.get()]);
     }];
@@ -1735,7 +1773,7 @@ static WKContentView *recursiveFindWKContentView(UIView *view)
     RetainPtr pipe = [NSPipe pipe];
     // FIXME: This is currently reliant on `NSTask`, which is absent on iOS. We should find a way to
     // make this helper work on both platforms.
-    auto task = adoptNS([NSTask new]);
+    RetainPtr task = adoptNS([NSTask new]);
     [task setLaunchPath:@"/usr/bin/log"];
     [task setArguments:@[ @"show", @"--last", @"2m", @"--style", @"json", @"--predicate", predicate ]];
     [task setStandardOutput:pipe.get()];

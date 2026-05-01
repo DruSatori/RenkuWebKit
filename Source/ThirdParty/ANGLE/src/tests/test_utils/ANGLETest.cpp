@@ -29,9 +29,7 @@
 #    include <VersionHelpers.h>
 #endif  // defined(ANGLE_PLATFORM_WINDOWS)
 
-#if defined(ANGLE_HAS_RAPIDJSON)
-#    include "test_utils/runner/TestSuite.h"
-#endif  // defined(ANGLE_HAS_RAPIDJSON)
+#include "test_utils/runner/TestSuite.h"
 
 namespace angle
 {
@@ -444,6 +442,7 @@ constexpr char kBatchId[]                        = "--batch-id=";
 constexpr char kDelayTestStart[]                 = "--delay-test-start=";
 constexpr char kRenderDoc[]                      = "--renderdoc";
 constexpr char kNoRenderDoc[]                    = "--no-renderdoc";
+constexpr char kDisableDebugLayers[]             = "--disable-debug-layers";
 
 void SetupEnvironmentVarsForCaptureReplay()
 {
@@ -542,10 +541,18 @@ ANGLETestBase::ANGLETestBase(const PlatformParameters &params)
     if (withMethods.getRenderer() == EGL_PLATFORM_ANGLE_TYPE_VULKAN_ANGLE)
     {
 #if defined(ANGLE_ENABLE_VULKAN_VALIDATION_LAYERS)
-        withMethods.eglParameters.debugLayersEnabled = true;
+        withMethods.eglParameters.debugLayersEnabled = EGL_TRUE;
 #else
-        withMethods.eglParameters.debugLayersEnabled = false;
+        withMethods.eglParameters.debugLayersEnabled = EGL_FALSE;
 #endif
+    }
+    else
+    {
+        if (withMethods.eglParameters.debugLayersEnabled == EGL_DONT_CARE)
+        {
+            withMethods.eglParameters.debugLayersEnabled =
+                gDisableDebugLayers ? EGL_FALSE : EGL_TRUE;
+        }
     }
 
     if (gEnableRenderDocCapture)
@@ -614,8 +621,8 @@ void ANGLETestBase::initOSWindow()
         return;
     }
 
-    // On Linux we must keep the test windows visible. On Windows it doesn't seem to need it.
-    setWindowVisible(getOSWindow(), !IsWindows());
+    // On Linux we must keep the test windows visible. On Windows or Metal it doesn't seem to need it.
+    setWindowVisible(getOSWindow(), !(IsWindows() || IsMac() || IsIOS()));
 
     switch (mCurrentParams->driver)
     {
@@ -703,9 +710,6 @@ void ANGLETestBase::ANGLETestSetUp()
     fullTestNameStr << testInfo->test_suite_name() << "." << testInfo->name();
     std::string fullTestName = fullTestNameStr.str();
 
-    // TODO(b/279980674): TestSuite depends on rapidjson which we don't have in aosp builds,
-    // for now disable both TestSuite and expectations.
-#if defined(ANGLE_HAS_RAPIDJSON)
     TestSuite *testSuite = TestSuite::GetInstance();
     int32_t testExpectation =
         testSuite->getTestExpectationWithConfigAndUpdateTimeout(testConfig, fullTestName);
@@ -714,7 +718,6 @@ void ANGLETestBase::ANGLETestSetUp()
     {
         GTEST_SKIP() << "Test skipped on this config";
     }
-#endif
 
     if (IsWindows())
     {
@@ -1898,6 +1901,10 @@ void ANGLEProcessTestArgs(int *argc, char *argv[])
         else if (strncmp(argv[argIndex], kNoRenderDoc, strlen(kNoRenderDoc)) == 0)
         {
             gEnableRenderDocCapture = false;
+        }
+        else if (strncmp(argv[argIndex], kDisableDebugLayers, strlen(kDisableDebugLayers)) == 0)
+        {
+            gDisableDebugLayers = true;
         }
     }
 }

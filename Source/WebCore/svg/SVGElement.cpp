@@ -27,15 +27,16 @@
 #include "config.h"
 #include "SVGElement.h"
 
-#include "CSSPrimitiveValueMappings.h"
 #include "CSSPropertyParser.h"
 #include "ContainerNodeInlines.h"
 #include "Document.h"
 #include "DocumentClasses.h"
+#include "DocumentPage.h"
 #include "ElementChildIteratorInlines.h"
 #include "Event.h"
 #include "EventNames.h"
 #include "EventTargetInlines.h"
+#include "FrameDestructionObserverInlines.h"
 #include "HTMLElement.h"
 #include "HTMLNames.h"
 #include "HTMLParserIdioms.h"
@@ -43,6 +44,7 @@
 #include "LegacyRenderSVGResourceContainer.h"
 #include "NodeInlines.h"
 #include "NodeName.h"
+#include "Page.h"
 #include "RenderAncestorIterator.h"
 #include "RenderSVGResourceContainer.h"
 #include "RenderStyle+GettersInlines.h"
@@ -66,6 +68,7 @@
 #include "ShadowRoot.h"
 #include "StyleAdjuster.h"
 #include "StyleExtractor.h"
+#include "StyleKeyword+Mappings.h"
 #include "StyleResolver.h"
 #include "XMLNames.h"
 #include <wtf/HashMap.h>
@@ -611,11 +614,6 @@ bool SVGElement::isAnimatedAttribute(const QualifiedName& attributeName) const
 bool SVGElement::isAnimatedStyleAttribute(const QualifiedName& attributeName) const
 {
     return SVGPropertyAnimatorFactory::isKnownAttribute(attributeName) || propertyRegistry().isAnimatedStylePropertyAttribute(attributeName);
-}
-
-bool SVGElement::hasAttributeOrIsAnimatingProperty(const QualifiedName& attributeName) const
-{
-    return hasAttribute(attributeName) || propertyRegistry().isAnimatingProperty(attributeName);
 }
 
 RefPtr<SVGAttributeAnimator> SVGElement::createAnimator(const QualifiedName& attributeName, AnimationMode animationMode, CalcMode calcMode, bool isAccumulated, bool isAdditive)

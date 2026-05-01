@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2024-2025 Samuel Weinig <sam@webkit.org>
+ * Copyright (C) 2024-2026 Samuel Weinig <sam@webkit.org>
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions
@@ -189,19 +189,12 @@ static unsigned NODELETE sortPriority(CSSUnitType unit)
     case CSSUnitType::CSS_X:            return 63;
 
     // Non-numeric types are not supported.
-    case CSSUnitType::CSS_ATTR:
     case CSSUnitType::CSS_CALC:
     case CSSUnitType::CSS_CALC_PERCENTAGE_WITH_ANGLE:
     case CSSUnitType::CSS_CALC_PERCENTAGE_WITH_LENGTH:
     case CSSUnitType::CSS_DIMENSION:
-    case CSSUnitType::CSS_FONT_FAMILY:
-    case CSSUnitType::CSS_IDENT:
-    case CSSUnitType::CSS_PROPERTY_ID:
     case CSSUnitType::CSS_QUIRKY_EM:
-    case CSSUnitType::CSS_STRING:
     case CSSUnitType::CSS_UNKNOWN:
-    case CSSUnitType::CSS_VALUE_ID:
-    case CSSUnitType::CustomIdent:
         break;
     }
 
@@ -385,15 +378,21 @@ void serializeMathFunctionArguments(StringBuilder& builder, const IndirectNode<R
 {
     WTF::switchOn(fn->sharing,
         [&](const Random::SharingOptions& options) {
-            if (!std::holds_alternative<AtomString>(options.identifier) && options.elementScoped)
-                return;
-            if (std::holds_alternative<AtomString>(options.identifier) && !std::get<AtomString>(options.identifier).isNull()) {
-                if (options.elementScoped)
-                    builder.append(std::get<AtomString>(options.identifier), ' ', nameLiteralForSerialization(CSSValueElementScoped), ", "_s);
-                else if (std::holds_alternative<AtomString>(options.identifier))
-                    builder.append(std::get<AtomString>(options.identifier), ", "_s);
-            } else if (options.elementScoped)
-                builder.append(nameLiteralForSerialization(CSSValueElementScoped), ", "_s);
+            WTF::switchOn(options.identifier,
+                [&](const Random::SharingOptions::Auto&) {
+                    // Noting to do.
+                },
+                [&](const CSS::CustomIdent& customIdent) {
+                    if (!customIdent.value.isNull()) {
+                        CSS::serializationForCSS(builder, state.serializationContext, customIdent);
+                        if (options.elementScoped)
+                            builder.append(' ', nameLiteralForSerialization(CSSValueElementScoped), ", "_s);
+                        else
+                            builder.append(", "_s);
+                    } else if (options.elementScoped)
+                        builder.append(' ', nameLiteralForSerialization(CSSValueElementScoped), ", "_s);
+                }
+            );
         },
         [&](const Random::SharingFixed& fixed) {
             builder.append(nameLiteralForSerialization(CSSValueFixed), ' ');
@@ -414,8 +413,8 @@ void serializeMathFunctionArguments(StringBuilder& builder, const IndirectNode<R
 
 void serializeMathFunctionArguments(StringBuilder& builder, const IndirectNode<Anchor>& anchor, SerializationState& state)
 {
-    if (!anchor->elementName.isNull()) {
-        serializeIdentifier(builder, anchor->elementName);
+    if (anchor->elementName) {
+        CSS::serializationForCSS(builder, state.serializationContext, *anchor->elementName);
         builder.append(' ');
     }
 
@@ -461,20 +460,17 @@ static void serializeAnchorSizeDimension(StringBuilder& builder, Style::AnchorSi
 
 void serializeMathFunctionArguments(StringBuilder& builder, const IndirectNode<AnchorSize>& anchorSize, SerializationState& state)
 {
-    bool hasElementName = !anchorSize->elementName.isNull();
-
-    if (hasElementName)
-        serializeIdentifier(builder, anchorSize->elementName);
+    if (anchorSize->elementName)
+        CSS::serializationForCSS(builder, state.serializationContext, *anchorSize->elementName);
 
     if (anchorSize->dimension) {
-        if (hasElementName)
+        if (anchorSize->elementName)
             builder.append(' ');
-
         serializeAnchorSizeDimension(builder, *anchorSize->dimension);
     }
 
     if (anchorSize->fallback) {
-        if (hasElementName || anchorSize->dimension)
+        if (anchorSize->elementName || anchorSize->dimension)
             builder.append(", "_s);
 
         serializeWithoutOmittingPrefix(builder, *anchorSize->fallback, state);
@@ -491,10 +487,10 @@ template<typename Op> void serializeMathFunctionArguments(StringBuilder& builder
                 serializeCalculationTree(builder, *root, state);
             }
         },
-        [&](const AtomString& root) {
-            if (!root.isNull()) {
+        [&](const CSS::CustomIdent& root) {
+            if (!root.value.isNull()) {
                 builder.append(std::exchange(separator, ", "_s));
-                serializeIdentifier(builder, root);
+                CSS::serializationForCSS(builder, state.serializationContext, root);
             }
         },
         [&](const auto& root) {
@@ -509,7 +505,8 @@ void serializeWithoutOmittingPrefix(StringBuilder& builder, const Child& child, 
     WTF::switchOn(child,
         [&](Leaf auto& op) {
             serializeCalculationTree(builder, op, state);
-        }, [&](auto& op) {
+        },
+        [&](auto& op) {
             serializeMathFunction(builder, op, state);
         }
     );

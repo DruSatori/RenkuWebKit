@@ -43,6 +43,7 @@
 #include "ContextDestructionObserverInlines.h"
 #include "Document.h"
 #include "Event.h"
+#include "EventTargetInlines.h"
 #include "EventNames.h"
 #include "ExceptionOr.h"
 #include "HTMLMediaElement.h"
@@ -1081,7 +1082,7 @@ bool SourceBuffer::validateInitializationSegment(const SourceBufferPrivateClient
     //   * The number of audio, video, and text tracks match what was in the first initialization segment.
     return segment.audioTracks.size() == audioTracksIfExists()->length()
         && segment.videoTracks.size() == videoTracksIfExists()->length()
-        && segment.textTracks.size() == protect(textTracksIfExists())->length();
+        && segment.textTracks.size() == textTracksIfExists()->length();
 }
 
 void SourceBuffer::appendError(bool decodeError)
@@ -1469,9 +1470,9 @@ size_t SourceBuffer::memoryCost() const
     return sizeof(SourceBuffer) + m_extraMemoryCost;
 }
 
-WebCoreOpaqueRoot SourceBuffer::opaqueRoot()
+WebCoreOpaqueRoot SourceBuffer::opaqueRoot() const
 {
-    return WebCoreOpaqueRoot { this };
+    return WebCoreOpaqueRoot { const_cast<SourceBuffer*>(this) };
 }
 
 void SourceBuffer::memoryPressure()

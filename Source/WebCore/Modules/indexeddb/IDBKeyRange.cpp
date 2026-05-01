@@ -37,7 +37,7 @@
 #include <JavaScriptCore/JSArray.h>
 #include <JavaScriptCore/JSArrayBuffer.h>
 #include <JavaScriptCore/JSArrayBufferView.h>
-#include <JavaScriptCore/JSCJSValue.h>
+#include <JavaScriptCore/JSCJSValueInlines.h>
 #include <JavaScriptCore/JSGlobalObject.h>
 #include <wtf/TZoneMallocInlines.h>
 
@@ -66,6 +66,18 @@ IDBKeyRange::IDBKeyRange(RefPtr<IDBKey>&& lower, RefPtr<IDBKey>&& upper, bool is
 }
 
 IDBKeyRange::~IDBKeyRange() = default;
+
+// https://w3c.github.io/IndexedDB/#convert-a-value-to-a-key-range.
+ExceptionOr<Ref<IDBKeyRange>> IDBKeyRange::fromValue(JSC::JSGlobalObject& execState, JSC::JSValue value)
+{
+    if (RefPtr keyRange = JSIDBKeyRange::toWrapped(execState.vm(), value))
+        return { *keyRange };
+
+    if (value.isUndefinedOrNull())
+        return IDBKeyRange::unbounded();
+
+    return IDBKeyRange::only(execState, value);
+}
 
 ExceptionOr<Ref<IDBKeyRange>> IDBKeyRange::only(RefPtr<IDBKey>&& key)
 {
@@ -131,6 +143,12 @@ ExceptionOr<Ref<IDBKeyRange>> IDBKeyRange::bound(JSGlobalObject& state, JSValue 
     return create(WTF::move(lower), WTF::move(upper), lowerOpen, upperOpen);
 }
 
+// https://w3c.github.io/IndexedDB/#unbounded-key-range.
+Ref<IDBKeyRange> IDBKeyRange::unbounded()
+{
+    return IDBKeyRange::create(nullptr, nullptr, false, false);
+}
+
 ExceptionOr<bool> IDBKeyRange::includes(JSC::JSGlobalObject& state, JSC::JSValue keyValue)
 {
     VM& vm = state.vm();
@@ -175,11 +193,11 @@ bool IDBKeyRange::isPotentiallyValidKeyRange(JSC::JSGlobalObject& execState, JSC
         return false;
     if (value.inherits<JSC::DateInstance>())
         return true;
-    if (JSC::jsDynamicCast<JSC::JSArray*>(value))
+    if (is<JSC::JSArray>(value))
         return true;
-    if (JSC::jsDynamicCast<JSC::JSArrayBuffer*>(value))
+    if (is<JSC::JSArrayBuffer>(value))
         return true;
-    if (JSC::jsDynamicCast<JSC::JSArrayBufferView*>(value))
+    if (is<JSC::JSArrayBufferView>(value))
         return true;
     return false;
 }

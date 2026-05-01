@@ -68,18 +68,14 @@ static void setWebViewVisible(TestWKWebView* webView, BOOL isVisible)
     TestWebKitAPI::Util::run(&stateChanged);
 }
 
-#if PLATFORM(MAC) && __MAC_OS_X_VERSION_MIN_REQUIRED < 150000
-TEST(WebKit, DISABLED_MediaBufferingPolicy)
-#else
 TEST(WebKit, MediaBufferingPolicy)
-#endif
 {
-    auto configuration = adoptNS([[WKWebViewConfiguration alloc] init]);
+    RetainPtr configuration = adoptNS([[WKWebViewConfiguration alloc] init]);
     auto context = adoptWK(TestWebKitAPI::Util::createContextForInjectedBundleTest("InternalsInjectedBundleTest"));
     configuration.get().processPool = (WKProcessPool *)context.get();
     configuration.get()._mediaDataLoadsAutomatically = YES;
     configuration.get().mediaTypesRequiringUserActionForPlayback = WKAudiovisualMediaTypeNone;
-    auto webView = adoptNS([[TestWKWebView alloc] initWithFrame:NSMakeRect(0, 0, 300, 300) configuration:configuration.get() addToWindow:YES]);
+    RetainPtr webView = adoptNS([[TestWKWebView alloc] initWithFrame:NSMakeRect(0, 0, 300, 300) configuration:configuration.get() addToWindow:YES]);
 
     __block bool isPlaying = false;
     [webView performAfterReceivingMessage:@"playing" action:^() { isPlaying = true; }];
@@ -110,18 +106,14 @@ TEST(WebKit, MediaBufferingPolicy)
     waitUntilBufferingPolicyIsEqualTo(webView.get(), "Default");
 }
 
-#if PLATFORM(MAC) && __MAC_OS_X_VERSION_MIN_REQUIRED < 150000
-TEST(WebKit, DISABLED_MediaBufferingPolicyWhenSuspendedOrHidden)
-#else
 TEST(WebKit, MediaBufferingPolicyWhenSuspendedOrHidden)
-#endif
 {
-    auto configuration = adoptNS([[WKWebViewConfiguration alloc] init]);
+    RetainPtr configuration = adoptNS([[WKWebViewConfiguration alloc] init]);
     auto context = adoptWK(TestWebKitAPI::Util::createContextForInjectedBundleTest("InternalsInjectedBundleTest"));
     configuration.get().processPool = (WKProcessPool *)context.get();
     configuration.get()._mediaDataLoadsAutomatically = YES;
     configuration.get().mediaTypesRequiringUserActionForPlayback = WKAudiovisualMediaTypeNone;
-    auto webView = adoptNS([[TestWKWebView alloc] initWithFrame:NSMakeRect(0, 0, 300, 300) configuration:configuration.get() addToWindow:YES]);
+    RetainPtr webView = adoptNS([[TestWKWebView alloc] initWithFrame:NSMakeRect(0, 0, 300, 300) configuration:configuration.get() addToWindow:YES]);
 
     bool isPlaying = false;
     [webView performAfterReceivingMessage:@"playing" action:[&] { isPlaying = true; }];

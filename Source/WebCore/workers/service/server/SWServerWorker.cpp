@@ -37,8 +37,6 @@
 
 namespace WebCore {
 
-static constexpr size_t maxRouteConditionCount = 1024;
-
 HashMap<ServiceWorkerIdentifier, WeakRef<SWServerWorker>>& SWServerWorker::allWorkers()
 {
     static NeverDestroyed<HashMap<ServiceWorkerIdentifier, WeakRef<SWServerWorker>>> workers;
@@ -477,7 +475,7 @@ bool SWServerWorker::isClientActiveServiceWorker(ScriptExecutionContextIdentifie
 {
     if (!m_server)
         return false;
-    auto registrationIdentifier = protect(server())->clientIdentifierToControllingRegistration(clientIdentifier);
+    auto registrationIdentifier = server()->clientIdentifierToControllingRegistration(clientIdentifier);
     return registrationIdentifier == m_data.registrationIdentifier;
 }
 

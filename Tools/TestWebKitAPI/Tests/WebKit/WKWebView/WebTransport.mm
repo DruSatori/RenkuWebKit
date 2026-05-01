@@ -42,6 +42,7 @@
 #import <WebKit/_WKInternalDebugFeature.h>
 #import <pal/spi/cocoa/NetworkSPI.h>
 #import <wtf/SoftLinking.h>
+#import <wtf/cocoa/TypeCastsCocoa.h>
 #import <wtf/spi/cocoa/SecuritySPI.h>
 #import <wtf/text/MakeString.h>
 #import <wtf/text/StringBuilder.h>
@@ -92,10 +93,10 @@ TEST(WebTransport, ClientBidirectional)
         co_await connection.awaitableSend(WTF::move(request));
     });
 
-    auto configuration = adoptNS([WKWebViewConfiguration new]);
+    RetainPtr configuration = adoptNS([WKWebViewConfiguration new]);
     enableWebTransport(configuration.get());
-    auto webView = adoptNS([[WKWebView alloc] initWithFrame:CGRectZero configuration:configuration.get()]);
-    auto delegate = adoptNS([TestNavigationDelegate new]);
+    RetainPtr webView = adoptNS([[WKWebView alloc] initWithFrame:CGRectZero configuration:configuration.get()]);
+    RetainPtr delegate = adoptNS([TestNavigationDelegate new]);
     [webView setNavigationDelegate:delegate.get()];
     __block bool challenged { false };
     __block uint16_t port = echoServer.port();
@@ -158,10 +159,10 @@ TEST(WebTransport, Datagram)
         co_await datagramConnection.awaitableSend(WTF::move(request));
     });
 
-    auto configuration = adoptNS([WKWebViewConfiguration new]);
+    RetainPtr configuration = adoptNS([WKWebViewConfiguration new]);
     enableWebTransport(configuration.get());
-    auto webView = adoptNS([[WKWebView alloc] initWithFrame:CGRectZero configuration:configuration.get()]);
-    auto delegate = adoptNS([TestNavigationDelegate new]);
+    RetainPtr webView = adoptNS([[WKWebView alloc] initWithFrame:CGRectZero configuration:configuration.get()]);
+    RetainPtr delegate = adoptNS([TestNavigationDelegate new]);
     [webView setNavigationDelegate:delegate.get()];
     __block bool challenged { false };
     __block uint16_t port = echoServer.port();
@@ -217,10 +218,10 @@ TEST(WebTransport, Unidirectional)
         co_await serverUnidirectionalStream.awaitableSend(WTF::move(request));
     });
 
-    auto configuration = adoptNS([WKWebViewConfiguration new]);
+    RetainPtr configuration = adoptNS([WKWebViewConfiguration new]);
     enableWebTransport(configuration.get());
-    auto webView = adoptNS([[WKWebView alloc] initWithFrame:CGRectZero configuration:configuration.get()]);
-    auto delegate = adoptNS([TestNavigationDelegate new]);
+    RetainPtr webView = adoptNS([[WKWebView alloc] initWithFrame:CGRectZero configuration:configuration.get()]);
+    RetainPtr delegate = adoptNS([TestNavigationDelegate new]);
     [webView setNavigationDelegate:delegate.get()];
     __block bool challenged { false };
     __block uint16_t port = echoServer.port();
@@ -267,10 +268,10 @@ TEST(WebTransport, ServerBidirectional)
         co_await serverBidirectionalStream.awaitableSend(WTF::move(request));
     });
 
-    auto configuration = adoptNS([WKWebViewConfiguration new]);
+    RetainPtr configuration = adoptNS([WKWebViewConfiguration new]);
     enableWebTransport(configuration.get());
-    auto webView = adoptNS([[WKWebView alloc] initWithFrame:CGRectZero configuration:configuration.get()]);
-    auto delegate = adoptNS([TestNavigationDelegate new]);
+    RetainPtr webView = adoptNS([[WKWebView alloc] initWithFrame:CGRectZero configuration:configuration.get()]);
+    RetainPtr delegate = adoptNS([TestNavigationDelegate new]);
     [webView setNavigationDelegate:delegate.get()];
     __block bool challenged { false };
     __block uint16_t port = echoServer.port();
@@ -319,10 +320,10 @@ TEST(WebTransport, NetworkProcessCrash)
         co_await uniConnection.awaitableSend(@"abc", false);
     });
 
-    auto configuration = adoptNS([WKWebViewConfiguration new]);
+    RetainPtr configuration = adoptNS([WKWebViewConfiguration new]);
     enableWebTransport(configuration.get());
-    auto webView = adoptNS([[WKWebView alloc] initWithFrame:CGRectZero configuration:configuration.get()]);
-    auto delegate = adoptNS([TestNavigationDelegate new]);
+    RetainPtr webView = adoptNS([[WKWebView alloc] initWithFrame:CGRectZero configuration:configuration.get()]);
+    RetainPtr delegate = adoptNS([TestNavigationDelegate new]);
     [webView setNavigationDelegate:delegate.get()];
     __block bool challenged { false };
     __block uint16_t port = echoServer.port();
@@ -529,7 +530,7 @@ TEST(WebTransport, Worker)
     RetainPtr configuration = adoptNS([WKWebViewConfiguration new]);
     enableWebTransport(configuration.get());
     RetainPtr webView = adoptNS([[WKWebView alloc] initWithFrame:CGRectZero configuration:configuration.get()]);
-    auto delegate = adoptNS([TestNavigationDelegate new]);
+    RetainPtr delegate = adoptNS([TestNavigationDelegate new]);
     [delegate allowAnyTLSCertificate];
     [webView setNavigationDelegate:delegate.get()];
     [webView loadRequest:loadingServer.request()];
@@ -581,7 +582,7 @@ TEST(WebTransport, WorkerAfterNetworkProcessCrash)
     RetainPtr configuration = adoptNS([WKWebViewConfiguration new]);
     enableWebTransport(configuration.get());
     RetainPtr webView = adoptNS([[WKWebView alloc] initWithFrame:CGRectZero configuration:configuration.get()]);
-    auto delegate = adoptNS([TestNavigationDelegate new]);
+    RetainPtr delegate = adoptNS([TestNavigationDelegate new]);
     [delegate allowAnyTLSCertificate];
     [webView setNavigationDelegate:delegate.get()];
     [webView loadRequest:loadingServer.request()];
@@ -691,7 +692,7 @@ TEST(WebTransport, CreateStreamsBeforeReady)
     RetainPtr configuration = adoptNS([WKWebViewConfiguration new]);
     enableWebTransport(configuration.get());
     RetainPtr webView = adoptNS([[WKWebView alloc] initWithFrame:CGRectZero configuration:configuration.get()]);
-    auto delegate = adoptNS([TestNavigationDelegate new]);
+    RetainPtr delegate = adoptNS([TestNavigationDelegate new]);
     [delegate allowAnyTLSCertificate];
     [webView setNavigationDelegate:delegate.get()];
 
@@ -744,7 +745,7 @@ TEST(WebTransport, DISABLED_CSP)
     RetainPtr configuration = adoptNS([WKWebViewConfiguration new]);
     enableWebTransport(configuration.get());
     RetainPtr webView = adoptNS([[WKWebView alloc] initWithFrame:CGRectZero configuration:configuration.get()]);
-    auto delegate = adoptNS([TestNavigationDelegate new]);
+    RetainPtr delegate = adoptNS([TestNavigationDelegate new]);
     [delegate allowAnyTLSCertificate];
     [webView setNavigationDelegate:delegate.get()];
 
@@ -783,9 +784,15 @@ TEST(WebTransport, ServerCertificateHashes)
             (id)kSecAttrKeyClass: (id)kSecAttrKeyClassPrivate,
             (id)kSecAttrKeySizeInBits: @256,
         };
-        CFErrorRef error = nullptr;
-        RetainPtr privateKey = adoptCF(SecKeyCreateRandomKey((__bridge CFDictionaryRef)options, &error));
-        EXPECT_NULL(error);
+        RetainPtr<SecKeyRef> privateKey;
+        RetainPtr<CFErrorRef> keyError;
+        {
+            // FIXME: The Security framework API is missing the `CF_RETURNS_RETAINED` annotation (rdar://161546781).
+            CFErrorRef rawError = NULL;
+            privateKey = adoptCF(SecKeyCreateRandomKey(bridge_cast(options), &rawError));
+            SUPPRESS_RETAINPTR_CTOR_ADOPT keyError = adoptCF(rawError);
+        }
+        EXPECT_NULL(keyError);
 
         NSArray *subject = @[];
         NSDictionary *parameters = @{
@@ -831,10 +838,10 @@ TEST(WebTransport, ServerCertificateHashes)
             "}; test();"
             "</script>", certificateBytes.toString().utf8().data(), echoServer.port()];
 
-        auto configuration = adoptNS([WKWebViewConfiguration new]);
+        RetainPtr configuration = adoptNS([WKWebViewConfiguration new]);
         enableWebTransport(configuration.get());
-        auto webView = adoptNS([[WKWebView alloc] initWithFrame:CGRectZero configuration:configuration.get()]);
-        auto delegate = adoptNS([TestNavigationDelegate new]);
+        RetainPtr webView = adoptNS([[WKWebView alloc] initWithFrame:CGRectZero configuration:configuration.get()]);
+        RetainPtr delegate = adoptNS([TestNavigationDelegate new]);
         [webView setNavigationDelegate:delegate.get()];
 
         __block bool challenged { false };
@@ -866,10 +873,10 @@ TEST(WebTransport, ServerConnectionTermination)
         group.cancel();
     });
 
-    auto configuration = adoptNS([WKWebViewConfiguration new]);
+    RetainPtr configuration = adoptNS([WKWebViewConfiguration new]);
     enableWebTransport(configuration.get());
-    auto webView = adoptNS([[WKWebView alloc] initWithFrame:CGRectZero configuration:configuration.get()]);
-    auto delegate = adoptNS([TestNavigationDelegate new]);
+    RetainPtr webView = adoptNS([[WKWebView alloc] initWithFrame:CGRectZero configuration:configuration.get()]);
+    RetainPtr delegate = adoptNS([TestNavigationDelegate new]);
     [delegate allowAnyTLSCertificate];
     [webView setNavigationDelegate:delegate.get()];
 
@@ -923,10 +930,10 @@ TEST(WebTransport, BackForwardCache)
         { "/other"_s, { @"<script>alert('loaded')</script>" } }
     });
 
-    auto configuration = adoptNS([WKWebViewConfiguration new]);
+    RetainPtr configuration = adoptNS([WKWebViewConfiguration new]);
     enableWebTransport(configuration.get());
-    auto webView = adoptNS([[WKWebView alloc] initWithFrame:CGRectZero configuration:configuration.get()]);
-    auto delegate = adoptNS([TestNavigationDelegate new]);
+    RetainPtr webView = adoptNS([[WKWebView alloc] initWithFrame:CGRectZero configuration:configuration.get()]);
+    RetainPtr delegate = adoptNS([TestNavigationDelegate new]);
     [delegate allowAnyTLSCertificate];
     [webView setNavigationDelegate:delegate.get()];
 
@@ -957,10 +964,10 @@ TEST(WebTransport, ServerDrain)
         group.drainWebTransportSession();
     });
 
-    auto configuration = adoptNS([WKWebViewConfiguration new]);
+    RetainPtr configuration = adoptNS([WKWebViewConfiguration new]);
     enableWebTransport(configuration.get());
-    auto webView = adoptNS([[WKWebView alloc] initWithFrame:CGRectZero configuration:configuration.get()]);
-    auto delegate = adoptNS([TestNavigationDelegate new]);
+    RetainPtr webView = adoptNS([[WKWebView alloc] initWithFrame:CGRectZero configuration:configuration.get()]);
+    RetainPtr delegate = adoptNS([TestNavigationDelegate new]);
     [delegate allowAnyTLSCertificate];
     [webView setNavigationDelegate:delegate.get()];
 
@@ -1009,10 +1016,10 @@ TEST(WebTransport, DISABLED_ClientStreamAborts)
         co_await group.awaitableFailure();
     });
 
-    auto configuration = adoptNS([WKWebViewConfiguration new]);
+    RetainPtr configuration = adoptNS([WKWebViewConfiguration new]);
     enableWebTransport(configuration.get());
-    auto webView = adoptNS([[WKWebView alloc] initWithFrame:CGRectZero configuration:configuration.get()]);
-    auto delegate = adoptNS([TestNavigationDelegate new]);
+    RetainPtr webView = adoptNS([[WKWebView alloc] initWithFrame:CGRectZero configuration:configuration.get()]);
+    RetainPtr delegate = adoptNS([TestNavigationDelegate new]);
     [delegate allowAnyTLSCertificate];
     [webView setNavigationDelegate:delegate.get()];
 
@@ -1062,10 +1069,10 @@ TEST(WebTransport, DISABLED_ServerStreamAborts)
         co_await group.awaitableFailure();
     });
 
-    auto configuration = adoptNS([WKWebViewConfiguration new]);
+    RetainPtr configuration = adoptNS([WKWebViewConfiguration new]);
     enableWebTransport(configuration.get());
-    auto webView = adoptNS([[WKWebView alloc] initWithFrame:CGRectZero configuration:configuration.get()]);
-    auto delegate = adoptNS([TestNavigationDelegate new]);
+    RetainPtr webView = adoptNS([[WKWebView alloc] initWithFrame:CGRectZero configuration:configuration.get()]);
+    RetainPtr delegate = adoptNS([TestNavigationDelegate new]);
     [delegate allowAnyTLSCertificate];
     [webView setNavigationDelegate:delegate.get()];
 

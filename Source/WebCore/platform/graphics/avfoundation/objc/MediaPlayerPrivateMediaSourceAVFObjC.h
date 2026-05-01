@@ -205,6 +205,8 @@ private:
     bool hasAudio() const override;
 
     void setPageIsVisible(bool) final;
+    void setViewportVisibility(ViewportVisibility) final;
+    void updateRendererVisibility();
 
     MediaTime duration() const override;
     MediaTime startTime() const override;
@@ -331,6 +333,8 @@ private:
 
     static Ref<AudioVideoRenderer> createRenderer(LoggerHelper&, HTMLMediaElementIdentifier, MediaPlayerIdentifier);
 
+    void dispatchToRendererQueue(Function<void(AudioVideoRenderer&)>&&);
+
     const ThreadSafeWeakPtr<MediaPlayer> m_player;
     RefPtr<MediaSourcePrivateAVFObjC> m_mediaSourcePrivate; // set on load, immutable after.
 
@@ -362,7 +366,8 @@ private:
     mutable bool m_loadingProgressed WTF_GUARDED_BY_CAPABILITY(mainThread) { false };
     bool m_hasAvailableVideoFrame WTF_GUARDED_BY_CAPABILITY(mainThread) { false };
     bool m_allRenderersHaveAvailableSamples WTF_GUARDED_BY_CAPABILITY(mainThread) { false };
-    bool m_visible WTF_GUARDED_BY_CAPABILITY(mainThread) { false };
+    bool m_pageIsVisible WTF_GUARDED_BY_CAPABILITY(mainThread) { false };
+    ViewportVisibility m_viewportVisibility WTF_GUARDED_BY_CAPABILITY(mainThread) { ViewportVisibility::NotVisible };
     RetainPtr<CVOpenGLTextureRef> m_lastTexture WTF_GUARDED_BY_CAPABILITY(mainThread);
 #if ENABLE(WIRELESS_PLAYBACK_TARGET)
     RefPtr<MediaPlaybackTarget> m_playbackTarget WTF_GUARDED_BY_CAPABILITY(mainThread);

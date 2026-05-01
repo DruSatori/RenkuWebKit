@@ -34,6 +34,7 @@
 #include "ContainerNodeInlines.h"
 #include "ElementInlines.h"
 #include "EventHandler.h"
+#include "FrameDestructionObserverInlines.h"
 #include "FrameLoader.h"
 #include "HTMLAnchorElement.h"
 #include "HTMLElement.h"
@@ -44,6 +45,7 @@
 #include "MathMLNames.h"
 #include "MouseEvent.h"
 #include "NodeName.h"
+#include "RenderStyle+GettersInlines.h"
 #include "RenderTableCell.h"
 #include "Settings.h"
 #include <wtf/TZoneMallocInlines.h>
@@ -86,7 +88,7 @@ void MathMLElement::attributeChanged(const QualifiedName& name, const AtomString
 {
     switch (name.nodeName()) {
     case AttributeNames::hrefAttr:
-        setIsLink(!newValue.isNull() && !shouldProhibitLinks(this));
+        setIsLink(!newValue.isNull() && !shouldProhibitLinks(this) && allowsHref());
         break;
     case AttributeNames::columnspanAttr:
     case AttributeNames::rowspanAttr:
@@ -335,7 +337,14 @@ bool MathMLElement::isMouseFocusable() const
 
 bool MathMLElement::isURLAttribute(const Attribute& attribute) const
 {
+    if (!allowsHref())
+        return false;
     return attribute.name().localName() == hrefAttr || StyledElement::isURLAttribute(attribute);
+}
+
+bool MathMLElement::allowsHref() const
+{
+    return !document().settings().mathMLDisableHrefOnNonAnchorElement() || localName() == HTMLNames::aTag;
 }
 
 bool MathMLElement::supportsFocus() const

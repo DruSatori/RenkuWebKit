@@ -139,6 +139,8 @@ enum class SDKAlignedBehavior {
     SuppressKeypressForModifierShortcuts,
     ScrollColorExtensionGrowsDuringRubberBanding,
     ManagedRefreshControlAppearance,
+    EnableUserScriptAndUserStyleInterning,
+    AllBackForwardItemsWithoutUserGestureInvisibleToUI,
 
     NumberOfBehaviors
 };

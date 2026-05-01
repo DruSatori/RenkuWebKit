@@ -49,6 +49,10 @@
 #include "B3Variable.h"
 #include "B3VariableValue.h"
 #include "B3WasmAddressValue.h"
+#include "B3WasmArrayGetValue.h"
+#include "B3WasmArrayLengthValue.h"
+#include "B3WasmArrayNewValue.h"
+#include "B3WasmArraySetValue.h"
 #include "B3WasmBoundsCheckValue.h"
 #include "B3WasmRefTypeCheckValue.h"
 #include "B3WasmStructGetValue.h"
@@ -83,6 +87,7 @@
 #include "WasmTypeDefinitionInlines.h"
 #include "WebAssemblyFunctionBase.h"
 #include <limits>
+#include <wtf/CheckedArithmetic.h>
 #include <wtf/FastMalloc.h>
 #include <wtf/StdLibExtras.h>
 #include <wtf/TZoneMallocInlines.h>
@@ -675,6 +680,10 @@ public:
         B3_OP_CASE(SubSat)
         B3_OP_CASE(Max)
         B3_OP_CASE(Min)
+        B3_OP_CASE(RelaxedMin)
+        B3_OP_CASE(RelaxedMax)
+        B3_OP_CASE(RelaxedQ15Mulr)
+        B3_OP_CASE(RelaxedDotI8x16I7x16)
 
         if (isX86() && b3Op == B3::VectorSwizzle) {
             result = push(fixupOutOfBoundsIndicesForSwizzle(get(a), get(b)));
@@ -691,6 +700,7 @@ public:
         B3_OP_CASES()
         B3_OP_CASE(RelaxedMAdd)
         B3_OP_CASE(RelaxedNMAdd)
+        B3_OP_CASE(RelaxedDotI8x16I7x16Add)
 
         result = push(m_currentBlock->appendNew<SIMDValue>(m_proc, origin(), b3Op, B3::V128, info,
             get(m1), get(m2), get(add)));
@@ -729,8 +739,8 @@ public:
     [[nodiscard]] PartialResult setGlobal(uint32_t index, ExpressionType value);
 
     // Memory
-    [[nodiscard]] PartialResult load(LoadOpType, ExpressionType pointer, ExpressionType& result, uint32_t offset, uint8_t memoryIndex);
-    [[nodiscard]] PartialResult store(StoreOpType, ExpressionType pointer, ExpressionType value, uint32_t offset, uint8_t memoryIndex);
+    [[nodiscard]] PartialResult load(LoadOpType, ExpressionType pointer, ExpressionType& result, uint64_t offset, uint8_t memoryIndex);
+    [[nodiscard]] PartialResult store(StoreOpType, ExpressionType pointer, ExpressionType value, uint64_t offset, uint8_t memoryIndex);
     [[nodiscard]] PartialResult addGrowMemory(ExpressionType delta, ExpressionType& result, uint8_t memoryIndex);
     [[nodiscard]] PartialResult addCurrentMemory(ExpressionType& result, uint8_t memoryIndex);
     [[nodiscard]] PartialResult addMemoryFill(ExpressionType dstAddress, ExpressionType targetValue, ExpressionType count, uint8_t memoryIndex);
@@ -750,6 +760,13 @@ public:
 
     // Saturated truncation.
     [[nodiscard]] PartialResult truncSaturated(Ext1OpType, ExpressionType operand, ExpressionType& result, Type returnType, Type operandType);
+
+    // Wide arithmetic.
+    [[nodiscard]] PartialResult addI64Add128(ExpressionType lhsLo, ExpressionType lhsHi, ExpressionType rhsLo, ExpressionType rhsHi, ExpressionType& resultLo, ExpressionType& resultHi);
+    [[nodiscard]] PartialResult addI64Sub128(ExpressionType lhsLo, ExpressionType lhsHi, ExpressionType rhsLo, ExpressionType rhsHi, ExpressionType& resultLo, ExpressionType& resultHi);
+    [[nodiscard]] PartialResult addI64MulWideS(ExpressionType lhs, ExpressionType rhs, ExpressionType& resultLo, ExpressionType& resultHi);
+    [[nodiscard]] PartialResult addI64MulWideU(ExpressionType lhs, ExpressionType rhs, ExpressionType& resultLo, ExpressionType& resultHi);
+    B3::Type int64PairTupleType();
 
     // GC
     [[nodiscard]] PartialResult addRefI31(ExpressionType value, ExpressionType& result);
@@ -913,7 +930,7 @@ private:
 
     void emitWriteBarrierForJSWrapper();
     void emitWriteBarrier(Value* cell);
-    Value* emitCheckAndPreparePointer(Value* pointer, uint32_t offset, uint32_t sizeOfOp, uint8_t memoryIndex);
+    Value* emitCheckAndPreparePointer(Value* pointer, uint64_t offset, uint32_t sizeOfOp, uint8_t memoryIndex);
     B3::Kind memoryKind(B3::Opcode memoryOp);
     Value* emitLoadOp(LoadOpType, Value* pointer, uint32_t offset);
     void emitStoreOp(StoreOpType, Value* pointer, Value*, uint32_t offset);
@@ -924,16 +941,8 @@ private:
     Value* emitAtomicBinaryRMWOp(ExtAtomicOpType, Type, Value* pointer, Value*, uint32_t offset);
     Value* emitAtomicCompareExchange(ExtAtomicOpType, Type, Value* pointer, Value* expected, Value*, uint32_t offset);
 
-    Value* encodeStructureID(Value* structure);
-
-    Value* allocatorForWasmGCHeapCellSize(Value* size, BasicBlock* slowPath);
-    Value* allocateWasmGCHeapCell(Value* allocator, BasicBlock* slowPath);
-    Value* allocateWasmGCObject(Value* allocator, Value* structureID, Value* typeInfo, BasicBlock* slowPath);
-    Value* allocateWasmGCArrayUninitialized(TypeSignatureIndex typeIndex, Value* size);
-
     void mutatorFence();
 
-    Value* emitGetArrayPayloadBase(Wasm::StorageType, Value*);
     Value* emitGetArraySizeWithNullCheck(Type arrayType, Value*);
     void emitNullCheck(Value*, ExceptionType);
     bool emitNullCheckBeforeAccess(Value*, ptrdiff_t offset);
@@ -941,14 +950,67 @@ private:
     bool emitArraySetUncheckedWithoutWriteBarrier(TypeSignatureIndex, Value*, Value*, Value*);
     // Returns true if a writeBarrier/mutatorFence is needed.
     [[nodiscard]] bool emitStructSet(bool canTrap, Value*, uint32_t, const StructType&, const RTT&, Value*);
-    [[nodiscard]] Value* allocateWasmGCArray(TypeSignatureIndex typeIndex, Value* initValue, Value* size);
     using ArraySegmentOperation = EncodedJSValue SYSV_ABI (&)(JSC::JSWebAssemblyInstance*, uint32_t, uint32_t, uint32_t, uint32_t);
     [[nodiscard]] ExpressionType pushArrayNewFromSegment(ArraySegmentOperation, TypeSignatureIndex typeIndex, uint32_t segmentIndex, ExpressionType arraySize, ExpressionType offset, ExceptionType);
     void emitRefTestOrCast(CastKind, TypedExpression, bool, int32_t, bool, ExpressionType&);
 
+    MemoryValue* loadGCObjectStructureID(TypeSignatureIndex typeIndex)
+    {
+        auto* structureID = m_currentBlock->appendNew<MemoryValue>(m_proc, Load, Int32, origin(), instanceValue(), safeCast<int32_t>(JSWebAssemblyInstance::offsetOfGCObjectStructureID(m_info, typeIndex.rawIndex())));
+        m_heaps.decorateMemory(&m_heaps.JSWebAssemblyInstance_gcObjectStructureIDs[typeIndex.rawIndex()], structureID);
+        structureID->setReadsMutability(B3::Mutability::Immutable);
+        structureID->setControlDependent(false);
+        return structureID;
+    }
+
     const B3::AbstractHeap* structFieldHeap(const RTT& rtt, uint32_t fieldIndex)
     {
         return &m_heaps.JSWebAssemblyStruct_fields[rtt.fieldHeapKey(fieldIndex)];
+    }
+
+    const B3::AbstractHeap* arrayElementHeap(const Wasm::StorageType& elementType, Value* indexValue)
+    {
+        B3::NumberedAbstractHeap* heap;
+        if (elementType.is<Wasm::PackedType>()) {
+            switch (elementType.as<Wasm::PackedType>()) {
+            case Wasm::PackedType::I8:
+                heap = &m_heaps.JSWebAssemblyArray_i8;
+                break;
+            case Wasm::PackedType::I16:
+                heap = &m_heaps.JSWebAssemblyArray_i16;
+                break;
+            default:
+                RELEASE_ASSERT_NOT_REACHED();
+            }
+        } else {
+            auto unpacked = elementType.unpacked();
+            switch (unpacked.kind) {
+            case Wasm::TypeKind::I32:
+                heap = &m_heaps.JSWebAssemblyArray_i32;
+                break;
+            case Wasm::TypeKind::F32:
+                heap = &m_heaps.JSWebAssemblyArray_f32;
+                break;
+            case Wasm::TypeKind::I64:
+                heap = &m_heaps.JSWebAssemblyArray_i64;
+                break;
+            case Wasm::TypeKind::F64:
+                heap = &m_heaps.JSWebAssemblyArray_f64;
+                break;
+            case Wasm::TypeKind::V128:
+                heap = &m_heaps.JSWebAssemblyArray_v128;
+                break;
+            default:
+                heap = &m_heaps.JSWebAssemblyArray_ref;
+                break;
+            }
+        }
+        if (indexValue->hasInt32()) {
+            int32_t idx = indexValue->asInt32();
+            if (idx >= 0)
+                return &(*heap)[idx];
+        }
+        return &heap->atAnyNumber();
     }
 
     void unify(Value* phi, const ExpressionType& source);
@@ -1018,7 +1080,7 @@ private:
         return set(m_currentBlock, dst, src);
     }
 
-    bool NODELETE useSignalingMemory() const
+    bool NODELETE useSignalingMemory0() const
     {
         return m_mode == MemoryMode::Signaling;
     }
@@ -1038,7 +1100,7 @@ private:
     const ModuleInformation& m_info;
     const IPIntCallee& m_profiledCallee;
     OptimizingJITCallee* m_callee;
-    const MemoryMode m_mode { MemoryMode::BoundsChecking };
+    const MemoryMode m_mode { MemoryMode::BoundsChecking }; // mode for memory 0; all other memories use bounds checking
     const CompilationMode m_compilationMode;
     const FunctionCodeIndex m_functionIndex;
     const unsigned m_loopIndexForOSREntry { UINT_MAX };
@@ -1068,6 +1130,7 @@ private:
     unsigned* m_osrEntryScratchBufferSize;
     UncheckedKeyHashMap<ValueKey, Value*> m_constantPool;
     UncheckedKeyHashMap<const TypeDefinition*, B3::Type> m_tupleMap;
+    B3::Type m_int64PairTupleType { };
     InsertionSet m_constantInsertionValues;
     Value* m_framePointer { nullptr };
     bool m_makesCalls { false };
@@ -1283,7 +1346,7 @@ OMGIRGenerator::OMGIRGenerator(AbstractHeapRepository& heaps, CompilationContext
         m_vmValue->setReadsMutability(B3::Mutability::Immutable);
 
         if (m_info.memoryCount()) {
-            if (useSignalingMemory() || m_info.theOnlyMemory().isShared()) {
+            if (useSignalingMemory0() || m_info.memory(0).isShared()) {
                 // Capacity and basePointer will not be changed in this case.
                 if (m_mode == MemoryMode::BoundsChecking) {
                     B3::PatchpointValue* getBoundsCheckingSize = m_topLevelBlock->appendNew<B3::PatchpointValue>(m_proc, pointerType(), Origin());
@@ -1366,7 +1429,7 @@ void OMGIRGenerator::restoreWebAssemblyGlobalState(const Vector<MemoryInformatio
     restoreWasmContextInstance(block, instance);
 
     if (memories.size()) {
-        if (useSignalingMemory() || memories[0].isShared()) {
+        if (useSignalingMemory0() || memories[0].isShared()) {
             RegisterSet clobbers;
             clobbers.add(GPRInfo::wasmBaseMemoryPointer, IgnoreVectors);
             if (m_mode == MemoryMode::BoundsChecking)
@@ -1500,6 +1563,13 @@ B3::Type OMGIRGenerator::toB3ResultType(const TypeDefinition* returnType)
         return m_proc.addTuple(WTF::move(result));
     });
     return result.iterator->value;
+}
+
+B3::Type OMGIRGenerator::int64PairTupleType()
+{
+    if (m_int64PairTupleType == B3::Void)
+        m_int64PairTupleType = m_proc.addTuple({ B3::Int64, B3::Int64 });
+    return m_int64PairTupleType;
 }
 
 auto OMGIRGenerator::addLocal(Type type, uint32_t count) -> PartialResult
@@ -1825,6 +1895,52 @@ void OMGIRGenerator::fillCallResults(Value* callResult, const TypeDefinition& si
     }
 }
 
+
+// After a wasm call returns, move stack results from the callee's SP-relative
+// convention offsets to wherever B3 placed them (register or FP-relative slot),
+// then restore SP to cfr - frameSize.
+static void emitWasmCallStackResultsAndSPRestore(CCallHelpers& jit,
+    const B3::StackmapGenerationParams& params,
+    const TypeDefinition& signature,
+    const CallInformation& wasmCalleeInfo)
+{
+    auto frameSize = params.code().frameSize();
+
+    for (unsigned i = 0; i < wasmCalleeInfo.results.size(); ++i) {
+        auto& loc = wasmCalleeInfo.results[i];
+        if (!loc.location.isStackArgument())
+            continue;
+
+        auto src = CCallHelpers::Address(MacroAssembler::stackPointerRegister, loc.location.offsetFromSP());
+        auto& rep = params[i];
+
+        auto wasmType = signature.as<FunctionSignature>()->returnType(i);
+        if (rep.isGPR()) {
+            if (wasmType.isI32())
+                jit.load32(src, rep.gpr());
+            else
+                jit.load64(src, rep.gpr());
+        } else if (rep.isFPR()) {
+            if (wasmType.isF32())
+                jit.loadFloat(src, rep.fpr());
+            else if (wasmType.isF64())
+                jit.loadDouble(src, rep.fpr());
+            else {
+                ASSERT(wasmType.isV128());
+                jit.loadVector(src, rep.fpr());
+            }
+        } else {
+            ASSERT(rep.isStack());
+            if (wasmType.isV128())
+                jit.transferVector(src, CCallHelpers::Address(GPRInfo::callFrameRegister, rep.offsetFromFP()));
+            else
+                jit.transfer64(src, CCallHelpers::Address(GPRInfo::callFrameRegister, rep.offsetFromFP()));
+        }
+    }
+
+    jit.addPtr(CCallHelpers::TrustedImm32(-frameSize), GPRInfo::callFrameRegister, MacroAssembler::stackPointerRegister);
+}
+
 auto OMGIRGenerator::emitIndirectCall(Value* calleeInstance, Value* calleeCode, Value* boxedCalleeCallee, const TypeDefinition& signature, const ArgumentList& args, ValueResults& results, CallType callType) -> PartialResult
 {
     const bool isTailCallRootCaller = callType == CallType::TailCall && !m_inlineParent;
@@ -1911,7 +2027,7 @@ auto OMGIRGenerator::emitIndirectCall(Value* calleeInstance, Value* calleeCode, 
     patchpoint->append(calleeCode, ValueRep::SomeRegister);
     patchpoint->append(boxedCalleeCallee, ValueRep::SomeRegister);
     patchArgsIndex += m_proc.resultCount(patchpoint->type());
-    patchpoint->setGenerator([this, handle = handle, prepareForCall = prepareForCall, patchArgsIndex](CCallHelpers& jit, const B3::StackmapGenerationParams& params) {
+    patchpoint->setGenerator([this, handle = handle, prepareForCall = prepareForCall, patchArgsIndex, signature = Ref<const TypeDefinition>(signature), wasmCalleeInfo = WTF::move(wasmCalleeInfo)](CCallHelpers& jit, const B3::StackmapGenerationParams& params) {
         AllowMacroScratchRegisterUsage allowScratch(jit);
         if (prepareForCall)
             prepareForCall->run(jit, params);
@@ -1920,8 +2036,7 @@ auto OMGIRGenerator::emitIndirectCall(Value* calleeInstance, Value* calleeCode, 
 
         jit.storeWasmCalleeToCalleeCallFrame(params[patchArgsIndex + 1].gpr());
         jit.call(params[patchArgsIndex].gpr(), WasmEntryPtrTag);
-        // Restore the stack pointer since it may have been lowered if our callee did a tail call.
-        jit.addPtr(CCallHelpers::TrustedImm32(-params.code().frameSize()), GPRInfo::callFrameRegister, MacroAssembler::stackPointerRegister);
+        emitWasmCallStackResultsAndSPRestore(jit, params, signature, wasmCalleeInfo);
     });
     fillCallResults(patchpoint, signature, results);
 
@@ -1932,7 +2047,7 @@ auto OMGIRGenerator::emitIndirectCall(Value* calleeInstance, Value* calleeCode, 
 
 auto OMGIRGenerator::addGrowMemory(ExpressionType delta, ExpressionType& result, uint8_t memoryIndex) -> PartialResult
 {
-    result = push(callWasmOperation(m_currentBlock, Int32, operationGrowMemory,
+    result = push(callWasmOperation(m_currentBlock, m_info.memory(memoryIndex).addressType().asB3TypeKind(), operationGrowMemory,
         instanceValue(), get(delta), constant(Int32, memoryIndex)));
 
     restoreWebAssemblyGlobalState(m_info.memories, instanceValue(), m_currentBlock);
@@ -1952,9 +2067,12 @@ auto OMGIRGenerator::addCurrentMemory(ExpressionType& result, uint8_t memoryInde
         static_assert(PageCount::pageSize == 1ull << shiftValue, "This must hold for the code below to be correct.");
         Value* numPages = m_currentBlock->appendNew<Value>(m_proc, ZShr, origin(), size, constant(Int32, shiftValue));
 
-        result = push(int32OfPointer(numPages));
+        if (m_info.memory(memoryIndex).isMemory64())
+            result = push(numPages);
+        else
+            result = push(int32OfPointer(numPages));
     } else {
-        Value* resultValue = callWasmOperation(m_currentBlock, toB3Type(Types::I32), operationWasmMemorySizeInPages,
+        Value* resultValue = callWasmOperation(m_currentBlock, m_info.memory(memoryIndex).addressType().asB3TypeKind(), operationWasmMemorySizeInPages,
             instanceValue(), constant(Int32, memoryIndex));
         result = push(resultValue);
     }
@@ -2331,7 +2449,7 @@ inline void OMGIRGenerator::emitWriteBarrier(Value* cell)
     m_currentBlock = continuation;
 }
 
-inline Value* OMGIRGenerator::emitCheckAndPreparePointer(Value* pointer, uint32_t offset, uint32_t sizeOfOperation, uint8_t memoryIndex)
+inline Value* OMGIRGenerator::emitCheckAndPreparePointer(Value* pointer, uint64_t offset, uint32_t sizeOfOperation, uint8_t memoryIndex)
 {
     static_assert(GPRInfo::wasmBaseMemoryPointer != InvalidGPRReg);
 
@@ -2342,13 +2460,21 @@ inline Value* OMGIRGenerator::emitCheckAndPreparePointer(Value* pointer, uint32_
             // We're not using signal handling only when the memory is not shared.
             // Regardless of signaling, we must check that no memory access exceeds the current memory size.
             static_assert(GPRInfo::wasmBoundsCheckingSizeRegister != InvalidGPRReg);
-            uint64_t lastLoadedOffset = static_cast<uint64_t>(offset);
+            if (WTF::sumOverflows<uint64_t>(offset, sizeOfOperation)) {
+                B3::PatchpointValue* throwException = m_currentBlock->appendNew<B3::PatchpointValue>(m_proc, B3::Void, origin());
+                throwException->setGenerator([this, origin = this->origin()](CCallHelpers& jit, const B3::StackmapGenerationParams&) {
+                    this->emitExceptionCheck(jit, origin, ExceptionType::OutOfBoundsMemoryAccess);
+                });
+                break;
+            }
+            uint64_t lastLoadedOffset = offset;
             lastLoadedOffset += static_cast<uint64_t>(sizeOfOperation - 1);
             m_currentBlock->appendNew<WasmBoundsCheckValue>(m_proc, origin(), GPRInfo::wasmBoundsCheckingSizeRegister, pointer, lastLoadedOffset);
             break;
         }
 
         case MemoryMode::Signaling: {
+            RELEASE_ASSERT(!m_info.memory(memoryIndex).isMemory64());
             // We've virtually mapped 4GiB+redzone for this memory. Only the user-allocated pages are addressable, contiguously in range [0, current],
             // and everything above is mapped PROT_NONE. We don't need to perform any explicit bounds check in the 4GiB range because WebAssembly register
             // memory accesses are 32-bit. However WebAssembly register + offset accesses perform the addition in 64-bit which can push an access above
@@ -2369,13 +2495,18 @@ inline Value* OMGIRGenerator::emitCheckAndPreparePointer(Value* pointer, uint32_
         }
         }
 
-        pointer = m_currentBlock->appendNew<Value>(m_proc, ZExt32, origin(), pointer);
+        if (!m_info.memory(memoryIndex).isMemory64())
+            pointer = m_currentBlock->appendNew<Value>(m_proc, ZExt32, origin(), pointer);
         return m_currentBlock->appendNew<WasmAddressValue>(m_proc, origin(), pointer, GPRInfo::wasmBaseMemoryPointer);
     }
 
     // if memoryIndex != 0, force bounds checking
 
-    if (sumOverflows<uint32_t>(offset, sizeOfOperation)) {
+    bool offsetAndSizeOverflows = m_info.memory(memoryIndex).isMemory64()
+        ? sumOverflows<uint64_t>(offset, sizeOfOperation)
+        : sumOverflows<uint32_t>(offset, sizeOfOperation);
+
+    if (offsetAndSizeOverflows) [[unlikely]] {
         B3::PatchpointValue* throwException = m_currentBlock->appendNew<B3::PatchpointValue>(m_proc, B3::Void, origin());
         throwException->setGenerator([this, origin = this->origin()](CCallHelpers& jit, const B3::StackmapGenerationParams&) {
             this->emitExceptionCheck(jit, origin, ExceptionType::OutOfBoundsMemoryAccess);
@@ -2391,9 +2522,22 @@ inline Value* OMGIRGenerator::emitCheckAndPreparePointer(Value* pointer, uint32_
     uint64_t lastLoadedOffset = static_cast<uint64_t>(offset);
     lastLoadedOffset += static_cast<uint64_t>(sizeOfOperation - 1);
     auto boundsCheckOffset = constant(Int64, lastLoadedOffset);
-    pointer = m_currentBlock->appendNew<Value>(m_proc, ZExt32, origin(), pointer);
-    Value* outOfBounds = m_currentBlock->appendNew<Value>(m_proc, Above, origin(), m_currentBlock->appendNew<Value>(m_proc, Add, origin(), pointer, boundsCheckOffset), memorySize);
-    // FIXME: this should probably use a CheckAdd once memory64 is supported
+    if (!m_info.memory(memoryIndex).isMemory64())
+        pointer = m_currentBlock->appendNew<Value>(m_proc, ZExt32, origin(), pointer);
+
+    Value* sum;
+    if (m_info.memory(memoryIndex).isMemory64() && lastLoadedOffset) {
+        // FIXME: We should have an optional ResultCondition for CheckAdd (and friends)
+        sum = m_currentBlock->appendNew<Value>(m_proc, Add, origin(), pointer, boundsCheckOffset);
+        Value* overflowed = m_currentBlock->appendNew<Value>(m_proc, Below, origin(), sum, pointer);
+        CheckValue* overflowCheck = m_currentBlock->appendNew<CheckValue>(m_proc, Check, origin(), overflowed);
+        overflowCheck->setGenerator([=, this, origin = this->origin()](CCallHelpers& jit, const B3::StackmapGenerationParams&) {
+            this->emitExceptionCheck(jit, origin, ExceptionType::OutOfBoundsMemoryAccess);
+        });
+    } else
+        sum = m_currentBlock->appendNew<Value>(m_proc, Add, origin(), pointer, boundsCheckOffset);
+
+    Value* outOfBounds = m_currentBlock->appendNew<Value>(m_proc, AboveEqual, origin(), sum, memorySize);
     CheckValue* check = m_currentBlock->appendNew<CheckValue>(m_proc, Check, origin(), outOfBounds);
     check->setGenerator([=, this, origin = this->origin()](CCallHelpers& jit, const B3::StackmapGenerationParams&) {
         this->emitExceptionCheck(jit, origin, ExceptionType::OutOfBoundsMemoryAccess);
@@ -2432,7 +2576,7 @@ inline uint32_t sizeOfLoadOp(LoadOpType op)
 
 inline B3::Kind OMGIRGenerator::memoryKind(B3::Opcode memoryOp)
 {
-    if (useSignalingMemory() || m_info.theOnlyMemory().isShared())
+    if (useSignalingMemory0() || m_info.memory(0).isShared())
         return trapping(memoryOp);
     return memoryOp;
 }
@@ -2529,12 +2673,15 @@ inline Value* OMGIRGenerator::emitLoadOp(LoadOpType op, Value* pointer, uint32_t
     RELEASE_ASSERT_NOT_REACHED();
 }
 
-auto OMGIRGenerator::load(LoadOpType op, ExpressionType pointerVar, ExpressionType& result, uint32_t offset, uint8_t memoryIndex) -> PartialResult
+auto OMGIRGenerator::load(LoadOpType op, ExpressionType pointerVar, ExpressionType& result, uint64_t offset, uint8_t memoryIndex) -> PartialResult
 {
     Value* pointer = get(pointerVar);
-    ASSERT(pointer->type() == Int32);
 
-    if (sumOverflows<uint32_t>(offset, sizeOfLoadOp(op))) [[unlikely]] {
+    bool offsetAndSizeOverflows = m_info.memory(memoryIndex).isMemory64()
+        ? sumOverflows<uint64_t>(offset, sizeOfLoadOp(op))
+        : sumOverflows<uint32_t>(offset, sizeOfLoadOp(op));
+
+    if (offsetAndSizeOverflows) [[unlikely]] {
         // FIXME: Even though this is provably out of bounds, it's not a validation error, so we have to handle it
         // as a runtime exception. However, this may change: https://bugs.webkit.org/show_bug.cgi?id=166435
         B3::PatchpointValue* throwException = m_currentBlock->appendNew<B3::PatchpointValue>(m_proc, B3::Void, origin());
@@ -2635,13 +2782,16 @@ inline void OMGIRGenerator::emitStoreOp(StoreOpType op, Value* pointer, Value* v
     RELEASE_ASSERT_NOT_REACHED();
 }
 
-auto OMGIRGenerator::store(StoreOpType op, ExpressionType pointerVar, ExpressionType valueVar, uint32_t offset, uint8_t memoryIndex) -> PartialResult
+auto OMGIRGenerator::store(StoreOpType op, ExpressionType pointerVar, ExpressionType valueVar, uint64_t offset, uint8_t memoryIndex) -> PartialResult
 {
     Value* pointer = get(pointerVar);
     Value* value = get(valueVar);
-    ASSERT(pointer->type() == Int32);
+    ASSERT(pointer->type() == m_info.memory(memoryIndex).addressType());
+    bool offsetAndSizeOverflows = m_info.memory(memoryIndex).isMemory64()
+        ? sumOverflows<uint64_t>(offset, sizeOfStoreOp(op))
+        : sumOverflows<uint32_t>(offset, sizeOfStoreOp(op));
 
-    if (sumOverflows<uint32_t>(offset, sizeOfStoreOp(op))) [[unlikely]] {
+    if (offsetAndSizeOverflows) [[unlikely]] {
         // FIXME: Even though this is provably out of bounds, it's not a validation error, so we have to handle it
         // as a runtime exception. However, this may change: https://bugs.webkit.org/show_bug.cgi?id=166435
         B3::PatchpointValue* throwException = m_currentBlock->appendNew<B3::PatchpointValue>(m_proc, B3::Void, origin());
@@ -3259,6 +3409,140 @@ auto OMGIRGenerator::truncSaturated(Ext1OpType op, ExpressionType argVar, Expres
     return { };
 }
 
+// Wide arithmetic
+
+auto OMGIRGenerator::addI64Add128(ExpressionType lhsLoVar, ExpressionType lhsHiVar, ExpressionType rhsLoVar, ExpressionType rhsHiVar, ExpressionType& resultLo, ExpressionType& resultHi) -> PartialResult
+{
+    Value* lhsLo = get(lhsLoVar);
+    Value* lhsHi = get(lhsHiVar);
+    Value* rhsLo = get(rhsLoVar);
+    Value* rhsHi = get(rhsHiVar);
+
+    B3::Type tupleType = int64PairTupleType();
+    PatchpointValue* patchpoint = m_currentBlock->appendNew<PatchpointValue>(m_proc, tupleType, origin());
+    patchpoint->append(lhsLo, ValueRep::SomeRegister);
+    patchpoint->append(lhsHi, ValueRep::SomeRegister);
+    patchpoint->append(rhsLo, ValueRep::SomeRegister);
+    patchpoint->append(rhsHi, ValueRep::SomeRegister);
+    patchpoint->resultConstraints = { ValueRep::SomeEarlyRegister, isX86() ? ValueRep::SomeEarlyRegister : ValueRep::SomeRegister };
+    patchpoint->setGenerator([=](CCallHelpers& jit, const StackmapGenerationParams& params) {
+        GPRReg resLo = params[0].gpr();
+        GPRReg resHi = params[1].gpr();
+        GPRReg aLo = params[2].gpr();
+        GPRReg aHi = params[3].gpr();
+        GPRReg bLo = params[4].gpr();
+        GPRReg bHi = params[5].gpr();
+#if CPU(ARM64)
+        jit.add64AndSetFlags(aLo, bLo, resLo);
+        jit.addCarry64(aHi, bHi, resHi);
+#elif CPU(X86_64)
+        jit.move(aLo, resLo);
+        jit.add64(bLo, resLo);
+        jit.move(aHi, resHi);
+        jit.addCarry64(bHi, resHi);
+#endif
+    });
+    patchpoint->effects = Effects::none();
+
+    resultLo = push(m_currentBlock->appendNew<ExtractValue>(m_proc, origin(), B3::Int64, patchpoint, 0));
+    resultHi = push(m_currentBlock->appendNew<ExtractValue>(m_proc, origin(), B3::Int64, patchpoint, 1));
+    return { };
+}
+
+auto OMGIRGenerator::addI64Sub128(ExpressionType lhsLoVar, ExpressionType lhsHiVar, ExpressionType rhsLoVar, ExpressionType rhsHiVar, ExpressionType& resultLo, ExpressionType& resultHi) -> PartialResult
+{
+    Value* lhsLo = get(lhsLoVar);
+    Value* lhsHi = get(lhsHiVar);
+    Value* rhsLo = get(rhsLoVar);
+    Value* rhsHi = get(rhsHiVar);
+
+    B3::Type tupleType = int64PairTupleType();
+    PatchpointValue* patchpoint = m_currentBlock->appendNew<PatchpointValue>(m_proc, tupleType, origin());
+    patchpoint->append(lhsLo, ValueRep::SomeRegister);
+    patchpoint->append(lhsHi, ValueRep::SomeRegister);
+    patchpoint->append(rhsLo, ValueRep::SomeRegister);
+    patchpoint->append(rhsHi, ValueRep::SomeRegister);
+    patchpoint->resultConstraints = { ValueRep::SomeEarlyRegister, isX86() ? ValueRep::SomeEarlyRegister : ValueRep::SomeRegister };
+    patchpoint->setGenerator([=](CCallHelpers& jit, const StackmapGenerationParams& params) {
+        GPRReg resLo = params[0].gpr();
+        GPRReg resHi = params[1].gpr();
+        GPRReg aLo = params[2].gpr();
+        GPRReg aHi = params[3].gpr();
+        GPRReg bLo = params[4].gpr();
+        GPRReg bHi = params[5].gpr();
+#if CPU(ARM64)
+        jit.sub64AndSetFlags(aLo, bLo, resLo);
+        jit.subBorrow64(aHi, bHi, resHi);
+#elif CPU(X86_64)
+        jit.move(aLo, resLo);
+        jit.sub64(bLo, resLo);
+        jit.move(aHi, resHi);
+        jit.subBorrow64(bHi, resHi);
+#endif
+    });
+    patchpoint->effects = Effects::none();
+
+    resultLo = push(m_currentBlock->appendNew<ExtractValue>(m_proc, origin(), B3::Int64, patchpoint, 0));
+    resultHi = push(m_currentBlock->appendNew<ExtractValue>(m_proc, origin(), B3::Int64, patchpoint, 1));
+    return { };
+}
+
+auto OMGIRGenerator::addI64MulWideU(ExpressionType lhsVar, ExpressionType rhsVar, ExpressionType& resultLo, ExpressionType& resultHi) -> PartialResult
+{
+    Value* lhs = get(lhsVar);
+    Value* rhs = get(rhsVar);
+
+#if CPU(ARM64)
+    resultLo = push(m_currentBlock->appendNew<Value>(m_proc, Mul, origin(), lhs, rhs));
+    resultHi = push(m_currentBlock->appendNew<Value>(m_proc, UMulHigh, origin(), lhs, rhs));
+
+#elif CPU(X86_64)
+    // FIXME: We should get B3 on X86 to lower this to one instruction without a patchpoint.
+    B3::Type tupleType = int64PairTupleType();
+    PatchpointValue* patchpoint = m_currentBlock->appendNew<PatchpointValue>(m_proc, tupleType, origin());
+    patchpoint->append(lhs, ValueRep::reg(X86Registers::eax));
+    patchpoint->append(rhs, ValueRep::SomeRegister);
+    patchpoint->resultConstraints = { ValueRep::reg(X86Registers::eax), ValueRep::reg(X86Registers::edx) };
+    patchpoint->effects = Effects::none();
+    patchpoint->setGenerator([=](CCallHelpers& jit, const StackmapGenerationParams& params) {
+        jit.x86UMulHigh64(params[3].gpr(), params[0].gpr(), params[1].gpr());
+    });
+
+    resultLo = push(m_currentBlock->appendNew<ExtractValue>(m_proc, origin(), B3::Int64, patchpoint, 0));
+    resultHi = push(m_currentBlock->appendNew<ExtractValue>(m_proc, origin(), B3::Int64, patchpoint, 1));
+#endif
+
+    return { };
+}
+
+auto OMGIRGenerator::addI64MulWideS(ExpressionType lhsVar, ExpressionType rhsVar, ExpressionType& resultLo, ExpressionType& resultHi) -> PartialResult
+{
+    Value* lhs = get(lhsVar);
+    Value* rhs = get(rhsVar);
+
+#if CPU(ARM64)
+    resultLo = push(m_currentBlock->appendNew<Value>(m_proc, Mul, origin(), lhs, rhs));
+    resultHi = push(m_currentBlock->appendNew<Value>(m_proc, MulHigh, origin(), lhs, rhs));
+
+#elif CPU(X86_64)
+    // FIXME: We should get B3 on X86 to lower this to one instruction without a patchpoint.
+    B3::Type tupleType = int64PairTupleType();
+    PatchpointValue* patchpoint = m_currentBlock->appendNew<PatchpointValue>(m_proc, tupleType, origin());
+    patchpoint->append(lhs, ValueRep::reg(X86Registers::eax));
+    patchpoint->append(rhs, ValueRep::SomeRegister);
+    patchpoint->resultConstraints = { ValueRep::reg(X86Registers::eax), ValueRep::reg(X86Registers::edx) };
+    patchpoint->effects = Effects::none();
+    patchpoint->setGenerator([=](CCallHelpers& jit, const StackmapGenerationParams& params) {
+        jit.x86MulHigh64(params[3].gpr(), params[0].gpr(), params[1].gpr());
+    });
+
+    resultLo = push(m_currentBlock->appendNew<ExtractValue>(m_proc, origin(), B3::Int64, patchpoint, 0));
+    resultHi = push(m_currentBlock->appendNew<ExtractValue>(m_proc, origin(), B3::Int64, patchpoint, 1));
+#endif
+
+    return { };
+}
+
 auto OMGIRGenerator::addRefI31(ExpressionType value, ExpressionType& result) -> PartialResult
 {
     ASSERT(value.type() == Int32);
@@ -3294,86 +3578,6 @@ auto OMGIRGenerator::addI31GetU(TypedExpression reference, ExpressionType& resul
     return { };
 }
 
-Value* OMGIRGenerator::allocateWasmGCArray(TypeSignatureIndex typeIndex, Value* initValue, Value* size)
-{
-    StorageType elementType;
-    getArrayElementType(typeIndex, elementType);
-
-    auto* object = allocateWasmGCArrayUninitialized(typeIndex, size);
-
-    auto* loopHeader = m_proc.addBlock();
-    auto* loopBody = m_proc.addBlock();
-    auto* continuation = m_proc.addBlock();
-
-    auto* payload = emitGetArrayPayloadBase(elementType, object);
-    auto* remainingUpsilon = m_currentBlock->appendNew<UpsilonValue>(m_proc, origin(), pointerOfInt32(size));
-
-    m_currentBlock->appendNewControlValue(m_proc, Jump, origin(), loopHeader);
-    loopHeader->addPredecessor(m_currentBlock);
-    m_currentBlock = loopHeader;
-
-    Value* remaining = m_currentBlock->appendNew<Value>(m_proc, Phi, pointerType(), origin());
-    remainingUpsilon->setPhi(remaining);
-    {
-        Value* condition = m_currentBlock->appendNew<Value>(m_proc, Equal, origin(), remaining, constant(pointerType(), 0));
-        m_currentBlock->appendNewControlValue(m_proc, Branch, origin(), condition, FrequentedBlock(continuation), FrequentedBlock(loopBody));
-        continuation->addPredecessor(m_currentBlock);
-        loopBody->addPredecessor(m_currentBlock);
-    }
-
-    m_currentBlock = loopBody;
-    auto* updatedRemaining = m_currentBlock->appendNew<Value>(m_proc, Sub, pointerType(), origin(), remaining, constant(pointerType(), 1));
-    auto* updatedRemainingUpsilon = m_currentBlock->appendNew<UpsilonValue>(m_proc, origin(), updatedRemaining);
-    updatedRemainingUpsilon->setPhi(remaining);
-
-    Value* indexedAddress = m_currentBlock->appendNew<Value>(m_proc, Add, pointerType(), origin(), payload, m_currentBlock->appendNew<Value>(m_proc, Mul, pointerType(), origin(), updatedRemaining, constant(pointerType(), elementType.elementSize())));
-
-    if (elementType.is<PackedType>()) {
-        switch (elementType.as<PackedType>()) {
-        case PackedType::I8: {
-            auto* store = m_currentBlock->appendNew<MemoryValue>(m_proc, Store8, origin(), initValue, indexedAddress);
-            m_heaps.decorateMemory(&m_heaps.JSWebAssemblyArray_i8.atAnyNumber(), store);
-            break;
-        }
-        case PackedType::I16: {
-            auto* store = m_currentBlock->appendNew<MemoryValue>(m_proc, Store16, origin(), initValue, indexedAddress);
-            m_heaps.decorateMemory(&m_heaps.JSWebAssemblyArray_i16.atAnyNumber(), store);
-            break;
-        }
-        }
-    } else {
-        ASSERT(elementType.is<Type>());
-        auto* store = m_currentBlock->appendNew<MemoryValue>(m_proc, Store, origin(), initValue, indexedAddress);
-        switch (elementType.unpacked().kind) {
-        case TypeKind::I32:
-            m_heaps.decorateMemory(&m_heaps.JSWebAssemblyArray_i32.atAnyNumber(), store);
-            break;
-        case TypeKind::F32:
-            m_heaps.decorateMemory(&m_heaps.JSWebAssemblyArray_f32.atAnyNumber(), store);
-            break;
-        case TypeKind::I64:
-            m_heaps.decorateMemory(&m_heaps.JSWebAssemblyArray_i64.atAnyNumber(), store);
-            break;
-        case TypeKind::F64:
-            m_heaps.decorateMemory(&m_heaps.JSWebAssemblyArray_f64.atAnyNumber(), store);
-            break;
-        case TypeKind::V128:
-            m_heaps.decorateMemory(&m_heaps.JSWebAssemblyArray_v128.atAnyNumber(), store);
-            break;
-        default:
-            m_heaps.decorateMemory(&m_heaps.JSWebAssemblyArray_ref.atAnyNumber(), store);
-            break;
-        }
-    }
-    m_currentBlock->appendNewControlValue(m_proc, Jump, origin(), FrequentedBlock(loopHeader));
-    loopHeader->addPredecessor(m_currentBlock);
-
-    m_currentBlock = continuation;
-    mutatorFence();
-
-    return object;
-}
-
 // Given a type index, verify that it's an array type and return its expansion
 const ArrayType* OMGIRGenerator::getArrayTypeDefinition(TypeSignatureIndex typeIndex)
 {
@@ -3407,7 +3611,16 @@ auto OMGIRGenerator::addArrayNew(TypeSignatureIndex typeIndex, ExpressionType si
 
     Value* initValue = get(value);
     Value* sizeValue = get(size);
-    Value* array = allocateWasmGCArray(typeIndex, initValue, sizeValue);
+
+    auto* structureID = loadGCObjectStructureID(typeIndex);
+
+    SUPPRESS_UNCOUNTED_LOCAL const ArrayType* arrayType = m_info.expandedTypeSignature(typeIndex).template as<ArrayType>();
+    Ref<const RTT> rtt = m_info.rtt(typeIndex);
+    int32_t allocatorsBaseOffset = safeCast<int32_t>(JSWebAssemblyInstance::offsetOfAllocatorForGCObject(m_info, 0));
+
+    auto* array = m_currentBlock->appendNew<WasmArrayNewValue>(m_proc, origin(), wasmRefType(), Ref { rtt }, arrayType, typeIndex.rawIndex(), allocatorsBaseOffset, instanceValue(), structureID, sizeValue, initValue);
+
+    mutatorFence();
     result = push(array);
     return { };
 }
@@ -3441,7 +3654,16 @@ auto OMGIRGenerator::addArrayNewDefault(TypeSignatureIndex typeIndex, Expression
         initValue = constant(Int64, 0);
 
     Value* sizeValue = get(size);
-    Value* array = allocateWasmGCArray(typeIndex, initValue, sizeValue);
+
+    auto* structureID = loadGCObjectStructureID(typeIndex);
+
+    SUPPRESS_UNCOUNTED_LOCAL const ArrayType* arrayType = m_info.expandedTypeSignature(typeIndex).template as<ArrayType>();
+    Ref<const RTT> rtt = m_info.rtt(typeIndex);
+    int32_t allocatorsBaseOffset = safeCast<int32_t>(JSWebAssemblyInstance::offsetOfAllocatorForGCObject(m_info, 0));
+
+    auto* array = m_currentBlock->appendNew<WasmArrayNewValue>(m_proc, origin(), wasmRefType(), Ref { rtt }, arrayType, typeIndex.rawIndex(), allocatorsBaseOffset, instanceValue(), structureID, sizeValue, initValue);
+
+    mutatorFence();
     result = push(array);
     return { };
 }
@@ -3465,7 +3687,14 @@ auto OMGIRGenerator::addArrayNewFixed(TypeSignatureIndex typeIndex, ArgumentList
     getArrayElementType(typeIndex, elementType);
 
     auto* size = constant(Int32, args.size());
-    auto* object = allocateWasmGCArrayUninitialized(typeIndex, size);
+
+    auto* structureID = loadGCObjectStructureID(typeIndex);
+
+    SUPPRESS_UNCOUNTED_LOCAL const ArrayType* arrayType = m_info.expandedTypeSignature(typeIndex).template as<ArrayType>();
+    Ref<const RTT> rtt = m_info.rtt(typeIndex);
+    int32_t allocatorsBaseOffset = safeCast<int32_t>(JSWebAssemblyInstance::offsetOfAllocatorForGCObject(m_info, 0));
+
+    auto* object = m_currentBlock->appendNew<WasmArrayNewValue>(m_proc, origin(), wasmRefType(), Ref { rtt }, arrayType, typeIndex.rawIndex(), allocatorsBaseOffset, instanceValue(), structureID, size);
 
     for (uint32_t i = 0; i < args.size(); ++i) {
         // Emit the array set code -- note that this omits the bounds check, since
@@ -3483,14 +3712,10 @@ Value* OMGIRGenerator::emitGetArraySizeWithNullCheck(Type arrayType, Value* arra
     bool canTrap = false;
     if (arrayType.isNullable())
         canTrap = emitNullCheckBeforeAccess(array, offset);
-    auto wrapTrapping = [&](auto input) -> B3::Kind {
-        if (canTrap)
-            return trapping(input);
-        return input;
-    };
-    auto* arraySize = m_currentBlock->appendNew<MemoryValue>(m_proc, wrapTrapping(Load), Int32, origin(), pointerOfWasmRef(array), offset);
-    m_heaps.decorateMemory(&m_heaps.JSWebAssemblyArray_size, arraySize);
-    return arraySize;
+    B3::Kind kind = canTrap ? trapping(WasmArrayLength) : B3::Kind(WasmArrayLength);
+    auto* arrayLength = m_currentBlock->appendNew<WasmArrayLengthValue>(m_proc, kind, Int32, origin(), pointerOfWasmRef(array));
+    m_heaps.decorateWasmArrayLength(&m_heaps.JSWebAssemblyArray_size, arrayLength);
+    return arrayLength;
 }
 
 auto OMGIRGenerator::addArrayGet(ExtGCOpType arrayGetKind, TypeSignatureIndex typeIndex, TypedExpression arrayref, ExpressionType index, ExpressionType& result) -> PartialResult
@@ -3511,42 +3736,16 @@ auto OMGIRGenerator::addArrayGet(ExtGCOpType arrayGetKind, TypeSignatureIndex ty
         });
     }
 
-    Value* payloadBase = emitGetArrayPayloadBase(elementType, arrayValue);
-    Value* indexedAddress = m_currentBlock->appendNew<Value>(m_proc, Add, pointerType(), origin(), payloadBase,
-        m_currentBlock->appendNew<Value>(m_proc, Mul, pointerType(), origin(),
-            pointerOfInt32(indexValue),
-            constant(pointerType(), elementType.elementSize())));
+    SUPPRESS_UNCOUNTED_LOCAL const ArrayType* arrayType = getArrayTypeDefinition(typeIndex);
+    Wasm::Mutability mutability = arrayType->elementType().mutability;
+    B3::Mutability b3Mutability = (mutability == Wasm::Mutability::Immutable) ? B3::Mutability::Immutable : B3::Mutability::Mutable;
 
-    auto decorateWithIndex = [&](MemoryValue* load, NumberedAbstractHeap& heap, Value* indexValue) {
-        // FIXME: we should do this decoration after we found that indexValue is a constant.
-        // But right now, the current mechanism requires constant at the frontend level.
-        // We may need to modelthis WasmArrayGet as is in B3 initially, doing optimization
-        // and lower it to these sequence in the middle of the pipeline.
-        // The logic is the same to what FTL is doing. But FTL already does constant folding onto FTL SSA,
-        // while OMG B3 is not at this stage.
-        if (indexValue->hasInt32()) {
-            int32_t index = indexValue->asInt32();
-            if (index >= 0) {
-                m_heaps.decorateMemory(&heap[index], load);
-                return;
-            }
-        }
-        m_heaps.decorateMemory(&heap.atAnyNumber(), load);
-    };
+    Value* loadValue = m_currentBlock->appendNew<WasmArrayGetValue>(m_proc, WasmArrayGet, origin(),
+        toB3Type(resultType), arrayValue, indexValue, Ref { m_info.rtt(typeIndex) }, arrayType, b3Mutability);
+    m_heaps.decorateWasmArrayGet(arrayElementHeap(elementType, indexValue), loadValue);
 
+    Value* postProcess = loadValue;
     if (elementType.is<PackedType>()) {
-        MemoryValue* load;
-        switch (elementType.as<PackedType>()) {
-        case PackedType::I8:
-            load = m_currentBlock->appendNew<MemoryValue>(m_proc, Load8Z, Int32, origin(), indexedAddress);
-            decorateWithIndex(load, m_heaps.JSWebAssemblyArray_i8, indexValue);
-            break;
-        case PackedType::I16:
-            load = m_currentBlock->appendNew<MemoryValue>(m_proc, Load16Z, Int32, origin(), indexedAddress);
-            decorateWithIndex(load, m_heaps.JSWebAssemblyArray_i16, indexValue);
-            break;
-        }
-        Value* postProcess = load;
         switch (arrayGetKind) {
         case ExtGCOpType::ArrayGet:
         case ExtGCOpType::ArrayGetU:
@@ -3562,35 +3761,9 @@ auto OMGIRGenerator::addArrayGet(ExtGCOpType arrayGetKind, TypeSignatureIndex ty
             RELEASE_ASSERT_NOT_REACHED();
             return { };
         }
-        result = push(postProcess);
-        return { };
     }
 
-    ASSERT(elementType.is<Type>());
-    auto* load = m_currentBlock->appendNew<MemoryValue>(m_proc, Load, toB3Type(resultType), origin(), indexedAddress);
-    switch (resultType.kind) {
-    case TypeKind::I32:
-        decorateWithIndex(load, m_heaps.JSWebAssemblyArray_i32, indexValue);
-        break;
-    case TypeKind::F32:
-        decorateWithIndex(load, m_heaps.JSWebAssemblyArray_f32, indexValue);
-        break;
-    case TypeKind::I64:
-        decorateWithIndex(load, m_heaps.JSWebAssemblyArray_i64, indexValue);
-        break;
-    case TypeKind::F64:
-        decorateWithIndex(load, m_heaps.JSWebAssemblyArray_f64, indexValue);
-        break;
-    case TypeKind::V128:
-        decorateWithIndex(load, m_heaps.JSWebAssemblyArray_v128, indexValue);
-        break;
-    default:
-        decorateWithIndex(load, m_heaps.JSWebAssemblyArray_ref, indexValue);
-        break;
-    }
-
-    result = push(load);
-
+    result = push(postProcess);
     return { };
 }
 
@@ -3618,21 +3791,6 @@ bool OMGIRGenerator::emitNullCheckBeforeAccess(Value* ref, ptrdiff_t offset)
     return false;
 }
 
-Value* OMGIRGenerator::emitGetArrayPayloadBase(Wasm::StorageType fieldType, Value* arrayref)
-{
-    if (JSWebAssemblyArray::needsV128AlignmentMask(fieldType)) {
-        auto payloadBase = m_currentBlock->appendNew<Value>(m_proc, Add, pointerType(), origin(),
-            pointerOfWasmRef(arrayref), constant(pointerType(), JSWebAssemblyArray::offsetOfData()));
-        // Round-up to 16x for PreciseAllocation + V128 array data handling.
-        return m_currentBlock->appendNew<Value>(m_proc, BitAnd, origin(),
-            m_currentBlock->appendNew<Value>(m_proc, Add, origin(), payloadBase, constant(pointerType(), 15)),
-            constant(pointerType(), -16));
-    }
-    return m_currentBlock->appendNew<Value>(m_proc, Add, pointerType(), origin(),
-        pointerOfWasmRef(arrayref),
-        constant(pointerType(), JSWebAssemblyArray::alignedOffsetOfData(fieldType.elementSize())));
-}
-
 // Does the array set without null check and bounds checks -- can be
 // called directly by addArrayNewFixed()
 bool OMGIRGenerator::emitArraySetUncheckedWithoutWriteBarrier(TypeSignatureIndex typeIndex, Value* arrayref, Value* indexValue, Value* setValue)
@@ -3640,66 +3798,11 @@ bool OMGIRGenerator::emitArraySetUncheckedWithoutWriteBarrier(TypeSignatureIndex
     StorageType elementType;
     getArrayElementType(typeIndex, elementType);
 
-    auto payloadBase = emitGetArrayPayloadBase(elementType, arrayref);
-    auto indexedAddress = m_currentBlock->appendNew<Value>(m_proc, Add, pointerType(), origin(), payloadBase,
-        m_currentBlock->appendNew<Value>(m_proc, Mul, pointerType(), origin(), pointerOfInt32(indexValue), constant(pointerType(), elementType.elementSize())));
+    SUPPRESS_UNCOUNTED_LOCAL const ArrayType* arrayType = getArrayTypeDefinition(typeIndex);
+    auto* storeNode = m_currentBlock->appendNew<WasmArraySetValue>(m_proc, WasmArraySet, origin(),
+        arrayref, indexValue, setValue, Ref { m_info.rtt(typeIndex) }, arrayType);
+    m_heaps.decorateWasmArraySet(arrayElementHeap(elementType, indexValue), storeNode);
 
-    auto decorateWithIndex = [&](MemoryValue* store, NumberedAbstractHeap& heap, Value* indexValue) {
-        // FIXME: we should do this decoration after we found that indexValue is a constant.
-        // But right now, the current mechanism requires constant at the frontend level.
-        // We may need to modelthis WasmArrayGet as is in B3 initially, doing optimization
-        // and lower it to these sequence in the middle of the pipeline.
-        // The logic is the same to what FTL is doing. But FTL already does constant folding onto FTL SSA,
-        // while OMG B3 is not at this stage.
-        if (indexValue->hasInt32()) {
-            int32_t index = indexValue->asInt32();
-            if (index >= 0) {
-                m_heaps.decorateMemory(&heap[index], store);
-                return;
-            }
-        }
-        m_heaps.decorateMemory(&heap.atAnyNumber(), store);
-    };
-
-    if (elementType.is<PackedType>()) {
-        switch (elementType.as<PackedType>()) {
-        case PackedType::I8: {
-            auto* store = m_currentBlock->appendNew<MemoryValue>(m_proc, Store8, origin(), setValue, indexedAddress);
-            decorateWithIndex(store, m_heaps.JSWebAssemblyArray_i8, indexValue);
-            break;
-        }
-        case PackedType::I16: {
-            auto* store = m_currentBlock->appendNew<MemoryValue>(m_proc, Store16, origin(), setValue, indexedAddress);
-            decorateWithIndex(store, m_heaps.JSWebAssemblyArray_i16, indexValue);
-            break;
-        }
-        }
-        return false;
-    }
-
-    ASSERT(elementType.is<Type>());
-    auto resultType = elementType.unpacked();
-    auto* store = m_currentBlock->appendNew<MemoryValue>(m_proc, Store, origin(), setValue, indexedAddress);
-    switch (resultType.kind) {
-    case TypeKind::I32:
-        decorateWithIndex(store, m_heaps.JSWebAssemblyArray_i32, indexValue);
-        break;
-    case TypeKind::F32:
-        decorateWithIndex(store, m_heaps.JSWebAssemblyArray_f32, indexValue);
-        break;
-    case TypeKind::I64:
-        decorateWithIndex(store, m_heaps.JSWebAssemblyArray_i64, indexValue);
-        break;
-    case TypeKind::F64:
-        decorateWithIndex(store, m_heaps.JSWebAssemblyArray_f64, indexValue);
-        break;
-    case TypeKind::V128:
-        decorateWithIndex(store, m_heaps.JSWebAssemblyArray_v128, indexValue);
-        break;
-    default:
-        decorateWithIndex(store, m_heaps.JSWebAssemblyArray_ref, indexValue);
-        break;
-    }
     return isRefType(elementType.unpacked());
 }
 
@@ -3878,11 +3981,7 @@ auto OMGIRGenerator::addStructNew(TypeSignatureIndex typeIndex, ArgumentList& ar
     const auto& structType = *m_info.expandedTypeSignature(typeIndex).template as<StructType>();
     const RTT& rtt = m_info.rtt(typeIndex);
 
-    int32_t structureIDOffset = safeCast<int32_t>(JSWebAssemblyInstance::offsetOfGCObjectStructureID(m_info, typeIndex.rawIndex()));
-    MemoryValue* structureID = m_currentBlock->appendNew<MemoryValue>(m_proc, Load, Int32, origin(), instanceValue(), structureIDOffset);
-    m_heaps.decorateMemory(&m_heaps.JSWebAssemblyInstance_gcObjectStructureIDs[typeIndex.rawIndex()], structureID);
-    structureID->setReadsMutability(B3::Mutability::Immutable);
-    structureID->setControlDependent(false);
+    auto* structureID = loadGCObjectStructureID(typeIndex);
 
     int32_t allocatorsBaseOffset = safeCast<int32_t>(JSWebAssemblyInstance::offsetOfAllocatorForGCObject(m_info, 0));
 
@@ -3902,11 +4001,7 @@ auto OMGIRGenerator::addStructNewDefault(TypeSignatureIndex typeIndex, Expressio
     const auto& structType = *m_info.expandedTypeSignature(typeIndex).template as<StructType>();
     const RTT& rtt = m_info.rtt(typeIndex);
 
-    int32_t structureIDOffset = safeCast<int32_t>(JSWebAssemblyInstance::offsetOfGCObjectStructureID(m_info, typeIndex.rawIndex()));
-    MemoryValue* structureID = m_currentBlock->appendNew<MemoryValue>(m_proc, Load, Int32, origin(), instanceValue(), structureIDOffset);
-    m_heaps.decorateMemory(&m_heaps.JSWebAssemblyInstance_gcObjectStructureIDs[typeIndex.rawIndex()], structureID);
-    structureID->setReadsMutability(B3::Mutability::Immutable);
-    structureID->setControlDependent(false);
+    auto* structureID = loadGCObjectStructureID(typeIndex);
 
     int32_t allocatorsBaseOffset = safeCast<int32_t>(JSWebAssemblyInstance::offsetOfAllocatorForGCObject(m_info, 0));
 
@@ -4030,10 +4125,7 @@ void OMGIRGenerator::emitRefTestOrCast(CastKind castKind, TypedExpression refere
     auto kind = castKind == CastKind::Cast ? trapping(WasmRefCast) : WasmRefTest;
 
     if (targetRTT && targetRTT->kind() != Wasm::RTTKind::Function) {
-        auto* targetStructureID = m_currentBlock->appendNew<MemoryValue>(m_proc, Load, Int32, origin(), instanceValue(), safeCast<int32_t>(JSWebAssemblyInstance::offsetOfGCObjectStructureID(m_info, originalTypeIndex)));
-        m_heaps.decorateMemory(&m_heaps.JSWebAssemblyInstance_gcObjectStructureIDs[originalTypeIndex], targetStructureID);
-        targetStructureID->setReadsMutability(B3::Mutability::Immutable);
-        targetStructureID->setControlDependent(false);
+        auto* targetStructureID = loadGCObjectStructureID(TypeSignatureIndex(originalTypeIndex));
 
         auto* castValue = m_currentBlock->appendNew<B3::WasmRefTypeCheckValue>(m_proc, kind, type, origin(), toHeapType, flags, WTF::move(targetRTT), value, targetStructureID);
         result = push(castValue);
@@ -4042,146 +4134,6 @@ void OMGIRGenerator::emitRefTestOrCast(CastKind castKind, TypedExpression refere
 
     auto* castValue = m_currentBlock->appendNew<B3::WasmRefTypeCheckValue>(m_proc, kind, type, origin(), toHeapType, flags, WTF::move(targetRTT), value);
     result = push(castValue);
-}
-
-Value* OMGIRGenerator::encodeStructureID(Value* structure)
-{
-    return m_currentBlock->appendNew<B3::Value>(m_proc, B3::Trunc, origin(), structure);
-}
-
-Value* OMGIRGenerator::allocatorForWasmGCHeapCellSize(Value* sizeInBytes, BasicBlock* slowPath)
-{
-    static_assert(!(MarkedSpace::sizeStep & (MarkedSpace::sizeStep - 1)), "MarkedSpace::sizeStep must be a power of two.");
-
-    ptrdiff_t allocatorBufferBaseOffset = JSWebAssemblyInstance::offsetOfAllocatorForGCObject(m_info, 0);
-
-    unsigned stepShift = getLSBSet(MarkedSpace::sizeStep);
-
-    auto* continuation = m_proc.addBlock();
-
-    auto* sizeClassIndex = m_currentBlock->appendNew<Value>(m_proc, ZShr, origin(),
-        m_currentBlock->appendNew<Value>(m_proc, B3::Add, origin(), sizeInBytes, constant(pointerType(), MarkedSpace::sizeStep - 1)),
-        constant(Int32, stepShift));
-
-    m_currentBlock->appendNewControlValue(m_proc, B3::Branch, origin(),
-        m_currentBlock->appendNew<Value>(m_proc, Above, origin(), sizeClassIndex, constant(pointerType(), MarkedSpace::largeCutoff >> stepShift)),
-        FrequentedBlock(slowPath, FrequencyClass::Rare), FrequentedBlock(continuation));
-    m_currentBlock->setSuccessors(FrequentedBlock(slowPath, FrequencyClass::Rare), FrequentedBlock(continuation));
-    slowPath->addPredecessor(m_currentBlock);
-    continuation->addPredecessor(m_currentBlock);
-    m_currentBlock = continuation;
-
-    Value* address = m_currentBlock->appendNew<Value>(m_proc, Add, origin(),
-        m_currentBlock->appendNew<Value>(m_proc, B3::Add, origin(), instanceValue(), constant(pointerType(), allocatorBufferBaseOffset)),
-        m_currentBlock->appendNew<Value>(m_proc, Mul, origin(), sizeClassIndex, constant(pointerType(), sizeof(Allocator))));
-
-    auto* result = m_currentBlock->appendNew<MemoryValue>(m_proc, B3::Load, pointerType(), origin(), address);
-    result->setControlDependent(false);
-    return result;
-}
-
-Value* OMGIRGenerator::allocateWasmGCHeapCell(Value* allocator, BasicBlock* slowPath)
-{
-    auto* continuation = m_proc.addBlock();
-    auto* patchpoint = m_currentBlock->appendNew<B3::PatchpointValue>(m_proc, pointerType(), origin());
-    if (isARM64()) {
-        // emitAllocateWithNonNullAllocator uses the scratch registers on ARM.
-        patchpoint->clobber(RegisterSet::macroClobberedGPRs());
-    }
-    patchpoint->effects.terminal = true;
-    patchpoint->appendSomeRegisterWithClobber(allocator);
-    patchpoint->numGPScratchRegisters++;
-    patchpoint->resultConstraints = { ValueRep::SomeEarlyRegister };
-
-    patchpoint->setGenerator(
-        [=] (CCallHelpers& jit, const StackmapGenerationParams& params) {
-            AllowMacroScratchRegisterUsageIf allowScratchIf(jit, isARM64());
-            CCallHelpers::JumpList jumpToSlowPath;
-
-            GPRReg allocatorGPR = params[1].gpr();
-
-            // We use a patchpoint to emit the allocation path because whenever we mess with
-            // allocation paths, we already reason about them at the machine code level. We know
-            // exactly what instruction sequence we want. We're confident that no compiler
-            // optimization could make this code better. So, it's best to have the code in
-            // AssemblyHelpers::emitAllocate(). That way, the same optimized path is shared by
-            // all of the compiler tiers.
-            jit.emitAllocateWithNonNullAllocator(
-                params[0].gpr(), JITAllocator::variableNonNull(), allocatorGPR, params.gpScratch(0),
-                jumpToSlowPath, CCallHelpers::SlowAllocationResult::UndefinedBehavior);
-
-            CCallHelpers::Jump jumpToSuccess;
-            if (!params.fallsThroughToSuccessor(0))
-                jumpToSuccess = jit.jump();
-
-            Vector<Box<CCallHelpers::Label>> labels = params.successorLabels();
-
-            params.addLatePath(
-                [=] (CCallHelpers& jit) {
-                    jumpToSlowPath.linkTo(*labels[1], &jit);
-                    if (jumpToSuccess.isSet())
-                        jumpToSuccess.linkTo(*labels[0], &jit);
-                });
-        });
-
-    m_currentBlock->appendSuccessor({ continuation, FrequencyClass::Normal });
-    m_currentBlock->appendSuccessor({ slowPath, FrequencyClass::Rare });
-
-    m_currentBlock = continuation;
-    return patchpoint;
-}
-
-Value* OMGIRGenerator::allocateWasmGCObject(Value* allocator, Value* structureID, Value* typeInfo, BasicBlock* slowPath)
-{
-    auto* cell = allocateWasmGCHeapCell(allocator, slowPath);
-
-    auto* storeStructureID = m_currentBlock->appendNew<B3::MemoryValue>(m_proc, B3::Store, origin(), structureID, cell, safeCast<int32_t>(JSCell::structureIDOffset()));
-    m_heaps.decorateMemory(&m_heaps.JSCell_structureID, storeStructureID);
-
-    auto* storeUsefulBytes = m_currentBlock->appendNew<B3::MemoryValue>(m_proc, B3::Store, origin(), typeInfo, cell, safeCast<int32_t>(JSCell::indexingTypeAndMiscOffset()));
-    m_heaps.decorateMemory(&m_heaps.JSCell_usefulBytes, storeUsefulBytes);
-
-    return cell;
-}
-
-Value* OMGIRGenerator::allocateWasmGCArrayUninitialized(TypeSignatureIndex typeIndex, Value* size)
-{
-    auto* slowPath = m_proc.addBlock();
-    auto* continuation = m_proc.addBlock();
-
-    auto* structureID = m_currentBlock->appendNew<MemoryValue>(m_proc, Load, Int32, origin(), instanceValue(), safeCast<int32_t>(JSWebAssemblyInstance::offsetOfGCObjectStructureID(m_info, typeIndex.rawIndex())));
-    m_heaps.decorateMemory(&m_heaps.JSWebAssemblyInstance_gcObjectStructureIDs[typeIndex.rawIndex()], structureID);
-    structureID->setReadsMutability(B3::Mutability::Immutable);
-    structureID->setControlDependent(false);
-
-    const ArrayType* typeDefinition = m_info.expandedTypeSignature(typeIndex).template as<ArrayType>();
-    size_t elementSize = typeDefinition->elementType().type.elementSize();
-    auto* extended = pointerOfInt32(size);
-    auto* shifted = m_currentBlock->appendNew<Value>(m_proc, Shl, origin(), extended, constant(Int32, getLSBSet(elementSize)));
-    auto* sizeInBytes = m_currentBlock->appendNew<Value>(m_proc, Add, pointerType(), origin(), shifted, constant(pointerType(), JSWebAssemblyArray::allocationMetadataSize(elementSize)));
-    auto* allocator = allocatorForWasmGCHeapCellSize(sizeInBytes, slowPath);
-    auto* typeInfo = constant(Int32, JSWebAssemblyArray::typeInfoBlob().blob());
-    auto* cell = allocateWasmGCObject(allocator, structureID, typeInfo, slowPath);
-    auto* fastValue = m_currentBlock->appendNew<UpsilonValue>(m_proc, origin(), wasmRefOfCell(cell));
-    m_currentBlock->appendNewControlValue(m_proc, Jump, origin(), continuation);
-    continuation->addPredecessor(m_currentBlock);
-
-    m_currentBlock = slowPath;
-    auto* slowResult = callWasmOperation(m_currentBlock, toB3Type(Types::Arrayref), operationWasmArrayNewEmpty,
-        instanceValue(), constant(Int32, typeIndex.rawIndex()), size);
-    emitNullCheck(slowResult, ExceptionType::BadArrayNew);
-    auto* slowValue = m_currentBlock->appendNew<UpsilonValue>(m_proc, origin(), slowResult);
-    m_currentBlock->appendNewControlValue(m_proc, Jump, origin(), continuation);
-    continuation->addPredecessor(m_currentBlock);
-
-    m_currentBlock = continuation;
-    auto* result = m_currentBlock->appendNew<Value>(m_proc, Phi, wasmRefType(), origin());
-    fastValue->setPhi(result);
-    slowValue->setPhi(result);
-
-    auto* arraySizeStore = m_currentBlock->appendNew<B3::MemoryValue>(m_proc, B3::Store, origin(), size, pointerOfWasmRef(result), safeCast<int32_t>(JSWebAssemblyArray::offsetOfSize()));
-    m_heaps.decorateMemory(&m_heaps.JSWebAssemblyArray_size, arraySizeStore);
-    return result;
 }
 
 void OMGIRGenerator::mutatorFence()
@@ -5324,8 +5276,15 @@ auto OMGIRGenerator::createCallPatchpoint(BasicBlock* block, const TypeDefinitio
     const Vector<ArgumentLocation, 1>& constrainedResultLocations = wasmCalleeInfo.results;
     if (returnType != B3::Void) {
         Vector<B3::ValueRep, 1> resultConstraints;
-        for (auto valueLocation : constrainedResultLocations)
-            resultConstraints.append(B3::ValueRep(valueLocation.location));
+        for (auto valueLocation : constrainedResultLocations) {
+            // FIXME: Graph Coloring has an issue where it runs out of "colors" (aka registers) when passing as an Any so instead place results where they would canonically go.
+            // Even though the expected location is SP relative it still works with emitWasmCallStackResultsAndSPRestore because "SP" means FP - frameSize not the semi-random SP we got back from our callee.
+            if (valueLocation.location.isStackArgument() && Options::airUseGreedyRegAlloc()) {
+                // FIXME: Should these results be ColdAny? The argument in favor of Warm is that we have to move the values anyway so we might as well put in a register if that's what B3 wants
+                resultConstraints.append(B3::ValueRep::WarmAny);
+            } else
+                resultConstraints.append(B3::ValueRep(valueLocation.location));
+        }
         patchpoint->resultConstraints = WTF::move(resultConstraints);
     }
     block->append(patchpoint);
@@ -6005,7 +5964,7 @@ auto OMGIRGenerator::emitDirectCall(unsigned callProfileIndex, FunctionSpaceInde
             // FIXME: We shouldn't have to do this: https://bugs.webkit.org/show_bug.cgi?id=172181
             patchpoint->clobberLate(RegisterSet::wasmPinnedRegisters());
             patchArgsIndex += m_proc.resultCount(patchpoint->type());
-            patchpoint->setGenerator([this, patchArgsIndex, handle, isTailCallRootCaller, tailCallStackOffsetFromFP, prepareForCall](CCallHelpers& jit, const B3::StackmapGenerationParams& params) {
+            patchpoint->setGenerator([this, patchArgsIndex, handle, isTailCallRootCaller, tailCallStackOffsetFromFP, prepareForCall, signature = Ref<const TypeDefinition>(signature), wasmCalleeInfo](CCallHelpers& jit, const B3::StackmapGenerationParams& params) {
                 AllowMacroScratchRegisterUsage allowScratch(jit);
                 if (prepareForCall)
                     prepareForCall->run(jit, params);
@@ -6016,8 +5975,7 @@ auto OMGIRGenerator::emitDirectCall(unsigned callProfileIndex, FunctionSpaceInde
                     jit.farJump(params[patchArgsIndex].gpr(), WasmEntryPtrTag);
                 else {
                     jit.call(params[patchArgsIndex].gpr(), WasmEntryPtrTag);
-                    // Restore the stack pointer since it may have been lowered if our callee did a tail call.
-                    jit.addPtr(CCallHelpers::TrustedImm32(-params.code().frameSize()), GPRInfo::callFrameRegister, MacroAssembler::stackPointerRegister);
+                    emitWasmCallStackResultsAndSPRestore(jit, params, signature, wasmCalleeInfo);
                 }
             });
         };
@@ -6051,7 +6009,7 @@ auto OMGIRGenerator::emitDirectCall(unsigned callProfileIndex, FunctionSpaceInde
     Vector<UnlinkedWasmToWasmCall>* unlinkedWasmToWasmCalls = &m_unlinkedWasmToWasmCalls;
 
     auto emitUnlinkedWasmToWasmCall = [&, this](PatchpointValue* patchpoint, RefPtr<PatchpointExceptionHandle> handle, RefPtr<B3::StackmapGenerator> prepareForCall) -> void {
-        patchpoint->setGenerator([this, handle, unlinkedWasmToWasmCalls, functionIndexSpace, isTailCallRootCaller, tailCallStackOffsetFromFP, prepareForCall](CCallHelpers& jit, const B3::StackmapGenerationParams& params) {
+        patchpoint->setGenerator([this, handle, unlinkedWasmToWasmCalls, functionIndexSpace, isTailCallRootCaller, tailCallStackOffsetFromFP, prepareForCall, signature = Ref<const TypeDefinition>(signature), wasmCalleeInfo](CCallHelpers& jit, const B3::StackmapGenerationParams& params) {
             AllowMacroScratchRegisterUsage allowScratch(jit);
             if (prepareForCall)
                 prepareForCall->run(jit, params);
@@ -6072,7 +6030,8 @@ auto OMGIRGenerator::emitDirectCall(unsigned callProfileIndex, FunctionSpaceInde
             jit.addLinkTask([unlinkedWasmToWasmCalls, call, functionIndexSpace](LinkBuffer& linkBuffer) {
                 unlinkedWasmToWasmCalls->append({ linkBuffer.locationOfNearCall<WasmEntryPtrTag>(call), functionIndexSpace });
             });
-            jit.addPtr(CCallHelpers::TrustedImm32(-params.code().frameSize()), GPRInfo::callFrameRegister, MacroAssembler::stackPointerRegister);
+            if (!isTailCallRootCaller)
+                emitWasmCallStackResultsAndSPRestore(jit, params, signature, wasmCalleeInfo);
         });
     };
 
@@ -6098,7 +6057,7 @@ auto OMGIRGenerator::emitDirectCall(unsigned callProfileIndex, FunctionSpaceInde
     emitUnlinkedWasmToWasmCall(patchpoint, handle, prepareForCall);
     // We need to clobber the size register since the IPInt always bounds checks
     // FIXME(wasm-multimemory): is this the right way to handle a memoryCount of 0?
-    if (useSignalingMemory() || (m_info.memoryCount() && m_info.theOnlyMemory().isShared()))
+    if (useSignalingMemory0() || (m_info.memoryCount() && m_info.memory(0).isShared()))
         patchpoint->clobberLate(RegisterSet { GPRInfo::wasmBoundsCheckingSizeRegister });
 
     fillCallResults(patchpoint, signature, results);
@@ -6533,17 +6492,19 @@ Expected<std::unique_ptr<InternalFunction>, String> parseAndCompileOMG(Compilati
         auto passes = JSON::Array::create();
         ionGraphPasses = passes.get();
         ionGraphFunction->setString("name"_s, callee.nameWithHash());
+        ionGraphFunction->setString("tier"_s, "OMG"_s);
+        ionGraphFunction->setBoolean("osr"_s, compilationMode == CompilationMode::OMGForOSREntryMode);
         ionGraphFunction->setArray("passes"_s, WTF::move(passes));
     }
     auto result = makeUnique<InternalFunction>();
     InliningDecision inliningDecision(module, profiledCallee);
     inliningDecision.expand();
 
-    AbstractHeapRepository heaps;
     compilationContext.wasmEntrypointJIT = makeUnique<CCallHelpers>();
     compilationContext.procedure = makeUniqueWithoutFastMallocCheck<Procedure>(info.usesSIMD(functionIndex));
 
     Procedure& procedure = *compilationContext.procedure;
+    procedure.setName(callee.nameWithHash());
     if (shouldDumpIRFor(functionIndex + info.importFunctionCount()))
         procedure.setShouldDumpIR();
 
@@ -6566,7 +6527,7 @@ Expected<std::unique_ptr<InternalFunction>, String> parseAndCompileOMG(Compilati
     procedure.code().setForceIRCRegisterAllocation();
 
     result->outgoingJITDirectCallees = FixedBitVector(info.internalFunctionCount());
-    OMGIRGenerator irGenerator(heaps, compilationContext, module, calleeGroup, info, profiledCallee, inliningDecision.root(), callee, procedure, unlinkedWasmToWasmCalls, result->outgoingJITDirectCallees, result->osrEntryScratchBufferSize, mode, compilationMode, functionIndex, loopIndexForOSREntry);
+    OMGIRGenerator irGenerator(procedure.heaps(), compilationContext, module, calleeGroup, info, profiledCallee, inliningDecision.root(), callee, procedure, unlinkedWasmToWasmCalls, result->outgoingJITDirectCallees, result->osrEntryScratchBufferSize, mode, compilationMode, functionIndex, loopIndexForOSREntry);
     FunctionParser<OMGIRGenerator> parser(irGenerator, function.data, signature, info);
     WASM_FAIL_IF_HELPER_FAILS(parser.parse());
 
@@ -6577,7 +6538,7 @@ Expected<std::unique_ptr<InternalFunction>, String> parseAndCompileOMG(Compilati
     // to happen last because our abstract heaps are generated lazily. They have to be
     // generated lazily because we have an infinite number of numbered, indexed, and
     // absolute heaps. We only become aware of the ones we actually mention while lowering.
-    heaps.computeRangesAndDecorateInstructions();
+    procedure.heaps().computeRangesAndDecorateInstructions();
 
     procedure.resetReachability();
     if (ASSERT_ENABLED)
@@ -6612,7 +6573,7 @@ Expected<std::unique_ptr<InternalFunction>, String> parseAndCompileOMG(Compilati
     }
 
     if (ionGraphFunction) [[unlikely]]
-        ProfilerSupport::dumpIonGraphFunction(makeString("wasm-function-"_s, functionIndexSpace.rawIndex()), ionGraphFunction.releaseNonNull());
+        ProfilerSupport::dumpIonGraphFunction(makeString("wasm-function-"_s, functionIndexSpace.rawIndex()), "OMG"_s, compilationMode == CompilationMode::OMGForOSREntryMode, ionGraphFunction.releaseNonNull());
 
     return result;
 }

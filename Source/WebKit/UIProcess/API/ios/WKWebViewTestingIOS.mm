@@ -201,7 +201,6 @@ static String allowListedClassToString(UIView *view)
         "WKBackdropView"_s,
         "WKCompositingView"_s,
         "WKContentView"_s,
-        "WKModelView"_s,
         "WKScrollView"_s,
         "WKSeparatedImageView"_s,
         "WKSeparatedModelView"_s,
@@ -439,6 +438,11 @@ static void dumpUIView(TextStream& ts, UIView *view, bool traverse)
     return [_contentView tapHighlightViewRect];
 }
 
+- (CGRect)_focusedElementInteractionRect
+{
+    return [_contentView focusedElementInformation].interactionRect;
+}
+
 - (UIGestureRecognizer *)_imageAnalysisGestureRecognizer
 {
     return [_contentView imageAnalysisGestureRecognizer];
@@ -462,6 +466,11 @@ static void dumpUIView(TextStream& ts, UIView *view, bool traverse)
 - (void)_simulateLongPressActionAtLocation:(CGPoint)location
 {
     [_contentView _simulateLongPressActionAtLocation:location];
+}
+
+- (void)_simulateDoubleClickAtLocation:(CGPoint)location
+{
+    [_contentView _simulateDoubleClickAtLocation:location];
 }
 
 - (void)_simulateTextEntered:(NSString *)text

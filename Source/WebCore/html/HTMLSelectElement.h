@@ -95,6 +95,9 @@ public:
     WEBCORE_EXPORT String value() const;
     WEBCORE_EXPORT void setValue(const String&);
 
+    enum class EmitNewlineForEmptyItems : bool { No, Yes };
+    String collectOptionInnerText(EmitNewlineForEmptyItems = EmitNewlineForEmptyItems::No) const;
+
     WEBCORE_EXPORT Ref<HTMLOptionsCollection> options();
     Ref<HTMLCollection> selectedOptions();
 
@@ -158,6 +161,7 @@ public:
     bool isSupportedPropertyIndex(unsigned index);
 
     void scrollToSelection();
+    void selectDefaultOptionIfNeeded(HTMLOptionElement&);
 
     bool canSelectAll() const { return m_multiple; }
     void selectAll();

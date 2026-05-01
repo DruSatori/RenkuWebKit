@@ -91,7 +91,7 @@
 
 static RetainPtr<FontManagerTestWKWebView> webViewForFontManagerTesting(NSFontManager *fontManager, NSString *markup)
 {
-    auto webView = adoptNS([[FontManagerTestWKWebView alloc] initWithFrame:NSMakeRect(0, 0, 400, 400)]);
+    RetainPtr webView = adoptNS([[FontManagerTestWKWebView alloc] initWithFrame:NSMakeRect(0, 0, 400, 400)]);
     [webView synchronouslyLoadHTMLString:markup];
     [webView stringByEvaluatingJavaScript:@"document.body.focus()"];
     [webView _setEditable:YES];
@@ -109,8 +109,8 @@ static RetainPtr<FontManagerTestWKWebView> webViewForFontManagerTesting(NSFontMa
 
 static RetainPtr<NSMenuItemCell> menuItemCellForFontAction(NSUInteger tag)
 {
-    auto menuItem = adoptNS([[NSMenuItem alloc] init]);
-    auto menuItemCell = adoptNS([[NSMenuItemCell alloc] init]);
+    RetainPtr menuItem = adoptNS([[NSMenuItem alloc] init]);
+    RetainPtr menuItemCell = adoptNS([[NSMenuItemCell alloc] init]);
     [menuItemCell setMenuItem:menuItem.get()];
     [menuItemCell setTag:tag];
     return menuItemCell;
@@ -214,8 +214,8 @@ TEST(FontManagerTests, ChangeFontWithPanel)
     [webView waitForNextPresentationUpdate];
 
     auto expectSameAttributes = [](NSFont *font1, NSFont *font2) {
-        auto fontAttributes1 = adoptNS(font1.fontDescriptor.fontAttributes.mutableCopy);
-        auto fontAttributes2 = adoptNS(font2.fontDescriptor.fontAttributes.mutableCopy);
+        RetainPtr fontAttributes1 = adoptNS(font1.fontDescriptor.fontAttributes.mutableCopy);
+        RetainPtr fontAttributes2 = adoptNS(font2.fontDescriptor.fontAttributes.mutableCopy);
         [fontAttributes1 removeObjectForKey:NSFontVariationAttribute];
         [fontAttributes2 removeObjectForKey:NSFontVariationAttribute];
         BOOL attributesAreEqual = [fontAttributes1 isEqualToDictionary:fontAttributes2.get()];
@@ -241,7 +241,7 @@ TEST(FontManagerTests, ChangeFontWithPanel)
     setOverrideSelectedFaceName(fontPanel, @"Bold");
     [fontManager modifyFontViaPanel:fontPanel];
     EXPECT_WK_STREQ("bar", [webView selectedText]);
-    EXPECT_WK_STREQ("<span id=\"bar\"><font face=\"Times New Roman\" size=\"1\"><b>bar</b></font></span>", [webView stringByEvaluatingJavaScript:@"bar.outerHTML"]);
+    EXPECT_WK_STREQ("<span id=\"bar\" style=\"font-size: 10px;\"><font face=\"Times New Roman\" size=\"1\"><b>bar</b></font></span>", [webView stringByEvaluatingJavaScript:@"bar.outerHTML"]);
     EXPECT_WK_STREQ("\"Times New Roman\"", [webView stringByEvaluatingJavaScript:@"getComputedStyle(bar.firstChild.firstChild)['font-family']"]);
     EXPECT_WK_STREQ("10px", [webView stringByEvaluatingJavaScript:@"getComputedStyle(bar.firstChild.firstChild)['font-size']"]);
     EXPECT_WK_STREQ("700", [webView stringByEvaluatingJavaScript:@"getComputedStyle(bar.firstChild.firstChild)['font-weight']"]);
@@ -266,7 +266,7 @@ TEST(FontManagerTests, ChangeFontWithPanel)
     setOverrideSelectedFaceName(fontPanel, @"Light Oblique");
     [fontManager modifyFontViaPanel:fontPanel];
     EXPECT_WK_STREQ("foo bar baz", [webView selectedText]);
-    EXPECT_WK_STREQ("<font face=\"Avenir-LightOblique\" size=\"5\"><i><span id=\"foo\"><font>foo</font></span> <span id=\"bar\">bar</span> <span id=\"baz\"><font>baz</font></span></i></font>", [webView stringByEvaluatingJavaScript:@"document.body.innerHTML"]);
+    EXPECT_WK_STREQ("<font face=\"Avenir-LightOblique\" size=\"5\"><span style=\"font-size: 24px;\"><i><span id=\"foo\"><font>foo</font></span> <span id=\"bar\">bar</span> <span id=\"baz\"><font>baz</font></span></i></span></font>", [webView stringByEvaluatingJavaScript:@"document.body.innerHTML"]);
     EXPECT_WK_STREQ("Avenir-LightOblique", [webView stringByEvaluatingJavaScript:@"getComputedStyle(foo)['font-family']"]);
     EXPECT_WK_STREQ("24px", [webView stringByEvaluatingJavaScript:@"getComputedStyle(foo)['font-size']"]);
     EXPECT_WK_STREQ("400", [webView stringByEvaluatingJavaScript:@"getComputedStyle(foo)['font-weight']"]);
@@ -427,7 +427,7 @@ TEST(FontManagerTests, ChangeFontColorWithColorPanel)
 TEST(FontManagerTests, ChangeTypingAttributesWithInspectorBar)
 {
     auto webView = webViewForFontManagerTesting(NSFontManager.sharedFontManager);
-    auto inspectorBar = adoptNS([[TestInspectorBar alloc] initWithWebView:webView.get()]);
+    RetainPtr inspectorBar = adoptNS([[TestInspectorBar alloc] initWithWebView:webView.get()]);
     {
         [webView selectAll:nil];
         [webView waitForNextPresentationUpdate];

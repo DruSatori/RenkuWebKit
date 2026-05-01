@@ -1469,13 +1469,6 @@ const Font* FontCascade::fontForEmphasisMark(const AtomString& mark) const
     return markGlyphData->font.get();
 }
 
-int FontCascade::emphasisMarkHeight(const AtomString& mark) const
-{
-    if (RefPtr font = fontForEmphasisMark(mark))
-        return font->fontMetrics().intHeight();
-    return { };
-}
-
 float FontCascade::floatEmphasisMarkHeight(const AtomString& mark) const
 {
     if (RefPtr font = fontForEmphasisMark(mark))
@@ -1862,6 +1855,9 @@ private:
 
 Path GlyphToPathTranslator::path()
 {
+    // Upright glyphs in vertical text need per-glyph translations from CoreText that we don't have here.
+    if (m_fontData->platformData().orientation() == FontOrientation::Vertical)
+        return { };
     Path path = Ref { m_fontData }->pathForGlyph(m_glyphBuffer.glyphAt(m_index));
     path.transform(m_translation);
     return path;

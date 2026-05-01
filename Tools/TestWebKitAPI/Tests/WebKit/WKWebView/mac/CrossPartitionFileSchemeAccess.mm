@@ -86,7 +86,6 @@ void cleanUp()
 namespace TestWebKitAPI {
 
 // Re-enable this test for Catalina once webkit.org/b/206956 is resolved
-#if __MAC_OS_X_VERSION_MIN_REQUIRED >= 101600
 TEST(WebKitLegacy, CrossPartitionFileSchemeAccess)
 {
     NSURL *url = [NSBundle.test_resourcesBundle URLForResource:@"CrossPartitionFileSchemeAccess" withExtension:@"html"];
@@ -99,7 +98,7 @@ TEST(WebKitLegacy, CrossPartitionFileSchemeAccess)
     RetainPtr<WKWebViewConfiguration> configuration = adoptNS([[WKWebViewConfiguration alloc] init]);
     RetainPtr<WKWebView> webView = adoptNS([[WKWebView alloc] initWithFrame:NSMakeRect(0, 0, 800, 600) configuration:configuration.get()]);
     
-    auto delegate = adoptNS([[CrossPartitionFileSchemeAccessNavigationDelegate alloc] init]);
+    RetainPtr delegate = adoptNS([[CrossPartitionFileSchemeAccessNavigationDelegate alloc] init]);
     [webView setNavigationDelegate:delegate.get()];
     
     NSURLRequest *request = [NSURLRequest requestWithURL:url];
@@ -109,5 +108,4 @@ TEST(WebKitLegacy, CrossPartitionFileSchemeAccess)
     WTFLogAlways("Cleaning up...");
     cleanUp();
 }
-#endif
 }

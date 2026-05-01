@@ -27,12 +27,16 @@
 #include "config.h"
 #include "ScriptedAnimationController.h"
 
+#include "DocumentPage.h"
+#include "FrameDestructionObserverInlines.h"
 #include "InspectorInstrumentation.h"
+#include "JSRequestAnimationFrameCallback.h"
 #include "Logging.h"
 #include "OpportunisticTaskScheduler.h"
 #include "Page.h"
 #include "RenderObjectStyle.h"
 #include "RequestAnimationFrameCallback.h"
+#include "ScriptController.h"
 #include "Settings.h"
 #include "UserGestureIndicator.h"
 #include <wtf/SystemTracing.h>
@@ -161,9 +165,28 @@ void ScriptedAnimationController::serviceRequestAnimationFrameCallbacks(ReducedR
     Ref protectedThis { *this };
     Ref document = *m_document;
 
+    RefPtr frame = document->frame();
+    if (!frame)
+        return;
+
+    CheckedRef script = frame->script();
+    if (script->isPaused())
+        return;
+
+    bool canExecuteScriptsInAnyWorld = false;
     for (auto& [callback, userGestureTokenToForward, scheduledWorkScope] : callbackDataList) {
         if (callback->m_firedOrCancelled)
             continue;
+
+        DOMWrapperWorld* world = nullptr;
+        if (RefPtr jsCallback = dynamicDowncast<JSRequestAnimationFrameCallback>(callback.get())) {
+            if (auto* globalObject = jsCallback->callbackData()->globalObject())
+                world = &globalObject->world();
+        }
+        if (!script->canExecuteScripts(ReasonForCallingCanExecuteScripts::AboutToExecuteScript, world))
+            continue;
+
+        canExecuteScriptsInAnyWorld = true;
         callback->m_firedOrCancelled = true;
 
         if (userGestureTokenToForward && Ref { *userGestureTokenToForward }->hasExpired(UserGestureToken::maximumIntervalForUserGestureForwarding))
@@ -175,6 +198,9 @@ void ScriptedAnimationController::serviceRequestAnimationFrameCallbacks(ReducedR
         Ref { callback }->invoke(highResNowMs);
         InspectorInstrumentation::didFireAnimationFrame(document, identifier);
     }
+
+    if (!canExecuteScriptsInAnyWorld)
+        return;
 
     // Remove any callbacks we fired from the list of pending callbacks.
     m_callbackDataList.removeAllMatching([](auto& data) {

@@ -28,11 +28,9 @@
 
 #if ENABLE(MODEL_ELEMENT)
 
-#include "GraphicsLayer.h"
 #include "HTMLModelElement.h"
-#include "RenderLayer.h"
-#include "RenderLayerBacking.h"
 #include "RenderStyle.h"
+#include "StyleDifference.h"
 #include <wtf/TZoneMallocInlines.h>
 
 namespace WebCore {
@@ -64,25 +62,22 @@ void RenderModel::updateFromElement()
     update();
 }
 
+void RenderModel::styleDidChange(Style::Difference difference, const RenderStyle* oldStyle)
+{
+    RenderReplaced::styleDidChange(difference, oldStyle);
+
+#if HAVE(SUPPORT_HDR_DISPLAY) && ENABLE(PIXEL_FORMAT_RGBA16F)
+    if (!oldStyle || style().dynamicRangeLimit() != oldStyle->dynamicRangeLimit())
+        protect(modelElement())->dynamicRangeLimitDidChange(style().dynamicRangeLimit().toPlatformDynamicRangeLimit());
+#endif
+}
+
 void RenderModel::update()
 {
     if (renderTreeBeingDestroyed())
         return;
-    
+
     contentChanged(ContentChangeType::Model);
-#if ENABLE(GPU_PROCESS_MODEL)
-    auto renderLayer = layer();
-    if (!renderLayer)
-        return;
-
-    auto backing = renderLayer->backing();
-    if (!backing)
-        return;
-
-    auto graphicsLayer = backing->graphicsLayer();
-    if (graphicsLayer)
-        graphicsLayer->setNeedsDisplay();
-#endif
 }
 
 }

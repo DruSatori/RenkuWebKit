@@ -152,8 +152,7 @@ public:
     StringView left(unsigned length) const { return substring(0, length); }
     StringView right(unsigned length) const { return substring(this->length() - length, length); }
 
-    template<typename MatchedCharacterPredicate>
-    StringView trim(const MatchedCharacterPredicate&) const;
+    StringView trim(CodeUnitMatchFunction) const;
 
     class SplitResult;
     SplitResult split(char16_t) const;
@@ -288,6 +287,12 @@ WTF_EXPORT_PRIVATE String normalizedNFC(const String&);
 
 inline StringView nullStringView() { return { }; }
 inline StringView emptyStringView() { return ""_span; }
+
+WTF_EXPORT_PRIVATE NODELETE std::strong_ordering codePointCompare(StringView, StringView);
+inline bool NODELETE codePointCompareLessThan(StringView a, StringView b)
+{
+    return codePointCompare(a, b) < 0;
+}
 
 } // namespace WTF
 
@@ -1249,8 +1254,7 @@ inline StringView StringView::trim(std::span<const CharacterType> characters, co
     return result;
 }
 
-template<typename MatchedCharacterPredicate>
-StringView StringView::trim(const MatchedCharacterPredicate& predicate) const
+inline StringView StringView::trim(CodeUnitMatchFunction predicate) const
 {
     if (is8Bit())
         return trim<Latin1Character>(span8(), predicate);
@@ -1272,8 +1276,6 @@ inline bool equalIgnoringNullity(StringView a, StringView b)
     // FIXME: equal(StringView, StringView) ignores nullity; consider changing to be like other string classes and respecting it.
     return equal(a, b);
 }
-
-WTF_EXPORT_PRIVATE std::strong_ordering codePointCompare(StringView, StringView);
 
 inline bool hasUnpairedSurrogate(StringView string)
 {
@@ -1587,3 +1589,5 @@ using WTF::StringViewWithUnderlyingString;
 using WTF::hasUnpairedSurrogate;
 using WTF::nullStringView;
 using WTF::emptyStringView;
+using WTF::codePointCompare;
+using WTF::codePointCompareLessThan;

@@ -238,7 +238,7 @@
       "nicks" : [
          "adetaylor"
       ],
-      "status" : "committer"
+      "status" : "reviewer"
    },
    {
       "emails" : [
@@ -4151,7 +4151,8 @@
          "jlee32@apple.com"
       ],
       "github" : "aznair",
-      "name" : "Jason Lee"
+      "name" : "Jason Lee",
+      "status" : "committer"
    },
    {
       "emails" : [
@@ -7011,7 +7012,8 @@
          "pnikkhah@ucdavis.edu"
       ],
       "github" : "pooneh-nb",
-      "name" : "Pouneh Bahrami"
+      "name" : "Pouneh Bahrami",
+      "status" : "committer"
    },
    {
       "emails" : [
@@ -7070,7 +7072,7 @@
       "nicks" : [
          "qianlangchen"
       ],
-      "status" : "committer"
+      "status" : "reviewer"
    },
    {
       "emails" : [

@@ -27,6 +27,7 @@
 #include "CSSPropertyParserConsumer+Animations.h"
 
 #include "CSSCalcSymbolTable.h"
+#include "CSSCustomIdentValue.h"
 #include "CSSParserContext.h"
 #include "CSSParserIdioms.h"
 #include "CSSParserTokenRange.h"
@@ -37,6 +38,7 @@
 #include "CSSPropertyParserConsumer+PercentageDefinitions.h"
 #include "CSSPropertyParserConsumer+Timeline.h"
 #include "CSSPropertyParserState.h"
+#include "CSSStringValue.h"
 
 namespace WebCore {
 namespace CSSPropertyParserHelpers {
@@ -63,10 +65,7 @@ Vector<std::pair<CSSValueID, double>> consumeKeyframeKeyList(CSSParserTokenRange
     };
 
     auto timelineRange = [&](CSSParserTokenRange& range, CSSValueID id) -> std::optional<std::pair<CSSValueID, double>> {
-        if (CSSPropertyParserHelpers::isAnimationRangeKeyword(id)) {
-            // "normal" will be considered valid by isAnimationRangeKeyword() but is not valid for a @keyframes rule.
-            if (id == CSSValueNormal)
-                return { };
+        if (CSSPropertyParserHelpers::isTimelineRangeName(id)) {
             if (auto convertedPercentage = consumeAndConvertPercentage(range, RestrictedToZeroToHundredRange::No))
                 return { { id, *convertedPercentage } };
         }
@@ -122,7 +121,7 @@ Vector<std::pair<CSSValueID, double>> parseKeyframeKeyList(const String& string,
     return result;
 }
 
-RefPtr<CSSValue> consumeKeyframesName(CSSParserTokenRange& range, CSS::PropertyParserState&)
+RefPtr<CSSValue> consumeKeyframesName(CSSParserTokenRange& range, CSS::PropertyParserState& state)
 {
     // <keyframes-name> = <custom-ident> | <string>
     // https://drafts.csswg.org/css-animations/#typedef-keyframes-name
@@ -135,11 +134,11 @@ RefPtr<CSSValue> consumeKeyframesName(CSSParserTokenRange& range, CSS::PropertyP
 
         auto valueId = cssValueKeywordID(token.value());
         if (isValidCustomIdentifier(valueId) && valueId != CSSValueNone)
-            return CSSPrimitiveValue::createCustomIdent(token.value().toString());
-        return CSSPrimitiveValue::create(token.value().toString());
+            return CSSCustomIdentValue::create(CSS::CustomIdent { token.value().toAtomString() });
+        return CSSStringValue::create(CSS::String { token.value().toString() });
     }
 
-    return consumeCustomIdent(range);
+    return consumeCustomIdent(range, state);
 }
 
 } // namespace CSSPropertyParserHelpers

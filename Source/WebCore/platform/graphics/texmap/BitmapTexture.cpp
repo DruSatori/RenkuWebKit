@@ -135,6 +135,8 @@ BitmapTexture::BitmapTexture(const IntSize& size, OptionSet<Flags> flags)
         }
 
         m_flags.remove(Flags::BackedByDMABuf);
+        m_flags.remove(Flags::ForceLinearBuffer);
+        m_flags.remove(Flags::ForceVivanteSuperTiledBuffer);
     }
 #endif
 

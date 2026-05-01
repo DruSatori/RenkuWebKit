@@ -31,6 +31,7 @@
 #include "Blob.h"
 #include "ContextDestructionObserverInlines.h"
 #include "EventNames.h"
+#include "EventTargetInlines.h"
 #include "ExceptionCode.h"
 #include "ExceptionOr.h"
 #include "Logging.h"
@@ -40,6 +41,7 @@
 #include "RTCErrorEvent.h"
 #include "ScriptExecutionContext.h"
 #include "ScriptWrappableInlines.h"
+#include "SecurityOrigin.h"
 #include "SharedBuffer.h"
 #include <JavaScriptCore/ArrayBufferView.h>
 #include <JavaScriptCore/ConsoleTypes.h>

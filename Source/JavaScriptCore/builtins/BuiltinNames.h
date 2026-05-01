@@ -81,6 +81,8 @@ namespace JSC {
     macro(resolvePromiseWithFirstResolvingFunctionCallCheck) \
     macro(rejectPromiseWithFirstResolvingFunctionCallCheck) \
     macro(fulfillPromiseWithFirstResolvingFunctionCallCheck) \
+    macro(newResolvedPromise) \
+    macro(newRejectedPromise) \
     macro(resolveWithInternalMicrotaskForAsyncAwait) \
     macro(asyncGeneratorQueueEnqueue) \
     macro(asyncGeneratorQueueDequeueResolve) \
@@ -192,6 +194,10 @@ namespace JSC {
     macro(handleProxyGetTrapResult) \
     macro(importModule) \
     macro(moduleFetchFailureKind) \
+    macro(moduleFailureModuleRecord) \
+    macro(moduleFailureModuleKey) \
+    macro(moduleFailureModuleType) \
+    macro(moduleFailureKind) \
     macro(copyDataProperties) \
     macro(cloneObject) \
     macro(meta) \

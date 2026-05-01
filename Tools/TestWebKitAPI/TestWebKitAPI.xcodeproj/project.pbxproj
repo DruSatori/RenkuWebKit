@@ -54,6 +54,7 @@
 
 /* Begin PBXBuildFile section */
 		07275CBC2D01398C002315A5 /* _WebKit_SwiftUI.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 07275CBB2D01398C002315A5 /* _WebKit_SwiftUI.framework */; };
+		07792FA62F9D9AE9009EF126 /* WebProcessPlugInWithInternals.mm in Sources */ = {isa = PBXBuildFile; fileRef = A1798B8422433647000764BD /* WebProcessPlugInWithInternals.mm */; };
 		143DDE9820C9018B007F76FA /* Security.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 574F55D0204D471C002948C6 /* Security.framework */; };
 		1AEDE22613E5E7E700E62FE8 /* InjectedBundleControllerMac.mm in Sources */ = {isa = PBXBuildFile; fileRef = 1AEDE22413E5E7A000E62FE8 /* InjectedBundleControllerMac.mm */; };
 		3A5DDAF528D1638A004DA950 /* libicucore.tbd in Frameworks */ = {isa = PBXBuildFile; fileRef = 3A5DDAF428D1638A004DA950 /* libicucore.tbd */; };
@@ -129,7 +130,6 @@
 		7B9FC5D628A5326A007570E7 /* ImageIO.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 0F4FFAA01ED3D0DE00F7111F /* ImageIO.framework */; };
 		93F56DA71E5F9174003EDE84 /* libicucore.dylib in Frameworks */ = {isa = PBXBuildFile; fileRef = 7C83E0331D0A5F2700FEBCF3 /* libicucore.dylib */; };
 		97A826852DF8B677004EA039 /* JavaScriptCore.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = BC90964D1255620C00083756 /* JavaScriptCore.framework */; };
-		97A826862DF8B677004EA039 /* JavaScriptCore.framework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = BC90964D1255620C00083756 /* JavaScriptCore.framework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 		97DAA8D02DF70B91004B3040 /* Metal.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 97DAA8CF2DF70B91004B3040 /* Metal.framework */; };
 		A13EBBAA1B87428D00097110 /* WebProcessPlugIn.mm in Sources */ = {isa = PBXBuildFile; fileRef = A13EBBA91B87428D00097110 /* WebProcessPlugIn.mm */; };
 		A176D24B2D6D2A4E00C63915 /* GPUExtension.appex in Embed Extensions */ = {isa = PBXBuildFile; fileRef = A176D2472D6D295400C63915 /* GPUExtension.appex */; platformFilters = (ios, xros, ); settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
@@ -150,8 +150,6 @@
 		DD42949F284BE0B7004D49ED /* WebKit.framework in Product Dependencies */ = {isa = PBXBuildFile; fileRef = C081224813FC1B0300DC39AE /* WebKit.framework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 		DD4671652A685F6800E49DBD /* WebCore.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 7B9FC5B628A52236007570E7 /* WebCore.framework */; };
 		DD5698002DC1320500050321 /* rdar150228472.swift in Sources */ = {isa = PBXBuildFile; fileRef = DD5697FF2DC1320500050321 /* rdar150228472.swift */; };
-		DDAA0E2129E63FED003ECAE2 /* libpas.a in Frameworks */ = {isa = PBXBuildFile; fileRef = DDAA0E2029E63FED003ECAE2 /* libpas.a */; };
-		DDAA0E2929E640FA003ECAE2 /* libpas.a in Frameworks */ = {isa = PBXBuildFile; fileRef = DDAA0E2029E63FED003ECAE2 /* libpas.a */; };
 		DDADB22628FA094400918467 /* libgtest.a in Frameworks */ = {isa = PBXBuildFile; fileRef = F3FC3EE213678B7300126A65 /* libgtest.a */; };
 		DDB3724628ECE32F00A2F32D /* libbmalloc.a in Frameworks */ = {isa = PBXBuildFile; fileRef = DDB3724528ECE32F00A2F32D /* libbmalloc.a */; };
 		DDD2187627A21750002B7025 /* WebKit.framework in Product Dependencies */ = {isa = PBXBuildFile; fileRef = C081224813FC1B0300DC39AE /* WebKit.framework */; };
@@ -173,6 +171,9 @@
 			);
 			script = (
 				"\"${SCRIPT_INPUT_FILE_0}\"",
+				"",
+				"",
+				"",
 				"",
 			);
 		};
@@ -375,15 +376,6 @@
 			);
 			name = "Product Dependencies";
 		};
-		97A826872DF8B677004EA039 /* Embed Frameworks */ = {
-			isa = PBXCopyFilesBuildPhase;
-			dstPath = "";
-			dstSubfolder = Frameworks;
-			files = (
-				97A826862DF8B677004EA039 /* JavaScriptCore.framework in Embed Frameworks */,
-			);
-			name = "Embed Frameworks";
-		};
 		97FB42742E1D629F00C63F41 /* CopyFiles */ = {
 			isa = PBXCopyFilesBuildPhase;
 			dstPath = shaders;
@@ -562,13 +554,32 @@
 		CDA3159C1ED5643F009F60D3 /* IOKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = IOKit.framework; path = System/Library/Frameworks/IOKit.framework; sourceTree = SDKROOT; };
 		DD403D4928EB932F009B4684 /* libbmalloc.a */ = {isa = PBXFileReference; explicitFileType = archive.ar; path = libbmalloc.a; sourceTree = BUILT_PRODUCTS_DIR; };
 		DD5697FF2DC1320500050321 /* rdar150228472.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = rdar150228472.swift; sourceTree = "<group>"; };
-		DDAA0E2029E63FED003ECAE2 /* libpas.a */ = {isa = PBXFileReference; explicitFileType = archive.ar; path = libpas.a; sourceTree = BUILT_PRODUCTS_DIR; };
 		DDB3724528ECE32F00A2F32D /* libbmalloc.a */ = {isa = PBXFileReference; explicitFileType = archive.ar; path = libbmalloc.a; sourceTree = BUILT_PRODUCTS_DIR; };
 		DDF3A82928930475005920CF /* gtest.xcodeproj */ = {isa = PBXFileReference; lastKnownFileType = "wrapper.pb-project"; name = gtest.xcodeproj; path = ../../Source/ThirdParty/gtest/xcode/gtest.xcodeproj; sourceTree = SOURCE_ROOT; };
 		F3FC3EE213678B7300126A65 /* libgtest.a */ = {isa = PBXFileReference; lastKnownFileType = archive.ar; path = libgtest.a; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
+		07A40C282F8CB37A0003E8D7 /* Exceptions for "TestWebKitAPILibrary" folder in "TestWebKitAPILibrary" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				TestWebKitAPILibrary.swift,
+			);
+			target = 7CCE7E8B1A41144E00447C4C /* TestWebKitAPILibrary */;
+		};
+		07AA27602F83C3A900FE10FC /* Exceptions for "Tests" folder in "TestWebKitAPI" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				WebKit/WebPage/AppKitGesturesTests.swift,
+				WebKit/WebPage/EditingFontSizeTests.swift,
+				WebKit/WebPage/URLSchemeHandlerTests.swift,
+				WebKit/WebPage/WebPageNavigationTests.swift,
+				WebKit/WebPage/WebPageTests.swift,
+				WebKit/WebPage/WebPageTransferableTests.swift,
+				WebKit/WKWebView/WKWebViewSwiftOverlayTests.swift,
+			);
+			target = 8DD76F960486AA7600D96B5E /* TestWebKitAPI */;
+		};
 		07C907B32F820907003A09D8 /* Exceptions for "Helpers" folder in "TestWebKitAPILibrary" target */ = {
 			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
 			additionalCompilerFlagsByRelativePath = {
@@ -576,10 +587,13 @@
 			};
 			membershipExceptions = (
 				"cocoa/AppKit+Extras.swift",
-				cocoa/AppKitGesturesSupport.swift,
+				"cocoa/Bundle+Extras.swift",
 				"cocoa/Foundation+Extras.swift",
 				cocoa/HTTPServer.mm,
+				cocoa/HTTPServer.swift,
 				cocoa/SmartListsSupport.swift,
+				cocoa/StdLibExtras.swift,
+				"cocoa/SwiftUI+Extras.swift",
 				cocoa/TestCocoaImageAndCocoaColor.mm,
 				cocoa/TestContextMenuDriver.mm,
 				cocoa/TestElementFullscreenDelegate.mm,
@@ -588,6 +602,7 @@
 				cocoa/UtilitiesCocoa.mm,
 				cocoa/WebExtensionUtilities.mm,
 				"cocoa/WebPage+Extras.swift",
+				"cocoa/WebPageConfiguration+Extras.swift",
 				cocoa/WebTransportServer.mm,
 				Counters.cpp,
 				GraphicsTestUtilities.cpp,
@@ -619,7 +634,6 @@
 				mac/TestInspectorBar.mm,
 				mac/VirtualGamepad.mm,
 				mac/WebKitAgnosticTest.mm,
-				Testing.swift,
 			);
 			target = 7CCE7E8B1A41144E00447C4C /* TestWebKitAPILibrary */;
 		};
@@ -637,16 +651,6 @@
 				cocoa/UtilitiesCocoa.mm,
 			);
 			target = 7B9FC39428A26137007570E7 /* TestIPC */;
-		};
-		07C907B62F820907003A09D8 /* Exceptions for "Helpers" folder in "TestWebKitAPIBundle" target */ = {
-			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
-			membershipExceptions = (
-				"cocoa/Bundle+Extras.swift",
-				"cocoa/Foundation+Extras.swift",
-				"cocoa/SwiftUI+Extras.swift",
-				cocoa/TestPDFDocument.swift,
-			);
-			target = A17C582D2C9B3EAD009DD0B5 /* TestWebKitAPIBundle */;
 		};
 		07C907B72F820907003A09D8 /* Exceptions for "Helpers" folder in "TestWGSL" target */ = {
 			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
@@ -697,6 +701,7 @@
 				WebCore/CBORValueTest.cpp,
 				WebCore/CBORWriterTest.cpp,
 				WebCore/cocoa/AudioStreamDescriptionCocoa.mm,
+				WebCore/cocoa/AudioVideoRendererAVFObjCTests.mm,
 				WebCore/cocoa/AVFoundationSoftLinkTest.mm,
 				WebCore/cocoa/BifurcatedGraphicsContextTestsCG.cpp,
 				WebCore/cocoa/CaptionPreferencesTests.mm,
@@ -923,7 +928,6 @@
 				WebKit/WKWebView/AdvancedPrivacyProtections.mm,
 				WebKit/WKWebView/AllowInlinePlaybackInDesktopClassBrowsing.mm,
 				WebKit/WKWebView/AnimationControl.mm,
-				WebKit/WKWebView/AppKitGestures.mm,
 				WebKit/WKWebView/DictationStreamingOpacity.mm,
 				WebKit/WKWebView/FullscreenLifecycle.mm,
 				WebKit/WKWebView/GetUserMedia.mm,
@@ -1070,6 +1074,7 @@
 				WebKit/WKWebView/NowPlayingMetadataObserver.mm,
 				WebKit/WKWebView/NowPlayingSession.mm,
 				WebKit/WKWebView/OrthogonalFlowAvailableSize.mm,
+				WebKit/WKWebView/ParentalControlsContentFilteringTests.mm,
 				WebKit/WKWebView/SmartLists.mm,
 				WebKit/WKWebView/SpatialAudioExperience.mm,
 				WebKit/WKWebView/WebRTC.mm,
@@ -1107,6 +1112,7 @@
 				WTF/ScopedLambda.cpp = "-fno-elide-constructors";
 				WTF/cocoa/RetainPtrARC.mm = "-fobjc-arc";
 				WTF/cocoa/RetainPtrHashingCocoaARC.mm = "-fobjc-arc";
+				WTF/cocoa/RetainRefARC.mm = "-fobjc-arc";
 				WTF/cocoa/TypeCastsCocoaARC.mm = "-fobjc-arc";
 				WTF/darwin/OSObjectPtrCocoaARC.mm = "-fobjc-arc";
 				WTF/darwin/TypeCastsOSObjectCocoaARC.mm = "-fobjc-arc";
@@ -1122,6 +1128,7 @@
 				WTF/BumpPointerAllocator.cpp,
 				WTF/cf/RetainPtr.cpp,
 				WTF/cf/RetainPtrHashing.cpp,
+				WTF/cf/RetainRef.cpp,
 				WTF/cf/StringCF.cpp,
 				WTF/cf/VectorCF.cpp,
 				WTF/CharacterProperties.cpp,
@@ -1135,6 +1142,8 @@
 				WTF/cocoa/RetainPtrARC.mm,
 				WTF/cocoa/RetainPtrHashingCocoa.mm,
 				WTF/cocoa/RetainPtrHashingCocoaARC.mm,
+				WTF/cocoa/RetainRef.mm,
+				WTF/cocoa/RetainRefARC.mm,
 				WTF/cocoa/TextStreamCocoa.cpp,
 				WTF/cocoa/TextStreamCocoa.mm,
 				WTF/cocoa/TypeCastsCocoa.mm,
@@ -1302,6 +1311,8 @@
 		07C913DE2F820CCA003A09D8 /* Exceptions for "Tests" folder in "TestWebKitAPIBundle" target */ = {
 			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
 			membershipExceptions = (
+				WebKit/WebPage/AppKitGesturesTests.swift,
+				WebKit/WebPage/EditingFontSizeTests.swift,
 				WebKit/WebPage/URLSchemeHandlerTests.swift,
 				WebKit/WebPage/WebPageNavigationTests.swift,
 				WebKit/WebPage/WebPageTests.swift,
@@ -1471,6 +1482,7 @@
 				"WGSL/shaders/fuzz-130088292.wgsl",
 				"WGSL/shaders/fuzz-130092499.wgsl",
 				"WGSL/shaders/fuzz-133788509.wgsl",
+				"WGSL/shaders/fuzz-166715941.wgsl",
 				"WGSL/shaders/global-constant-vector.wgsl",
 				"WGSL/shaders/global-ordering.wgsl",
 				"WGSL/shaders/global-same-binding.wgsl",
@@ -1525,7 +1537,6 @@
 				07C907B32F820907003A09D8 /* Exceptions for "Helpers" folder in "TestWebKitAPILibrary" target */,
 				07C907B42F820907003A09D8 /* Exceptions for "Helpers" folder in "TestWTFLibrary" target */,
 				07C907B52F820907003A09D8 /* Exceptions for "Helpers" folder in "TestIPC" target */,
-				07C907B62F820907003A09D8 /* Exceptions for "Helpers" folder in "TestWebKitAPIBundle" target */,
 				07C907B72F820907003A09D8 /* Exceptions for "Helpers" folder in "TestWGSL" target */,
 				07C907B82F820907003A09D8 /* Exceptions for "Helpers" folder in "InjectedBundleTestWebKitAPI" target */,
 				07C907B92F820907003A09D8 /* Exceptions for "Helpers" folder in "WebProcessPlugIn" target */,
@@ -1546,6 +1557,9 @@
 		};
 		07C907D82F820949003A09D8 /* TestWebKitAPILibrary */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (
+				07A40C282F8CB37A0003E8D7 /* Exceptions for "TestWebKitAPILibrary" folder in "TestWebKitAPILibrary" target */,
+			);
 			path = TestWebKitAPILibrary;
 			sourceTree = "<group>";
 		};
@@ -1560,6 +1574,7 @@
 				07C913DA2F820CCA003A09D8 /* Exceptions for "Tests" folder in "TestWebKitAPILibrary" target */,
 				07C913DB2F820CCA003A09D8 /* Exceptions for "Tests" folder in "TestWTFLibrary" target */,
 				07C913DC2F820CCA003A09D8 /* Exceptions for "Tests" folder in "TestIPC" target */,
+				07AA27602F83C3A900FE10FC /* Exceptions for "Tests" folder in "TestWebKitAPI" target */,
 				07C913DD2F820CCA003A09D8 /* Exceptions for "Tests" folder in "TestWebKitAPIApp" target */,
 				07C913DE2F820CCA003A09D8 /* Exceptions for "Tests" folder in "TestWebKitAPIBundle" target */,
 				07C913DF2F820CCA003A09D8 /* Exceptions for "Tests" folder in "TestWGSL" target */,
@@ -1609,7 +1624,6 @@
 				DDB3724628ECE32F00A2F32D /* libbmalloc.a in Frameworks */,
 				DDADB22628FA094400918467 /* libgtest.a in Frameworks */,
 				3A5DDAF528D1638A004DA950 /* libicucore.tbd in Frameworks */,
-				DDAA0E2929E640FA003ECAE2 /* libpas.a in Frameworks */,
 				3A5DDB2D28D55265004DA950 /* libwgsl.a in Frameworks */,
 				3A5DDB2C28D5525E004DA950 /* libWTF.a in Frameworks */,
 				97DAA8D02DF70B91004B3040 /* Metal.framework in Frameworks */,
@@ -1640,7 +1654,6 @@
 			files = (
 				DD403D4A28EB932F009B4684 /* libbmalloc.a in Frameworks */,
 				93F56DA71E5F9174003EDE84 /* libicucore.dylib in Frameworks */,
-				DDAA0E2129E63FED003ECAE2 /* libpas.a in Frameworks */,
 				DDFBE4AC2A90556700CA7023 /* libWTF.a in Frameworks */,
 				143DDE9820C9018B007F76FA /* Security.framework in Frameworks */,
 			);
@@ -1834,7 +1847,6 @@
 				3A5DDAF228D1637A004DA950 /* libicu.a */,
 				7C83E0331D0A5F2700FEBCF3 /* libicucore.dylib */,
 				3A5DDAF428D1638A004DA950 /* libicucore.tbd */,
-				DDAA0E2029E63FED003ECAE2 /* libpas.a */,
 				A1798B7E22431D2B000764BD /* libWebCoreTestSupport.dylib */,
 				4135FB862011FABF00332139 /* libWebCoreTestSupport.dylib */,
 				7B9FC5A928A38F2E007570E7 /* libWebKitIPC.a */,
@@ -1900,7 +1912,6 @@
 				3A15783D28D1505B00142DB1 /* Product Dependencies */,
 				3A15783F28D1505B00142DB1 /* Sources */,
 				3A15784628D1505B00142DB1 /* Frameworks */,
-				97A826872DF8B677004EA039 /* Embed Frameworks */,
 				97FB42742E1D629F00C63F41 /* CopyFiles */,
 			);
 			buildRules = (
@@ -2005,6 +2016,7 @@
 			buildConfigurationList = 1DEB927408733DD40010E9CD /* Build configuration list for PBXNativeTarget "TestWebKitAPI" */;
 			buildPhases = (
 				A1508C552DAF1F8000C3E213 /* Process Entitlements */,
+				0777713A2F887DCE00A1C903 /* Embed Testing.framework */,
 				8DD76F990486AA7600D96B5E /* Sources */,
 				8DD76F9B0486AA7600D96B5E /* Frameworks */,
 			);
@@ -2254,6 +2266,27 @@
 				"",
 			);
 		};
+		0777713A2F887DCE00A1C903 /* Embed Testing.framework */ = {
+			isa = PBXShellScriptBuildPhase;
+			inputPaths = (
+				"$(PLATFORM_DIR)/Developer/Library/Frameworks/Testing.framework",
+				"$(PLATFORM_DIR)/Developer/usr/lib/lib_TestingInterop.dylib",
+			);
+			name = "Embed Testing.framework";
+			outputPaths = (
+				"$(BUILT_PRODUCTS_DIR)/Testing.framework",
+				"$(BUILT_PRODUCTS_DIR)/lib_TestingInterop.dylib",
+			);
+			shellPath = /bin/sh;
+			shellScript = (
+				"ditto \"${PLATFORM_DIR}/Developer/Library/Frameworks/Testing.framework\" \"${BUILT_PRODUCTS_DIR}/Testing.framework\"",
+				"",
+				"if [ \"${USE_INTERNAL_SDK}\" = \"YES\" ] && [ -e \"${PLATFORM_DIR}/Developer/usr/lib/lib_TestingInterop.dylib\" ]; then",
+				"    ditto \"${PLATFORM_DIR}/Developer/usr/lib/lib_TestingInterop.dylib\" \"${BUILT_PRODUCTS_DIR}/lib_TestingInterop.dylib\"",
+				"fi",
+				"",
+			);
+		};
 		537CF84722EFD65000C6EBB3 /* ShellScript */ = {
 			isa = PBXShellScriptBuildPhase;
 			shellPath = /bin/sh;
@@ -2408,6 +2441,7 @@
 				5CABDBC12735C9BD00B88BCB /* UnifiedSource49-nonARC.mm in Sources */,
 				5CABDBC02735C9BD00B88BCB /* UnifiedSource50-nonARC.mm in Sources */,
 				5CABDBC22735C9BE00B88BC0 /* UnifiedSource51-nonARC.mm in Sources */,
+				07792FA62F9D9AE9009EF126 /* WebProcessPlugInWithInternals.mm in Sources */,
 			);
 		};
 		8DD76F990486AA7600D96B5E /* Sources */ = {

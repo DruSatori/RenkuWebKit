@@ -28,7 +28,9 @@
 
 #if ENABLE(WEBXR_LAYERS)
 
+#include "EventTargetInlines.h"
 #include "WebGLOpaqueTexture.h"
+#include "WebXRSession.h"
 #include "XRLayerBacking.h"
 #include <wtf/TZoneMallocInlines.h>
 
@@ -36,14 +38,20 @@ namespace WebCore {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(XRCompositionLayer);
 
-XRCompositionLayer::XRCompositionLayer(ScriptExecutionContext* scriptExecutionContext, WebXRSession& session, Ref<XRLayerBacking>&& backing)
+XRCompositionLayer::XRCompositionLayer(ScriptExecutionContext* scriptExecutionContext, WebXRSession& session, Ref<XRLayerBacking>&& backing, const WebXRLayerInit& init)
     : WebXRLayer(scriptExecutionContext)
     , m_backing(WTF::move(backing))
+    , m_init(init)
     , m_session(session)
 {
 }
 
 XRCompositionLayer::~XRCompositionLayer() = default;
+
+WebXRSession* XRCompositionLayer::session() const
+{
+    return m_session.get();
+}
 
 XRLayerBacking& XRCompositionLayer::backing()
 {
@@ -60,6 +68,12 @@ void XRCompositionLayer::setDepthStencilTextures(Vector<RefPtr<WebGLOpaqueTextur
     m_depthStencilTextures = WTF::move(depthStencilTextures);
 }
 
+void XRCompositionLayer::fillInCommonDeviceLayerData(PlatformXR::DeviceLayer& data) const
+{
+    data.blendTextureSourceAlpha = m_blendTextureSourceAlpha;
+    data.forceMonoPresentation = m_forceMonoPresentation;
 }
+
+} // namespace WebCore
 
 #endif

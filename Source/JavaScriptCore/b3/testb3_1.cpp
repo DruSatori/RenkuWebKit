@@ -701,6 +701,10 @@ void run(const TestConfig* config)
     RUN(testSelectFold(42));
     RUN(testSelectFold(43));
     RUN(testSelectInvert());
+    RUN(testSelectInt32WithZeroElse());
+    RUN(testSelectInt64WithZeroElse());
+    RUN(testSelectInt32ImmWithZeroElse());
+    RUN(testSelectTestWithZeroElse());
     RUN(testCheckSelect());
     RUN(testCheckSelectCheckSelect());
     RUN(testCheckSelectAndCSE());
@@ -1127,6 +1131,13 @@ void run(const TestConfig* config)
     if (isARM64()) {
         RUN(testTernarySubInstructionSelection(Identity, Int64, Air::Sub64));
         RUN(testTernarySubInstructionSelection(Trunc, Int32, Air::Sub32));
+        RUN(testVectorTransposeEven());
+        RUN(testVectorTransposeOdd());
+        RUN(testVectorSwizzleBinaryToUnzipOdd());
+        RUN(testVectorSwizzleBinaryToEXT());
+        RUN(testVectorSwizzleBinaryCanonical());
+        RUN(testVectorSwizzleComposition());
+        RUN(testVectorSwizzleCompositionMultiUse());
     }
 
     RUN(testReportUsedRegistersLateUseFollowedByEarlyDefDoesNotMarkUseAsDead());
@@ -1141,7 +1152,14 @@ void run(const TestConfig* config)
         RUN(testVectorExtractLane0Double());
         RUN(testVectorMulHigh());
         RUN(testVectorMulLow());
+        RUN(testVectorRelaxedMinMax());
+        RUN(testVectorRelaxedQ15Mulr());
+        RUN(testVectorRelaxedDotI8x16I7x16());
+        RUN(testVectorRelaxedDotI8x16I7x16Add());
         RUN(testVectorDotProductSplatOne());
+        RUN(testVectorShrZipToExtend());
+        RUN(testVectorShrZipToExtendI32());
+        RUN(testVectorShrZipToExtendI64());
         RUN_UNARY(testVectorXorOrAllOnesConstantToVectorAndXor, v128Operands());
         RUN_UNARY(testVectorXorAndAllOnesConstantToVectorOrXor, v128Operands());
         RUN_BINARY(testVectorOrConstants, v128Operands(), v128Operands());
@@ -1152,8 +1170,6 @@ void run(const TestConfig* config)
         RUN(testVectorFmulByElementDouble());
         RUN(testVectorXorRotateRight64());
         RUN(testVectorXor3());
-        RUN(testVectorTransposeEven());
-        RUN(testVectorTransposeOdd());
         RUN(testVectorShlImmediate());
         RUN(testVectorShrImmediate());
         RUN(testVectorUnzipEven());
@@ -1163,17 +1179,12 @@ void run(const TestConfig* config)
         RUN(testVectorReverse());
         RUN(testVectorShlByOne());
         RUN(testVectorSwizzleToUnzipEven());
-        RUN(testVectorSwizzleBinaryToUnzipOdd());
-        RUN(testVectorSwizzleBinaryCanonical());
         RUN(testVectorSwizzleUnaryCanonical());
         RUN(testVectorExtractPair());
-        RUN(testVectorSwizzleBinaryToEXT());
         RUN(testVectorSwizzleUnaryToEXT());
         RUN(testVectorCanonicalSameInputFolding());
         RUN(testVectorSwizzleToDupElement());
-        RUN(testVectorSwizzleComposition());
         RUN(testVectorSwizzleUnaryComposition());
-        RUN(testVectorSwizzleCompositionMultiUse());
         RUN(testMulHigh32());
         RUN(testMulHigh64());
         RUN(testUMulHigh32());

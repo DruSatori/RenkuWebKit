@@ -28,6 +28,7 @@
 #if __has_feature(objc_arc)
 #define OSObjectPtr OSObjectPtrArc
 #define RetainPtr RetainPtrArc
+#define RetainRef RetainRefArc
 #endif
 #endif
 
@@ -54,6 +55,7 @@ class Lock;
 class Logger;
 class MachSendRight;
 class MainThreadDispatcher;
+class MediaTime;
 class MonotonicTime;
 class OrdinalNumber;
 class PrintStream;
@@ -117,6 +119,7 @@ template<typename, typename> struct DefaultOSObjectRetainTraits;
 template<typename> struct DefaultRefDerefTraits;
 
 template<typename> class Awaitable;
+template<typename> class Borrow;
 template<typename> class CompactPtr;
 template<typename> class CompletionHandler;
 template<typename, size_t = 0> class Deque;
@@ -146,6 +149,7 @@ template<typename T, typename = RawPtrTraits<T>> class CheckedPtr;
 template<typename T, typename = RawPtrTraits<T>, typename = DefaultRefDerefTraits<T>> class Ref;
 template<typename T, typename = RawPtrTraits<T>, typename = DefaultRefDerefTraits<T>> class RefPtr;
 template<typename> class RetainPtr;
+template<typename> class RetainRef;
 template<typename> class ScopedLambda;
 template<typename> class StringBuffer;
 template<typename> class StringParsingBuffer;
@@ -248,6 +252,7 @@ using WTF::AtomString;
 using WTF::AtomStringImpl;
 using WTF::AtomicObjectIdentifier;
 using WTF::Awaitable;
+using WTF::Borrow;
 using WTF::BinarySemaphore;
 using WTF::CString;
 using WTF::CompletionHandler;
@@ -278,6 +283,7 @@ using WTF::MachSendRight;
 using WTF::MachSendRightAnnotated;
 using WTF::MainThreadDispatcher;
 using WTF::MarkableTraits;
+using WTF::MediaTime;
 using WTF::MonotonicTime;
 using WTF::NativePromise;
 using WTF::NativePromiseRequest;
@@ -294,6 +300,7 @@ using WTF::RawValueTraits;
 using WTF::Ref;
 using WTF::RefPtr;
 using WTF::RetainPtr;
+using WTF::RetainRef;
 using WTF::SHA1;
 using WTF::ScopedLambda;
 using WTF::SerialFunctionDispatcher;

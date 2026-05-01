@@ -2461,6 +2461,210 @@ void BBQJIT::emitRefTestOrCast(CastKind castKind, const TypedExpression& typedVa
     );
 }
 
+// Wide Arithmetic
+
+[[nodiscard]] PartialResult BBQJIT::addI64Add128(Value lhsLo, Value lhsHi, Value rhsLo, Value rhsHi, Value& resultLo, Value& resultHi)
+{
+    std::optional<ScratchScope<1, 0>> lhsLoScratch, lhsHiScratch, rhsLoScratch, rhsHiScratch;
+    Location lhsLoLocation = materializeToGPR(lhsLo, lhsLoScratch);
+    Location lhsHiLocation = materializeToGPR(lhsHi, lhsHiScratch);
+    Location rhsLoLocation = materializeToGPR(rhsLo, rhsLoScratch);
+    Location rhsHiLocation = materializeToGPR(rhsHi, rhsHiScratch);
+    consume(lhsLo);
+    consume(lhsHi);
+    consume(rhsLo);
+    consume(rhsHi);
+
+    resultLo = topValue(TypeKind::I64);
+    resultHi = topValue(TypeKind::I64, 1);
+    Location resultLoLocation = allocate(resultLo);
+    Location resultHiLocation = allocate(resultHi);
+
+    LOG_INSTRUCTION("I64Add128", lhsLo, lhsLoLocation, lhsHi, lhsHiLocation, rhsLo, rhsLoLocation, rhsHi, rhsHiLocation, RESULT(resultLo), RESULT(resultHi));
+
+    if (resultLoLocation.asGPR() == lhsHiLocation.asGPR()) {
+        m_jit.move(lhsHiLocation.asGPR(), wasmScratchGPR);
+        lhsHiLocation = Location::fromGPR(wasmScratchGPR);
+    } else if (resultLoLocation.asGPR() == rhsHiLocation.asGPR()) {
+        m_jit.move(rhsHiLocation.asGPR(), wasmScratchGPR);
+        rhsHiLocation = Location::fromGPR(wasmScratchGPR);
+    }
+
+#if CPU(X86_64)
+    if (resultLoLocation.asGPR() == rhsLoLocation.asGPR())
+        m_jit.add64(lhsLoLocation.asGPR(), resultLoLocation.asGPR());
+    else {
+        m_jit.move(lhsLoLocation.asGPR(), resultLoLocation.asGPR());
+        m_jit.add64(rhsLoLocation.asGPR(), resultLoLocation.asGPR());
+    }
+    if (resultHiLocation.asGPR() == rhsHiLocation.asGPR())
+        m_jit.addCarry64(lhsHiLocation.asGPR(), resultHiLocation.asGPR());
+    else {
+        m_jit.move(lhsHiLocation.asGPR(), resultHiLocation.asGPR());
+        m_jit.addCarry64(rhsHiLocation.asGPR(), resultHiLocation.asGPR());
+    }
+#elif CPU(ARM64)
+    m_jit.add64AndSetFlags(lhsLoLocation.asGPR(), rhsLoLocation.asGPR(), resultLoLocation.asGPR());
+    m_jit.addCarry64(lhsHiLocation.asGPR(), rhsHiLocation.asGPR(), resultHiLocation.asGPR());
+#endif
+
+    return { };
+}
+
+[[nodiscard]] PartialResult BBQJIT::addI64Sub128(Value lhsLo, Value lhsHi, Value rhsLo, Value rhsHi, Value& resultLo, Value& resultHi)
+{
+    std::optional<ScratchScope<1, 0>> lhsLoScratch, lhsHiScratch, rhsLoScratch, rhsHiScratch;
+    Location lhsLoLocation = materializeToGPR(lhsLo, lhsLoScratch);
+    Location lhsHiLocation = materializeToGPR(lhsHi, lhsHiScratch);
+    Location rhsLoLocation = materializeToGPR(rhsLo, rhsLoScratch);
+    Location rhsHiLocation = materializeToGPR(rhsHi, rhsHiScratch);
+    consume(lhsLo);
+    consume(lhsHi);
+    consume(rhsLo);
+    consume(rhsHi);
+
+    resultLo = topValue(TypeKind::I64);
+    resultHi = topValue(TypeKind::I64, 1);
+    Location resultLoLocation = allocate(resultLo);
+    Location resultHiLocation = allocate(resultHi);
+
+    LOG_INSTRUCTION("I64Sub128", lhsLo, lhsLoLocation, lhsHi, lhsHiLocation, rhsLo, rhsLoLocation, rhsHi, rhsHiLocation, RESULT(resultLo), RESULT(resultHi));
+
+    if (resultLoLocation.asGPR() == lhsHiLocation.asGPR()) {
+        m_jit.move(lhsHiLocation.asGPR(), wasmScratchGPR);
+        lhsHiLocation = Location::fromGPR(wasmScratchGPR);
+    } else if (resultLoLocation.asGPR() == rhsHiLocation.asGPR()) {
+        m_jit.move(rhsHiLocation.asGPR(), wasmScratchGPR);
+        rhsHiLocation = Location::fromGPR(wasmScratchGPR);
+    }
+
+#if CPU(X86_64)
+    if (resultLoLocation.asGPR() == rhsLoLocation.asGPR()) {
+        m_jit.move(lhsLoLocation.asGPR(), wasmScratchGPR);
+        m_jit.sub64(rhsLoLocation.asGPR(), wasmScratchGPR);
+        m_jit.move(wasmScratchGPR, resultLoLocation.asGPR());
+    } else {
+        m_jit.move(lhsLoLocation.asGPR(), resultLoLocation.asGPR());
+        m_jit.sub64(rhsLoLocation.asGPR(), resultLoLocation.asGPR());
+    }
+    if (resultHiLocation.asGPR() == rhsHiLocation.asGPR()) {
+        m_jit.move(lhsHiLocation.asGPR(), wasmScratchGPR);
+        m_jit.subBorrow64(rhsHiLocation.asGPR(), wasmScratchGPR);
+        m_jit.move(wasmScratchGPR, resultHiLocation.asGPR());
+    } else {
+        m_jit.move(lhsHiLocation.asGPR(), resultHiLocation.asGPR());
+        m_jit.subBorrow64(rhsHiLocation.asGPR(), resultHiLocation.asGPR());
+    }
+#elif CPU(ARM64)
+    m_jit.sub64AndSetFlags(lhsLoLocation.asGPR(), rhsLoLocation.asGPR(), resultLoLocation.asGPR());
+    m_jit.subBorrow64(lhsHiLocation.asGPR(), rhsHiLocation.asGPR(), resultHiLocation.asGPR());
+#endif
+
+    return { };
+}
+
+[[nodiscard]] PartialResult BBQJIT::addI64MulWideU(Value lhs, Value rhs, Value& resultLo, Value& resultHi)
+{
+#if CPU(X86_64)
+    for (JSC::Reg reg : clobbersForDivX86())
+        clobber(reg);
+#endif
+
+    std::optional<ScratchScope<1, 0>> lhsScratch, rhsScratch;
+    Location lhsLocation = materializeToGPR(lhs, lhsScratch);
+    Location rhsLocation = materializeToGPR(rhs, rhsScratch);
+    consume(lhs);
+    consume(rhs);
+
+    resultLo = topValue(TypeKind::I64);
+    resultHi = topValue(TypeKind::I64, 1);
+    Location resultLoLocation = allocate(resultLo);
+    Location resultHiLocation = allocate(resultHi);
+
+    LOG_INSTRUCTION("I64MulWideU", lhs, lhsLocation, rhs, rhsLocation, RESULT(resultLo), RESULT(resultHi));
+
+#if CPU(X86_64)
+    // x86 mul: rax * src -> rdx:rax
+    if (rhsLocation.asGPR() == X86Registers::eax)
+        std::swap(lhsLocation, rhsLocation);
+    m_jit.move(lhsLocation.asGPR(), X86Registers::eax);
+    m_jit.x86UMulHigh64(rhsLocation.asGPR(), X86Registers::eax, X86Registers::edx);
+    if (resultLoLocation.asGPR() != X86Registers::edx) {
+        m_jit.move(X86Registers::eax, resultLoLocation.asGPR());
+        m_jit.move(X86Registers::edx, resultHiLocation.asGPR());
+    } else {
+        m_jit.move(X86Registers::edx, resultHiLocation.asGPR());
+        m_jit.move(X86Registers::eax, resultLoLocation.asGPR());
+    }
+#elif CPU(ARM64)
+    if (resultHiLocation.asGPR() == lhsLocation.asGPR()) {
+        m_jit.move(lhsLocation.asGPR(), wasmScratchGPR);
+        m_jit.uMulHigh64(wasmScratchGPR, rhsLocation.asGPR(), resultHiLocation.asGPR());
+        m_jit.mul64(wasmScratchGPR, rhsLocation.asGPR(), resultLoLocation.asGPR());
+    } else if (resultHiLocation.asGPR() == rhsLocation.asGPR()) {
+        m_jit.move(rhsLocation.asGPR(), wasmScratchGPR);
+        m_jit.uMulHigh64(lhsLocation.asGPR(), wasmScratchGPR, resultHiLocation.asGPR());
+        m_jit.mul64(lhsLocation.asGPR(), wasmScratchGPR, resultLoLocation.asGPR());
+    } else {
+        m_jit.uMulHigh64(lhsLocation.asGPR(), rhsLocation.asGPR(), resultHiLocation.asGPR());
+        m_jit.mul64(lhsLocation.asGPR(), rhsLocation.asGPR(), resultLoLocation.asGPR());
+    }
+#endif
+
+    return { };
+}
+
+[[nodiscard]] PartialResult BBQJIT::addI64MulWideS(Value lhs, Value rhs, Value& resultLo, Value& resultHi)
+{
+#if CPU(X86_64)
+    for (JSC::Reg reg : clobbersForDivX86())
+        clobber(reg);
+#endif
+
+    std::optional<ScratchScope<1, 0>> lhsScratch, rhsScratch;
+    Location lhsLocation = materializeToGPR(lhs, lhsScratch);
+    Location rhsLocation = materializeToGPR(rhs, rhsScratch);
+    consume(lhs);
+    consume(rhs);
+
+    resultLo = topValue(TypeKind::I64);
+    resultHi = topValue(TypeKind::I64, 1);
+    Location resultLoLocation = allocate(resultLo);
+    Location resultHiLocation = allocate(resultHi);
+
+    LOG_INSTRUCTION("I64MulWideS", lhs, lhsLocation, rhs, rhsLocation, RESULT(resultLo), RESULT(resultHi));
+
+#if CPU(X86_64)
+    // x86 imul: rax * src -> rdx:rax (signed)
+    if (rhsLocation.asGPR() == X86Registers::eax)
+        std::swap(lhsLocation, rhsLocation);
+    m_jit.move(lhsLocation.asGPR(), X86Registers::eax);
+    m_jit.x86MulHigh64(rhsLocation.asGPR(), X86Registers::eax, X86Registers::edx);
+    if (resultLoLocation.asGPR() != X86Registers::edx) {
+        m_jit.move(X86Registers::eax, resultLoLocation.asGPR());
+        m_jit.move(X86Registers::edx, resultHiLocation.asGPR());
+    } else {
+        m_jit.move(X86Registers::edx, resultHiLocation.asGPR());
+        m_jit.move(X86Registers::eax, resultLoLocation.asGPR());
+    }
+#elif CPU(ARM64)
+    if (resultHiLocation.asGPR() == lhsLocation.asGPR()) {
+        m_jit.move(lhsLocation.asGPR(), wasmScratchGPR);
+        m_jit.mulHigh64(wasmScratchGPR, rhsLocation.asGPR(), resultHiLocation.asGPR());
+        m_jit.mul64(wasmScratchGPR, rhsLocation.asGPR(), resultLoLocation.asGPR());
+    } else if (resultHiLocation.asGPR() == rhsLocation.asGPR()) {
+        m_jit.move(rhsLocation.asGPR(), wasmScratchGPR);
+        m_jit.mulHigh64(lhsLocation.asGPR(), wasmScratchGPR, resultHiLocation.asGPR());
+        m_jit.mul64(lhsLocation.asGPR(), wasmScratchGPR, resultLoLocation.asGPR());
+    } else {
+        m_jit.mulHigh64(lhsLocation.asGPR(), rhsLocation.asGPR(), resultHiLocation.asGPR());
+        m_jit.mul64(lhsLocation.asGPR(), rhsLocation.asGPR(), resultLoLocation.asGPR());
+    }
+#endif
+
+    return { };
+}
+
 void BBQJIT::emitThrowOnNullReference(ExceptionType type, Location ref)
 {
     recordJumpToThrowException(type, m_jit.branchIfNull(ref.asGPR()));
@@ -2905,7 +3109,7 @@ PartialResult BBQJIT::addI32WrapI64(Value operand, Value& result)
 {
     EMIT_UNARY(
         "F32Nearest", TypeKind::F32,
-        BLOCK(Value::fromF32(std::nearbyintf(operand.asF32()))),
+        BLOCK(Value::fromF32(roundevenf(operand.asF32()))),
         BLOCK(
             m_jit.roundTowardNearestIntFloat(operandLocation.asFPR(), resultLocation.asFPR());
         )
@@ -2916,7 +3120,7 @@ PartialResult BBQJIT::addI32WrapI64(Value operand, Value& result)
 {
     EMIT_UNARY(
         "F64Nearest", TypeKind::F64,
-        BLOCK(Value::fromF64(std::nearbyint(operand.asF64()))),
+        BLOCK(Value::fromF64(roundeven(operand.asF64()))),
         BLOCK(
             m_jit.roundTowardNearestIntDouble(operandLocation.asFPR(), resultLocation.asFPR());
         )
@@ -2982,13 +3186,7 @@ PartialResult BBQJIT::addI32WrapI64(Value operand, Value& result)
 
 void BBQJIT::emitCatchPrologue()
 {
-    m_frameSizeLabels.append(m_jit.moveWithPatch(TrustedImmPtr(nullptr), GPRInfo::nonPreservedNonArgumentGPR0));
-#if CPU(ARM64)
-    m_jit.subPtr(GPRInfo::callFrameRegister, GPRInfo::nonPreservedNonArgumentGPR0, MacroAssembler::stackPointerRegister);
-#else
-    m_jit.subPtr(GPRInfo::callFrameRegister, GPRInfo::nonPreservedNonArgumentGPR0, GPRInfo::nonPreservedNonArgumentGPR0);
-    m_jit.move(GPRInfo::nonPreservedNonArgumentGPR0, CCallHelpers::stackPointerRegister);
-#endif
+    m_jit.subPtr(GPRInfo::callFrameRegister, TrustedImm32(m_frameSize), MacroAssembler::stackPointerRegister);
     if (m_info.memoryCount())
         loadWebAssemblyGlobalState(wasmBaseMemoryPointer, wasmBoundsCheckingSizeRegister);
     static_assert(noOverlap(GPRInfo::nonPreservedNonArgumentGPR0, GPRInfo::returnValueGPR, GPRInfo::returnValueGPR2));
@@ -3325,7 +3523,7 @@ void BBQJIT::restoreWebAssemblyGlobalState()
 
 void BBQJIT::restoreWebAssemblyGlobalStateAfterWasmCall()
 {
-    if (m_info.memoryCount() && (m_mode == MemoryMode::Signaling || m_info.theOnlyMemory().isShared())) {
+    if (m_info.memoryCount() && (m_mode == MemoryMode::Signaling || m_info.memory(0).isShared())) {
         // If memory is signaling or shared, then memoryBase and memorySize will not change. This means that only thing we should check here is GPRInfo::wasmContextInstancePointer is the same or not.
         // Let's consider the case, this was calling a JS function. So it can grow / modify memory whatever. But memoryBase and memorySize are kept the same in this case.
         m_jit.loadPtr(Address(GPRInfo::callFrameRegister, CallFrameSlot::codeBlock * sizeof(Register)), wasmScratchGPR);
@@ -4475,6 +4673,18 @@ void BBQJIT::emitVectorMul(SIMDInfo info, Location left, Location right, Locatio
         m_jit.vectorMin(info, leftLocation.asFPR(), rightLocation.asFPR(), resultLocation.asFPR());
 #endif
         return { };
+    case SIMDLaneOperation::RelaxedMin:
+        m_jit.vectorRelaxedMin(info, leftLocation.asFPR(), rightLocation.asFPR(), resultLocation.asFPR());
+        return { };
+    case SIMDLaneOperation::RelaxedMax:
+        m_jit.vectorRelaxedMax(info, leftLocation.asFPR(), rightLocation.asFPR(), resultLocation.asFPR());
+        return { };
+    case SIMDLaneOperation::RelaxedQ15Mulr:
+        m_jit.vectorRelaxedQ15Mulr(leftLocation.asFPR(), rightLocation.asFPR(), resultLocation.asFPR());
+        return { };
+    case SIMDLaneOperation::RelaxedDotI8x16I7x16:
+        m_jit.vectorRelaxedDotI8x16I7x16(leftLocation.asFPR(), rightLocation.asFPR(), resultLocation.asFPR(), wasmScratchFPR);
+        return { };
     default:
         RELEASE_ASSERT_NOT_REACHED();
         return { };
@@ -4509,6 +4719,9 @@ void BBQJIT::emitVectorMul(SIMDInfo info, Location left, Location right, Locatio
 #else
         m_jit.vectorFusedNegMulAdd(info, mul1Location.asFPR(), mul2Location.asFPR(), addendLocation.asFPR(), resultLocation.asFPR(), wasmScratchFPR);
 #endif
+    } else if (op == SIMDLaneOperation::RelaxedDotI8x16I7x16Add) {
+        ScratchScope<0, 1> scratches(*this, mul1Location, mul2Location, addendLocation, resultLocation);
+        m_jit.vectorRelaxedDotI8x16I7x16Add(mul1Location.asFPR(), mul2Location.asFPR(), addendLocation.asFPR(), resultLocation.asFPR(), wasmScratchFPR, scratches.fpr(0));
     } else
         RELEASE_ASSERT_NOT_REACHED();
     return { };
@@ -4926,7 +5139,8 @@ void BBQJIT::emitMove(StorageType type, Value src, Address dst)
 
     CallInformation callInfo = wasmCallingConvention().callInformationFor(signature, CallRole::Caller);
     Checked<int32_t> calleeStackSize = WTF::roundUpToMultipleOf<stackAlignmentBytes()>(callInfo.headerAndArgumentStackSizeInBytes);
-    m_maxCalleeStackSize = std::max<int>(calleeStackSize, m_maxCalleeStackSize);
+    m_maxCalleeStackSizeForValidation = std::max<uint32_t>(calleeStackSize, m_maxCalleeStackSizeForValidation);
+    ASSERT(static_cast<uint32_t>(alignedFrameSize(m_maxCalleeStackSizeForValidation + m_frameSizeForValidation)) <= m_frameSize);
 
     GPRReg importableFunction = GPRInfo::nonPreservedNonArgumentGPR1;
     {

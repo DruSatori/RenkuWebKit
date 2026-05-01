@@ -37,7 +37,6 @@ namespace WebKit {
 InteractionInformationAtPosition::InteractionInformationAtPosition(
     InteractionInformationRequest&& request,
     bool canBeValid,
-    std::optional<bool> hitNodeOrWindowHasDoubleClickListener,
     Selectability&& selectability,
     bool isSelected,
     bool prefersDraggingOverTextSelection,
@@ -73,6 +72,7 @@ InteractionInformationAtPosition::InteractionInformationAtPosition(
     WebCore::FloatPoint&& adjustedPointForNodeRespondingToClickEvents,
     URL&& url,
     URL&& imageURL,
+    URL&& modelURL,
     String&& imageMIMEType,
     String&& title,
     String&& idAttribute,
@@ -98,7 +98,6 @@ InteractionInformationAtPosition::InteractionInformationAtPosition(
 )
     : request(WTF::move(request))
     , canBeValid(canBeValid)
-    , hitNodeOrWindowHasDoubleClickListener(hitNodeOrWindowHasDoubleClickListener)
     , selectability(selectability)
     , isSelected(isSelected)
     , prefersDraggingOverTextSelection(prefersDraggingOverTextSelection)
@@ -134,6 +133,7 @@ InteractionInformationAtPosition::InteractionInformationAtPosition(
     , adjustedPointForNodeRespondingToClickEvents(WTF::move(adjustedPointForNodeRespondingToClickEvents))
     , url(WTF::move(url))
     , imageURL(WTF::move(imageURL))
+    , modelURL(WTF::move(modelURL))
     , imageMIMEType(WTF::move(imageMIMEType))
     , title(WTF::move(title))
     , idAttribute(WTF::move(idAttribute))

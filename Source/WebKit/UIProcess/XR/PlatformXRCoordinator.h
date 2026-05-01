@@ -30,6 +30,7 @@
 #include "XRDeviceIdentifier.h"
 #include "XRDeviceInfo.h"
 #include <WebCore/ExceptionOr.h>
+#include <WebCore/IntSize.h>
 #include <WebCore/PlatformXR.h>
 #include <wtf/AbstractRefCountedAndCanMakeWeakPtr.h>
 #include <wtf/Function.h>
@@ -66,7 +67,16 @@ public:
     virtual void requestPermissionOnSessionFeatures(WebPageProxy&, const WebCore::SecurityOriginData&, PlatformXR::SessionMode, const PlatformXR::Device::FeatureList& granted, const PlatformXR::Device::FeatureList& /* consentRequired */, const PlatformXR::Device::FeatureList& /* consentOptional */, const PlatformXR::Device::FeatureList& /* requiredFeaturesRequested */, const PlatformXR::Device::FeatureList& /* optionalFeaturesRequested */, FeatureListCallback&& completionHandler) { completionHandler(granted); }
 
 #if USE(OPENXR)
-    virtual void createLayerProjection(uint32_t width, uint32_t height, bool alpha, CompletionHandler<void(std::optional<PlatformXR::LayerHandle>)>&&) = 0;
+    using CreateLayerProjectionCallback = CompletionHandler<void(std::optional<PlatformXR::LayerInfo>)>;
+    virtual void createLayerProjection(uint32_t width, uint32_t height, bool alpha, CreateLayerProjectionCallback&&) = 0;
+#endif
+
+#if ENABLE(WEBXR_LAYERS)
+    // FIXME: Make these pure virtual once Apple internal implements correctly
+    using CreateQuadCallback = CompletionHandler<void(std::optional<PlatformXR::LayerInfo>)>;
+    virtual void createQuadLayer(WebCore::IntSize, PlatformXR::LayerLayout, CreateQuadCallback&&) { };
+    using CreateEquirectCallback = CompletionHandler<void(std::optional<PlatformXR::LayerInfo>)>;
+    virtual void createEquirectLayer(WebCore::IntSize, PlatformXR::LayerLayout, CreateEquirectCallback&&) { };
 #endif
 
     // Session creation/termination.

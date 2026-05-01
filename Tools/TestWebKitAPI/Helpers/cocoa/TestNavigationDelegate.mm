@@ -192,6 +192,29 @@
     self.didFinishLoadWithRequestInFrame = nil;
 }
 
+- (void)waitForDidFinishNavigationAndLoadInSubframe
+{
+    EXPECT_FALSE(self.didFinishNavigation);
+    EXPECT_FALSE(self.didFinishLoadWithRequestInFrame);
+
+    __block bool navigationFinished = false;
+    __block bool subframeLoaded = false;
+
+    self.didFinishNavigation = ^(WKWebView *, WKNavigation *) {
+        navigationFinished = true;
+    };
+    self.didFinishLoadWithRequestInFrame = ^(WKWebView *, NSURLRequest *, WKFrameInfo *frame) {
+        if (!frame.isMainFrame)
+            subframeLoaded = true;
+    };
+
+    TestWebKitAPI::Util::run(&navigationFinished);
+    TestWebKitAPI::Util::run(&subframeLoaded);
+
+    self.didFinishNavigation = nil;
+    self.didFinishLoadWithRequestInFrame = nil;
+}
+
 - (void)waitForDidSameDocumentNavigation
 {
     EXPECT_FALSE(self.didSameDocumentNavigation);
@@ -291,7 +314,7 @@
 {
     auto *oldNavigationDelegate = self.navigationDelegate;
 
-    auto navigationDelegate = adoptNS([[TestNavigationDelegate alloc] init]);
+    RetainPtr navigationDelegate = adoptNS([[TestNavigationDelegate alloc] init]);
     self.navigationDelegate = navigationDelegate.get();
     [navigationDelegate waitForDidStartProvisionalNavigation];
 
@@ -302,7 +325,7 @@
 {
     auto *oldNavigationDelegate = self.navigationDelegate;
 
-    auto navigationDelegate = adoptNS([[TestNavigationDelegate alloc] init]);
+    RetainPtr navigationDelegate = adoptNS([[TestNavigationDelegate alloc] init]);
     self.navigationDelegate = navigationDelegate.get();
     [navigationDelegate waitForDidFailProvisionalNavigation];
 
@@ -313,7 +336,7 @@
 {
     auto *oldNavigationDelegate = self.navigationDelegate;
 
-    auto navigationDelegate = adoptNS([[TestNavigationDelegate alloc] init]);
+    RetainPtr navigationDelegate = adoptNS([[TestNavigationDelegate alloc] init]);
     self.navigationDelegate = navigationDelegate.get();
     [navigationDelegate waitForDidFinishNavigation];
 
@@ -324,7 +347,7 @@
 {
     auto *oldNavigationDelegate = self.navigationDelegate;
 
-    auto navigationDelegate = adoptNS([[TestNavigationDelegate alloc] init]);
+    RetainPtr navigationDelegate = adoptNS([[TestNavigationDelegate alloc] init]);
     self.navigationDelegate = navigationDelegate.get();
     [navigationDelegate waitForDidFinishNavigationWithPreferences:preferences];
 
@@ -335,7 +358,7 @@
 {
     auto *oldNavigationDelegate = self.navigationDelegate;
 
-    auto navigationDelegate = adoptNS([[TestNavigationDelegate alloc] init]);
+    RetainPtr navigationDelegate = adoptNS([[TestNavigationDelegate alloc] init]);
     self.navigationDelegate = navigationDelegate.get();
     [navigationDelegate waitForDidFinishNavigation];
 
@@ -354,7 +377,7 @@
 {
     auto *oldNavigationDelegate = self.navigationDelegate;
 
-    auto navigationDelegate = adoptNS([[TestNavigationDelegate alloc] init]);
+    RetainPtr navigationDelegate = adoptNS([[TestNavigationDelegate alloc] init]);
     self.navigationDelegate = navigationDelegate.get();
     [navigationDelegate waitForDidSameDocumentNavigation];
 
@@ -365,7 +388,7 @@
 {
     auto *oldNavigationDelegate = self.navigationDelegate;
 
-    auto navigationDelegate = adoptNS([[TestNavigationDelegate alloc] init]);
+    RetainPtr navigationDelegate = adoptNS([[TestNavigationDelegate alloc] init]);
     navigationDelegate.get().didReceiveAuthenticationChallenge = ^(WKWebView *, NSURLAuthenticationChallenge *challenge, void (^completionHandler)(NSURLSessionAuthChallengeDisposition, NSURLCredential *)) {
         completionHandler(NSURLSessionAuthChallengeUseCredential, [NSURLCredential credentialForTrust:challenge.protectionSpace.serverTrust]);
     };
@@ -387,7 +410,7 @@
 {
     auto *oldNavigationDelegate = self.navigationDelegate;
 
-    auto navigationDelegate = adoptNS([[TestNavigationDelegate alloc] init]);
+    RetainPtr navigationDelegate = adoptNS([[TestNavigationDelegate alloc] init]);
     self.navigationDelegate = navigationDelegate.get();
     auto result = [navigationDelegate waitForWebContentProcessDidTerminate];
 

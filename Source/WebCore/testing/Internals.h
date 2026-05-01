@@ -183,7 +183,7 @@ class MockMediaSessionCoordinator;
 #endif
 #endif
 
-#if ENABLE(ARKIT_INLINE_PREVIEW_MAC) || ENABLE(MODEL_ELEMENT)
+#if ENABLE(MODEL_ELEMENT)
 class HTMLModelElement;
 #endif
 
@@ -257,6 +257,7 @@ public:
     enum class ResourceLoadPriority { ResourceLoadPriorityVeryLow, ResourceLoadPriorityLow, ResourceLoadPriorityMedium, ResourceLoadPriorityHigh, ResourceLoadPriorityVeryHigh };
     void NODELETE setOverrideResourceLoadPriority(ResourceLoadPriority);
     void NODELETE setStrictRawResourceValidationPolicyDisabled(bool);
+    void setImmediateRendererDestructionEnabled(bool);
     std::optional<ResourceLoadPriority> getResourcePriority(const String& url);
 
     using FetchObject = Variant<Ref<FetchRequest>, Ref<FetchResponse>>;
@@ -358,6 +359,7 @@ public:
     Node* NODELETE parentTreeScope(Node&);
 
     String visiblePlaceholder(Element&);
+    String anchorPrefetchEagerness(Element&);
     void setCanShowPlaceholder(Element&, bool);
 
     RefPtr<Element> insertTextPlaceholder(int width, int height);
@@ -476,6 +478,7 @@ public:
 
     ExceptionOr<unsigned> wheelEventHandlerCount();
     ExceptionOr<unsigned> touchEventHandlerCount();
+    ExceptionOr<unsigned> doubleClickEventHandlerCount();
     ExceptionOr<unsigned> scrollableAreaWidth(Node&);
 
     ExceptionOr<Ref<DOMRectList>> touchEventRectsForEvent(const String&);
@@ -497,6 +500,7 @@ public:
     }
     bool hasSpellingMarker(int from, int length);
     bool hasGrammarMarker(int from, int length);
+    bool isAlternativeTextUIActive() const;
     bool hasAutocorrectedMarker(int from, int length);
     bool hasDictationAlternativesMarker(int from, int length);
     bool hasCorrectionIndicatorMarker(int from, int length);
@@ -627,6 +631,7 @@ public:
     unsigned NODELETE numberOfLiveDocuments() const;
     unsigned NODELETE referencingNodeCount(const Document&) const;
     ExceptionOr<void> executeOpportunisticallyScheduledTasks() const;
+    ExceptionOr<void> releaseMemoryNow() const;
 
 #if ENABLE(WEB_AUDIO)
     // BaseAudioContext lifetime testing.
@@ -734,6 +739,8 @@ public:
     ExceptionOr<void> startTrackingStyleRecalcs();
     ExceptionOr<unsigned> styleRecalcCount();
     unsigned NODELETE lastStyleUpdateSize() const;
+    unsigned styleInvalidationTraversalCount() const;
+    void resetStyleInvalidationTraversalCount();
 
     ExceptionOr<void> startTrackingLayoutUpdates();
     ExceptionOr<unsigned> layoutUpdateCount();
@@ -814,6 +821,7 @@ public:
     void NODELETE setEnumeratingAllNetworkInterfacesEnabled(bool);
     void stopPeerConnection(RTCPeerConnection&);
     void clearPeerConnectionFactory();
+    void clearWebRTCCodecsConnection();
     void applyRotationForOutgoingVideoSources(RTCPeerConnection&);
     void setWebRTCH265Support(bool);
     void setWebRTCVP9Support(bool supportVP9Profile0, bool supportVP9Profile2);
@@ -1002,6 +1010,7 @@ public:
     JSC::JSValue cloneArrayBuffer(JSC::JSGlobalObject&, JSC::JSValue, JSC::JSValue, JSC::JSValue);
 
     String composedTreeAsText(Node&);
+    String composedTreeAsTextFromNode(Node& root, Node& startNode);
 
     bool isProcessingUserGesture();
     double NODELETE lastHandledUserGestureTimestamp();
@@ -1414,8 +1423,8 @@ public:
     void setCookie(CookieData&&);
     Vector<CookieData> getCookies() const;
 
-    // This attempts to implement https://w3c.github.io/webdriver/#cookies but that specification
-    // is not the clearest.
+    // In combination with createWebDriverCookieData() this attempts to implement
+    // https://w3c.github.io/webdriver/#cookies but that specification is not the clearest.
     struct WebDriverCookieData {
         String name;
         String value;
@@ -1425,36 +1434,6 @@ public:
         bool httpOnly { false };
         std::optional<double> expiry { std::nullopt }; // Cookie's expires field in seconds.
         String sameSite { "None"_s };
-
-        WebDriverCookieData(Cookie cookie)
-            : name(cookie.name)
-            , value(cookie.value)
-            , path(cookie.path)
-            , domain(cookie.domain)
-            , secure(cookie.secure)
-            , httpOnly(cookie.httpOnly)
-            , expiry(cookie.expires ? std::make_optional(*cookie.expires / 1000) : std::nullopt)
-        {
-            // Due to how CFNetwork handles host-only cookies, we may need to prepend a '.' to the domain when
-            // setting a cookie (see CookieStore::set). So we must strip this '.' when returning the cookie.
-            if (domain.startsWith('.'))
-                domain = domain.substring(1, domain.length() - 1);
-
-            switch (cookie.sameSite) {
-            case Cookie::SameSitePolicy::Strict:
-                sameSite = "Strict"_s;
-                break;
-            case Cookie::SameSitePolicy::Lax:
-                sameSite = "Lax"_s;
-                break;
-            case Cookie::SameSitePolicy::None:
-                sameSite = "None"_s;
-                break;
-            }
-        }
-
-        WebDriverCookieData()
-        { }
     };
 
     Vector<WebDriverCookieData> webDriverGetCookies(Document&) const;
@@ -1473,10 +1452,6 @@ public:
     struct TextIndicatorInfo {
         RefPtr<DOMRectReadOnly> textBoundingRectInRootViewCoordinates;
         RefPtr<DOMRectList> textRectsInBoundingRectCoordinates;
-        
-        TextIndicatorInfo();
-        TextIndicatorInfo(const WebCore::TextIndicatorData&);
-        ~TextIndicatorInfo();
     };
         
     struct TextIndicatorOptions {
@@ -1548,6 +1523,8 @@ public:
     bool supportsPictureInPicture();
 
     String focusRingColor();
+
+    double switchAnimationVisuallyOnDuration() const;
 
     bool isRemoteUIAppForAccessibility();
 
@@ -1624,12 +1601,6 @@ public:
 
     RefPtr<PushSubscription> createPushSubscription(const String& endpoint, std::optional<EpochTimeStamp> expirationTime, const ArrayBuffer& serverVAPIDPublicKey, const ArrayBuffer& clientECDHPublicKey, const ArrayBuffer& auth);
 
-#if ENABLE(ARKIT_INLINE_PREVIEW_MAC)
-    using ModelInlinePreviewUUIDsPromise = DOMPromiseDeferred<IDLSequence<IDLDOMString>>;
-    void modelInlinePreviewUUIDs(ModelInlinePreviewUUIDsPromise&&) const;
-    String modelInlinePreviewUUIDForModelElement(const HTMLModelElement&) const;
-#endif
-
     bool NODELETE hasSleepDisabler() const;
 
     void NODELETE acceptTypedArrays(Int32Array&);
@@ -1641,6 +1612,8 @@ public:
         size_t attributes { 0 };
     };
     SelectorFilterHashCounts selectorFilterHashCounts(const String& selector);
+
+    JSC::JSValue dumpJSNodeStatistics();
 
     bool NODELETE isVisuallyNonEmpty() const;
         

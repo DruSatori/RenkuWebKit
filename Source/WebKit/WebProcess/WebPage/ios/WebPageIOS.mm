@@ -163,7 +163,6 @@
 #import <WebCore/PrintContext.h>
 #import <WebCore/Quirks.h>
 #import <WebCore/Range.h>
-#import <WebCore/RemoteFrame.h>
 #import <WebCore/RemoteFrameGeometryTransformer.h>
 #import <WebCore/RemoteFrameView.h>
 #import <WebCore/RenderBlock.h>
@@ -196,6 +195,7 @@
 #import <wtf/CoroutineUtilities.h>
 #import <wtf/MathExtras.h>
 #import <wtf/MemoryPressureHandler.h>
+#import <wtf/ProcessID.h>
 #import <wtf/RuntimeApplicationChecks.h>
 #import <wtf/Scope.h>
 #import <wtf/SetForScope.h>
@@ -272,6 +272,11 @@ void WebPage::platformReinitializeAccessibilityToken()
         return;
 
     accessibilityTransferRemoteToken(accessibilityRemoteTokenData());
+}
+
+void WebPage::sendAccessibilityTokenIfNeeded()
+{
+    // On iOS, accessibility is always initialized eagerly, so this is a no-op.
 }
 
 RetainPtr<NSData> WebPage::accessibilityRemoteTokenData() const
@@ -902,25 +907,26 @@ static RefPtr<LocalDOMWindow> windowWithDoubleClickEventListener(RefPtr<LocalFra
     return window;
 }
 
-void WebPage::handleDoubleTapForDoubleClickAtPoint(const IntPoint& point, OptionSet<WebEventModifier> modifiers, TransactionID lastLayerTreeTransactionId)
+void WebPage::handleDoubleTapForDoubleClickAtPoint(WebCore::FrameIdentifier frameID, const IntPoint& pointInRootView, const IntPoint& pointInTargetFrameContents, OptionSet<WebEventModifier> modifiers, TransactionID lastLayerTreeTransactionId)
 {
+    RefPtr webFrame = WebProcess::singleton().webFrame(frameID);
+    RefPtr frame = webFrame ? webFrame->coreLocalFrame() : nullptr;
+    if (!frame)
+        return;
+
+    RefPtr frameView = frame->view();
+    if (!frameView)
+        return;
+
+    auto windowPoint = frameView->contentsToWindow(pointInTargetFrameContents);
     FloatPoint adjustedPoint;
-    RefPtr localMainFrame = protect(*m_page)->localMainFrame();
-    RefPtr nodeRespondingToDoubleClick = localMainFrame ? localMainFrame->nodeRespondingToDoubleClickEvent(point, adjustedPoint) : nullptr;
+    RefPtr nodeRespondingToDoubleClick = frame->nodeRespondingToDoubleClickEvent(windowPoint, adjustedPoint);
 
-    RefPtr windowListeningToDoubleClickEvents = windowWithDoubleClickEventListener(localMainFrame);
-
+    RefPtr windowListeningToDoubleClickEvents = nodeRespondingToDoubleClick ? nullptr : windowWithDoubleClickEventListener(frame);
     if (!nodeRespondingToDoubleClick && !windowListeningToDoubleClickEvents)
         return;
 
-    RefPtr<LocalFrame> frameRespondingToDoubleClick;
-    if (nodeRespondingToDoubleClick)
-        frameRespondingToDoubleClick = nodeRespondingToDoubleClick->document().frame();
-    else if (windowListeningToDoubleClickEvents) {
-        RefPtr document = windowListeningToDoubleClickEvents->documentIfLocal();
-        frameRespondingToDoubleClick = document ? document->frame() : nullptr;
-    }
-
+    RefPtr<LocalFrame> frameRespondingToDoubleClick = nodeRespondingToDoubleClick ? nodeRespondingToDoubleClick->document().frame() : frame.get();
     if (!frameRespondingToDoubleClick)
         return;
 
@@ -932,10 +938,10 @@ void WebPage::handleDoubleTapForDoubleClickAtPoint(const IntPoint& point, Option
 
     auto platformModifiers = platform(modifiers);
     auto roundedAdjustedPoint = roundedIntPoint(adjustedPoint);
-    frameRespondingToDoubleClick->eventHandler().handleMousePressEvent(PlatformMouseEvent(roundedAdjustedPoint, roundedAdjustedPoint, MouseButton::Left, PlatformEvent::Type::MousePressed, 2, platformModifiers, MonotonicTime::now(), 0, WebCore::SyntheticClickType::OneFingerTap, WebCore::MouseEventInputSource::UserDriven));
+    frameRespondingToDoubleClick->eventHandler().handleMousePressEvent(PlatformMouseEvent(roundedAdjustedPoint, pointInRootView, MouseButton::Left, PlatformEvent::Type::MousePressed, 2, platformModifiers, MonotonicTime::now(), 0, WebCore::SyntheticClickType::OneFingerTap, WebCore::MouseEventInputSource::UserDriven));
     if (m_isClosed)
         return;
-    frameRespondingToDoubleClick->eventHandler().handleMouseReleaseEvent(PlatformMouseEvent(roundedAdjustedPoint, roundedAdjustedPoint, MouseButton::Left, PlatformEvent::Type::MouseReleased, 2, platformModifiers, MonotonicTime::now(), 0, WebCore::SyntheticClickType::OneFingerTap, WebCore::MouseEventInputSource::UserDriven));
+    frameRespondingToDoubleClick->eventHandler().handleMouseReleaseEvent(PlatformMouseEvent(roundedAdjustedPoint, pointInRootView, MouseButton::Left, PlatformEvent::Type::MouseReleased, 2, platformModifiers, MonotonicTime::now(), 0, WebCore::SyntheticClickType::OneFingerTap, WebCore::MouseEventInputSource::UserDriven));
 }
 
 void WebPage::requestFocusedElementInformation(CompletionHandler<void(const std::optional<FocusedElementInformation>&)>&& completionHandler)
@@ -2680,7 +2686,7 @@ std::optional<FocusedElementInformation> WebPage::focusedElementInformation()
         information.nodeFontSize = protect(renderer->style())->fontDescription().computedSize();
 
         bool inFixed = false;
-        renderer->localToContainerPoint(FloatPoint(), nullptr, UseTransforms, &inFixed);
+        renderer->localToContainerPoint(FloatPoint(), nullptr, MapCoordinatesMode::UseTransforms, &inFixed);
         information.insideFixedPosition = inFixed;
         information.isRTL = renderer->writingMode().isBidiRTL();
 
@@ -3345,12 +3351,23 @@ void WebPage::shrinkToFitContent(ZoomToInitialScale zoomToInitialScale)
 
     m_viewportConfiguration.setIsKnownToLayOutWiderThanViewport(true);
     double originalMinimumDeviceWidth = m_viewportConfiguration.minimumEffectiveDeviceWidth();
-    if (changeMinimumEffectiveDeviceWidth(std::min(maximumExpandedLayoutWidth, originalContentWidth)) && view->contentsWidth() - scaledViewWidth() > originalHorizontalOverflowAmount) {
-        changeMinimumEffectiveDeviceWidth(originalMinimumDeviceWidth);
-        m_viewportConfiguration.setIsKnownToLayOutWiderThanViewport(false);
+
+    bool didChangeMinimumEffectiveDeviceWidth = changeMinimumEffectiveDeviceWidth(std::min(maximumExpandedLayoutWidth, originalContentWidth));
+
+    if (didChangeMinimumEffectiveDeviceWidth) {
+        bool hasResponsiveMetaViewportTag = m_viewportConfiguration.viewportArguments().widthWasExplicit && m_viewportConfiguration.viewportArguments().width == ViewportArguments::ValueDeviceWidth;
+
+        if (view->contentsWidth() - scaledViewWidth() > originalHorizontalOverflowAmount) {
+            changeMinimumEffectiveDeviceWidth(originalMinimumDeviceWidth);
+            m_viewportConfiguration.setIsKnownToLayOutWiderThanViewport(false);
+            if (hasResponsiveMetaViewportTag && m_viewportConfiguration.layoutWidth() != m_lastShrinkToFitLayoutWidth)
+                mainDocument->addConsoleMessage(MessageSource::Rendering, MessageLevel::Warning, "This page has a responsive meta viewport tag. The page content is wider than the viewport but resizing causes the page overflow to be worse."_s);
+        } else if (hasResponsiveMetaViewportTag && m_viewportConfiguration.layoutWidth() != m_lastShrinkToFitLayoutWidth)
+            mainDocument->addConsoleMessage(MessageSource::Rendering, MessageLevel::Warning, "This page has a responsive meta viewport tag. The page content is wider than the viewport. The page will be scaled to fit."_s);
     }
 
-    // FIXME (197429): Consider additionally logging an error message to the console if a responsive meta viewport tag was used.
+    m_lastShrinkToFitLayoutWidth = m_viewportConfiguration.layoutWidth();
+
     RELEASE_LOG(ViewportSizing, "Shrink-to-fit: content width %d => %d; layout width %d => %d", originalContentWidth, view->contentsWidth(), originalLayoutWidth, m_viewportConfiguration.layoutWidth());
     viewportConfigurationChanged(zoomToInitialScale);
 }

@@ -47,12 +47,14 @@ private:
     void checkForSiblingStyleChanges();
     using MatchingHasSelectors = HashSet<const CSSSelector*>;
     enum class ChangedElementRelation : uint8_t { SelfOrDescendant, Sibling };
-    void invalidateForChangedElement(Element&, MatchingHasSelectors&, ChangedElementRelation);
+    enum class EmptyInvalidation : bool { No, Yes };
+    enum class MutationPhase : bool { Before, After };
+    void invalidateForChangedElement(Element&, MatchingHasSelectors&, ChangedElementRelation, EmptyInvalidation = EmptyInvalidation::No);
+    void invalidateForHasSiblings(MatchingHasSelectors&, MutationPhase);
     void invalidateForChangeOutsideHasScope();
 
     template<typename Function> void traverseRemovedElements(Function&&);
     template<typename Function> void traverseAddedElements(Function&&);
-    template<typename Function> void traverseRemainingExistingSiblings(Function&&);
 
     Element& parentElement() { return *m_parentElement; }
 
@@ -61,7 +63,6 @@ private:
 
     const bool m_isEnabled;
     const bool m_needsHasInvalidation;
-    const bool m_wasEmpty;
 };
 
 inline ChildChangeInvalidation::ChildChangeInvalidation(ContainerNode& container, const ContainerNode::ChildChange& childChange)
@@ -69,7 +70,6 @@ inline ChildChangeInvalidation::ChildChangeInvalidation(ContainerNode& container
     , m_childChange(childChange)
     , m_isEnabled(m_parentElement && m_parentElement->needsStyleInvalidation())
     , m_needsHasInvalidation(m_isEnabled && Scope::forNode(*m_parentElement).usesHasPseudoClass())
-    , m_wasEmpty(!container.firstChild())
 {
     if (!m_isEnabled)
         return;

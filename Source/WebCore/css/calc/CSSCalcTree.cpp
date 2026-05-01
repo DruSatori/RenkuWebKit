@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2024 Samuel Weinig <sam@webkit.org>
+ * Copyright (C) 2024-2026 Samuel Weinig <sam@webkit.org>
  * Copyright (C) 2024 Apple Inc. All rights reserved.
  *
  * Redistribution and use in source and binary forms, with or without
@@ -66,6 +66,14 @@ WTF_MAKE_STRUCT_TZONE_ALLOCATED_IMPL(Sin);
 WTF_MAKE_STRUCT_TZONE_ALLOCATED_IMPL(Sqrt);
 WTF_MAKE_STRUCT_TZONE_ALLOCATED_IMPL(Sum);
 WTF_MAKE_STRUCT_TZONE_ALLOCATED_IMPL(Tan);
+
+bool isNumeric(const Child& root)
+{
+    return WTF::switchOn(root,
+        []<Numeric T>(const T&) { return true; },
+        [](const auto&) { return false; }
+    );
+}
 
 Child makeNumeric(double value, CSSUnitType unit)
 {
@@ -157,24 +165,58 @@ Child makeNumeric(double value, CSSUnitType unit)
         return makeChild(NonCanonicalDimension { .value = value, .unit = unit });
 
     // Non-numeric types are not supported.
-    case CSSUnitType::CSS_ATTR:
     case CSSUnitType::CSS_CALC:
     case CSSUnitType::CSS_CALC_PERCENTAGE_WITH_ANGLE:
     case CSSUnitType::CSS_CALC_PERCENTAGE_WITH_LENGTH:
     case CSSUnitType::CSS_DIMENSION:
-    case CSSUnitType::CSS_FONT_FAMILY:
-    case CSSUnitType::CSS_IDENT:
-    case CSSUnitType::CSS_PROPERTY_ID:
     case CSSUnitType::CSS_QUIRKY_EM:
-    case CSSUnitType::CSS_STRING:
     case CSSUnitType::CSS_UNKNOWN:
-    case CSSUnitType::CSS_VALUE_ID:
-    case CSSUnitType::CustomIdent:
         break;
     }
 
     ASSERT_NOT_REACHED();
     return makeChild(Number { .value = 0 });
+}
+
+Sum add(Child&& a, Child&& b)
+{
+    Vector<Child> sumChildren;
+    sumChildren.append(WTF::move(a));
+    sumChildren.append(WTF::move(b));
+    return Sum { .children = WTF::move(sumChildren) };
+}
+
+Product multiply(Child&& a, Child&& b)
+{
+    Vector<Child> productChildren;
+    productChildren.append(WTF::move(a));
+    productChildren.append(WTF::move(b));
+    return Product { .children = WTF::move(productChildren) };
+}
+
+Sum subtract(Child&& a, Child&& b)
+{
+    return add(WTF::move(a), makeChild(Negate { .a = WTF::move(b) }, getType(b)));
+}
+
+Child makeChildWithValueBasedOn(double value, const Number&)
+{
+    return makeChild(Number { .value = value });
+}
+
+Child makeChildWithValueBasedOn(double value, const Percentage& a)
+{
+    return makeChild(Percentage { .value = value, .hint = a.hint });
+}
+
+Child makeChildWithValueBasedOn(double value, const CanonicalDimension& a)
+{
+    return makeChild(CanonicalDimension { .value = value, .dimension = a.dimension });
+}
+
+Child makeChildWithValueBasedOn(double value, const NonCanonicalDimension& a)
+{
+    return makeChild(NonCanonicalDimension { .value = value, .unit = a.unit });
 }
 
 Type getType(CanonicalDimension::Dimension dimension)

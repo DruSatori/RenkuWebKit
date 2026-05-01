@@ -27,8 +27,11 @@
 #include "CSSCounterStyleDescriptors.h"
 
 #include "CSSCounterStyleRule.h"
+#include "CSSCustomIdentValue.h"
+#include "CSSKeywordValue.h"
 #include "CSSMarkup.h"
 #include "CSSPrimitiveValue.h"
+#include "CSSStringValue.h"
 #include "CSSValueList.h"
 #include "CSSValuePair.h"
 #include <utility>
@@ -54,13 +57,13 @@ CSSCounterStyleDescriptors::Ranges rangeFromCSSValue(const CSSValue& value)
     for (Ref rangeValue : *list) {
         if (!rangeValue->isPair())
             return { };
-        Ref low = downcast<CSSPrimitiveValue>(rangeValue->first());
-        Ref high = downcast<CSSPrimitiveValue>(rangeValue->second());
+        RefPtr low = dynamicDowncast<CSSPrimitiveValue>(rangeValue->first());
+        RefPtr high = dynamicDowncast<CSSPrimitiveValue>(rangeValue->second());
         int convertedLow { std::numeric_limits<int>::min() };
         int convertedHigh { std::numeric_limits<int>::max() };
-        if (low->isInteger())
+        if (low && low->isInteger())
             convertedLow = low->resolveAsIntegerDeprecated();
-        if (high->isInteger())
+        if (high && high->isInteger())
             convertedHigh = high->resolveAsIntegerDeprecated();
         result.append({ convertedLow, convertedHigh });
     }
@@ -70,11 +73,13 @@ CSSCounterStyleDescriptors::Ranges rangeFromCSSValue(const CSSValue& value)
 
 CSSCounterStyleDescriptors::Symbol symbolFromCSSValue(const CSSValue* value)
 {
-    auto* primitiveValue = dynamicDowncast<CSSPrimitiveValue>(value);
-    if (!primitiveValue)
-        return { };
+    if (RefPtr customIdentValue = dynamicDowncast<CSSCustomIdentValue>(value))
+        return { .isCustomIdent = true, .text = customIdentValue->customIdent().value };
 
-    return { primitiveValue->isCustomIdent(), primitiveValue->stringValue() };
+    if (RefPtr stringValue = dynamicDowncast<CSSStringValue>(value))
+        return { .isCustomIdent = false, .text = stringValue->string().value };
+
+    return { };
 }
 
 static CSSCounterStyleDescriptors::AdditiveSymbols additiveSymbolsFromStyleProperties(const StyleProperties& properties)
@@ -163,11 +168,11 @@ static CSSCounterStyleDescriptors::Name fallbackNameFromStyleProperties(const St
 
 CSSCounterStyleDescriptors::Name fallbackNameFromCSSValue(const CSSValue& value)
 {
-    auto* primitiveValue = dynamicDowncast<CSSPrimitiveValue>(value);
-    if (!primitiveValue)
-        return { };
-
-    return makeAtomString(primitiveValue->stringValue());
+    if (RefPtr customIdentValue = dynamicDowncast<CSSCustomIdentValue>(value))
+        return customIdentValue->customIdent().value;
+    if (RefPtr keywordValue = dynamicDowncast<CSSKeywordValue>(value))
+        return nameStringForSerialization(keywordValue->valueID());
+    return { };
 }
 
 static CSSCounterStyleDescriptors::Symbol prefixFromStyleProperties(const StyleProperties& properties)
@@ -203,13 +208,16 @@ CSSCounterStyleDescriptors::SystemData extractSystemDataFromCSSValue(const CSSVa
     std::pair<CSSCounterStyleDescriptors::Name, int> result { "decimal"_s, 1 };
     if (!systemValue)
         return result;
-    ASSERT(systemValue->isValueID() || systemValue->isPair());
+    ASSERT(systemValue->isKeywordValue() || systemValue->isPair());
     if (systemValue->isPair()) {
         // This value must be `fixed` or `extends`, both of which can or must have an additional component.
         Ref secondValue = systemValue->second();
         if (system == CSSCounterStyleDescriptors::System::Extends) {
-            ASSERT(secondValue->isCustomIdent());
-            result.first = AtomString { secondValue->isCustomIdent() ? secondValue->customIdent() : "decimal"_s };
+            ASSERT(secondValue->isKeywordValue() || secondValue->isCustomIdentValue());
+            if (RefPtr secondValueIdent = dynamicDowncast<CSSKeywordValue>(secondValue))
+                result.first = nameStringForSerialization(secondValueIdent->valueID());
+            else
+                result.first = downcast<CSSCustomIdentValue>(secondValue)->customIdent().value;
         } else if (system == CSSCounterStyleDescriptors::System::Fixed) {
             ASSERT(secondValue->isInteger());
             result.second = secondValue->isInteger() ? secondValue->integerDeprecated() : 1;

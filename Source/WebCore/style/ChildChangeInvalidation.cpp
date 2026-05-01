@@ -30,6 +30,7 @@
 #include "NodeRenderStyle.h"
 #include "PseudoClassChangeInvalidation.h"
 #include "RenderElement.h"
+#include "RenderStyle+GettersInlines.h"
 #include "ShadowRoot.h"
 #include "SlotAssignment.h"
 #include "StyleResolver.h"
@@ -38,7 +39,41 @@
 
 namespace WebCore::Style {
 
-void ChildChangeInvalidation::invalidateForChangedElement(Element& changedElement, MatchingHasSelectors& matchingHasSelectors, ChangedElementRelation changedElementRelation)
+static bool rightmostCompoundContainsEmpty(const CSSSelector& selector)
+{
+    for (auto* simple = &selector; simple; simple = simple->precedingInCompound()) {
+        if (simple->match() == CSSSelector::Match::PseudoClass && simple->pseudoClass() == CSSSelector::PseudoClass::Empty)
+            return true;
+        if (auto* selectorList = simple->selectorList()) {
+            for (auto& inner : *selectorList) {
+                if (rightmostCompoundContainsEmpty(inner))
+                    return true;
+            }
+        }
+    }
+    return false;
+}
+
+static bool isSiblingHasRelation(const MatchElement& matchElement)
+{
+    if (!matchElement.hasRelation)
+        return false;
+    switch (*matchElement.hasRelation) {
+    case MatchElement::HasRelation::DirectSibling:
+    case MatchElement::HasRelation::IndirectSibling:
+    case MatchElement::HasRelation::SiblingChild:
+    case MatchElement::HasRelation::SiblingDescendant:
+        return true;
+    case MatchElement::HasRelation::Child:
+    case MatchElement::HasRelation::Descendant:
+    case MatchElement::HasRelation::ScopeBreaking:
+        return false;
+    }
+    ASSERT_NOT_REACHED();
+    return false;
+}
+
+void ChildChangeInvalidation::invalidateForChangedElement(Element& changedElement, MatchingHasSelectors& matchingHasSelectors, ChangedElementRelation changedElementRelation, EmptyInvalidation emptyInvalidation)
 {
     auto& ruleSets = parentElement().styleResolver().ruleSets();
 
@@ -46,27 +81,37 @@ void ChildChangeInvalidation::invalidateForChangedElement(Element& changedElemen
 
     bool isChild = changedElement.parentElement() == &parentElement();
 
-    auto canAffectElementsWithStyle = [&](MatchElement matchElement) {
-        switch (matchElement) {
-        case MatchElement::HasSibling:
-        case MatchElement::HasAnySibling:
-        case MatchElement::HasChild:
-        case MatchElement::HasChildAncestor:
-        case MatchElement::HasChildParent:
+    auto canAffectElementsWithStyle = [&](const InvalidationRuleSet& ruleSet) {
+        if (!ruleSet.matchElement.hasRelation)
+            return true;
+        switch (*ruleSet.matchElement.hasRelation) {
+        case MatchElement::HasRelation::Child:
+        case MatchElement::HasRelation::DirectSibling:
+        case MatchElement::HasRelation::IndirectSibling:
             return isChild;
-        case MatchElement::HasDescendant:
-        case MatchElement::HasSiblingDescendant:
-        case MatchElement::HasDescendantParent:
-        case MatchElement::HasNonSubject:
-        case MatchElement::HasScopeBreaking:
+        case MatchElement::HasRelation::Descendant:
+        case MatchElement::HasRelation::SiblingChild:
+        case MatchElement::HasRelation::SiblingDescendant:
             return true;
         default:
-            ASSERT_NOT_REACHED();
-            return false;
+            return true;
         }
     };
 
-    bool isFirst = isChild && m_childChange.previousSiblingElement == changedElement.previousElementSibling() && changedElementRelation == ChangedElementRelation::SelfOrDescendant;
+    auto hasAlreadyMatchedAndMutationIsIrrelevant = [&](const InvalidationRuleSet& invalidationRuleSet) {
+        // For the first changed element at the mutation point, check if a neighbor already matches the
+        // :has() argument. If so, adding/removing one more matching element doesn't change the :has() result.
+        // This doesn't apply inside :not() (inverted logic) or for sibling :has() arguments (direction matters).
+        if (!isChild || changedElementRelation != ChangedElementRelation::SelfOrDescendant)
+            return false;
+        if (m_childChange.previousSiblingElement != changedElement.previousElementSibling())
+            return false;
+        if (invalidationRuleSet.isNegation == IsNegation::Yes)
+            return false;
+        if (isSiblingHasRelation(invalidationRuleSet.matchElement))
+            return false;
+        return true;
+    };
 
     auto hasMatchingInvalidationSelector = [&](auto& invalidationRuleSet) {
         SelectorChecker selectorChecker(changedElement.document());
@@ -74,8 +119,11 @@ void ChildChangeInvalidation::invalidateForChangedElement(Element& changedElemen
         checkingContext.matchesAllHasScopes = true;
 
         for (auto& selector : invalidationRuleSet.invalidationSelectors) {
-            if (isFirst && invalidationRuleSet.isNegation == IsNegation::No) {
-                // If this :has() matches ignoring this mutation, nothing actually changes and we don't need to invalidate.
+            // For :empty invalidation only look for :empty selectors to avoid invalidating unnecessarily.
+            if (emptyInvalidation == EmptyInvalidation::Yes && !rightmostCompoundContainsEmpty(selector))
+                continue;
+
+            if (hasAlreadyMatchedAndMutationIsIrrelevant(invalidationRuleSet)) {
                 // FIXME: We could cache this state across invalidations instead of just testing a single sibling.
                 RefPtr sibling = m_childChange.previousSiblingElement ? m_childChange.previousSiblingElement : m_childChange.nextSiblingElement;
                 if (sibling && selectorChecker.match(selector, *sibling, checkingContext)) {
@@ -99,7 +147,7 @@ void ChildChangeInvalidation::invalidateForChangedElement(Element& changedElemen
         if (!invalidationRuleSets)
             return;
         for (auto& invalidationRuleSet : *invalidationRuleSets) {
-            if (!canAffectElementsWithStyle(invalidationRuleSet.matchElement))
+            if (!canAffectElementsWithStyle(invalidationRuleSet))
                 continue;
             if (!hasMatchingInvalidationSelector(invalidationRuleSet))
                 continue;
@@ -120,6 +168,43 @@ void ChildChangeInvalidation::invalidateForChangeOutsideHasScope()
         Invalidator::invalidateWithScopeBreakingHasPseudoClassRuleSet(parentElement(), invalidationRuleSet.get());
 }
 
+void ChildChangeInvalidation::invalidateForHasSiblings(MatchingHasSelectors& matchingHasSelectors, MutationPhase phase)
+{
+    bool affectedByBackwardSibling = parentElement().affectedByHasWithBackwardSiblingRelationship();
+    bool affectedByForwardSibling = parentElement().affectedByHasWithForwardSiblingRelationship();
+    bool affectedByAdjacentSibling = parentElement().affectedByHasWithAdjacentSiblingRelationship();
+
+    auto invalidateSibling = [&](auto& changedElement) {
+        invalidateForChangedElement(changedElement, matchingHasSelectors, ChangedElementRelation::Sibling);
+    };
+    if (affectedByBackwardSibling || affectedByAdjacentSibling) {
+        for (RefPtr child = m_childChange.previousSiblingElement; child; child = child->previousElementSibling()) {
+            invalidateSibling(*child);
+            if (!affectedByBackwardSibling)
+                break;
+        }
+    }
+    if (affectedByForwardSibling || affectedByAdjacentSibling) {
+        for (RefPtr child = m_childChange.nextSiblingElement; child; child = child->nextElementSibling()) {
+            invalidateSibling(*child);
+            if (!affectedByForwardSibling)
+                break;
+        }
+    }
+
+    // For insertion, the pre-mutation :first/:last-child state of the neighbor will stop matching.
+    // For removal, the post-mutation state of the neighbor will start matching.
+    bool checkNow = phase == MutationPhase::Before ? m_childChange.isInsertion() : !m_childChange.isInsertion();
+    if (!checkNow)
+        return;
+
+    if (RefPtr next = m_childChange.nextSiblingElement; next && parentElement().childrenAffectedByFirstChildRules() && !next->previousElementSibling())
+        invalidateForChangedElement(*next, matchingHasSelectors, ChangedElementRelation::Sibling);
+
+    if (RefPtr previous = m_childChange.previousSiblingElement; previous && parentElement().childrenAffectedByLastChildRules() && !previous->nextElementSibling())
+        invalidateForChangedElement(*previous, matchingHasSelectors, ChangedElementRelation::Sibling);
+}
+
 void ChildChangeInvalidation::invalidateForHasBeforeMutation()
 {
     ASSERT(m_needsHasInvalidation);
@@ -132,47 +217,16 @@ void ChildChangeInvalidation::invalidateForHasBeforeMutation()
         invalidateForChangedElement(changedElement, matchingHasSelectors, ChangedElementRelation::SelfOrDescendant);
     });
 
-    // :empty is affected by text changes.
-    if (m_childChange.type == ContainerNode::ChildChange::Type::TextRemoved || m_childChange.type == ContainerNode::ChildChange::Type::AllChildrenRemoved)
-        invalidateForChangedElement(parentElement(), matchingHasSelectors, ChangedElementRelation::SelfOrDescendant);
-
-    auto firstChildStateWillStopMatching = [&] {
-        if (!m_childChange.nextSiblingElement)
-            return false;
-
-        if (!parentElement().childrenAffectedByFirstChildRules())
-            return false;
-
-        if (m_childChange.isInsertion() && !m_childChange.nextSiblingElement->previousElementSibling())
-            return true;
-
-        return false;
+    auto emptyStateWillChange = [&] {
+        bool isEmpty = !parentElement().hasChildNodes();
+        return m_childChange.isInsertion() == isEmpty;
     };
 
-    auto lastChildStateWillStopMatching = [&] {
-        if (!m_childChange.previousSiblingElement)
-            return false;
+    // :empty is special because insertions and removals can affect the matching state of the parent element.
+    if (emptyStateWillChange())
+        invalidateForChangedElement(parentElement(), matchingHasSelectors, ChangedElementRelation::SelfOrDescendant, EmptyInvalidation::Yes);
 
-        if (!parentElement().childrenAffectedByLastChildRules())
-            return false;
-
-        if (m_childChange.isInsertion() && !m_childChange.previousSiblingElement->nextElementSibling())
-            return true;
-
-        return false;
-    };
-
-    if (parentElement().affectedByHasWithPositionalPseudoClass()) {
-        traverseRemainingExistingSiblings([&](auto& changedElement) {
-            invalidateForChangedElement(changedElement, matchingHasSelectors, ChangedElementRelation::Sibling);
-        });
-    } else {
-        if (firstChildStateWillStopMatching())
-            invalidateForChangedElement(*m_childChange.nextSiblingElement, matchingHasSelectors, ChangedElementRelation::Sibling);
-
-        if (lastChildStateWillStopMatching())
-            invalidateForChangedElement(*m_childChange.previousSiblingElement, matchingHasSelectors, ChangedElementRelation::Sibling);
-    }
+    invalidateForHasSiblings(matchingHasSelectors, MutationPhase::Before);
 }
 
 void ChildChangeInvalidation::invalidateForHasAfterMutation()
@@ -187,55 +241,24 @@ void ChildChangeInvalidation::invalidateForHasAfterMutation()
         invalidateForChangedElement(changedElement, matchingHasSelectors, ChangedElementRelation::SelfOrDescendant);
     });
 
-    // :empty is affected by text changes.
-    if (m_childChange.type == ContainerNode::ChildChange::Type::TextInserted && m_wasEmpty)
-        invalidateForChangedElement(parentElement(), matchingHasSelectors, ChangedElementRelation::SelfOrDescendant);
-
-    auto firstChildStateWillStartMatching = [&](Element* elementAfterChange) {
-        if (!elementAfterChange)
-            return false;
-
-        if (!parentElement().childrenAffectedByFirstChildRules())
-            return false;
-
-        if (!m_childChange.isInsertion() && !elementAfterChange->previousElementSibling())
-            return true;
-
-        return false;
+    auto emptyStateDidChange = [&] {
+        bool isEmpty = !parentElement().hasChildNodes();
+        return m_childChange.isInsertion() != isEmpty;
     };
 
-    auto lastChildStateWillStartMatching = [&](Element* elementBeforeChange) {
-        if (!elementBeforeChange)
-            return false;
+    // :empty is special because insertions and removals can affect the matching state of the parent element.
+    if (emptyStateDidChange())
+        invalidateForChangedElement(parentElement(), matchingHasSelectors, ChangedElementRelation::SelfOrDescendant, EmptyInvalidation::Yes);
 
-        if (!parentElement().childrenAffectedByLastChildRules())
-            return false;
-
-        if (!m_childChange.isInsertion() && !elementBeforeChange->nextElementSibling())
-            return true;
-
-        return false;
-    };
-
-    if (parentElement().affectedByHasWithPositionalPseudoClass()) {
-        traverseRemainingExistingSiblings([&](auto& changedElement) {
-            invalidateForChangedElement(changedElement, matchingHasSelectors, ChangedElementRelation::Sibling);
-        });
-    } else {
-        if (firstChildStateWillStartMatching(m_childChange.nextSiblingElement))
-            invalidateForChangedElement(*m_childChange.nextSiblingElement, matchingHasSelectors, ChangedElementRelation::Sibling);
-
-        if (lastChildStateWillStartMatching(m_childChange.previousSiblingElement))
-            invalidateForChangedElement(*m_childChange.previousSiblingElement, matchingHasSelectors, ChangedElementRelation::Sibling);
-    }
+    invalidateForHasSiblings(matchingHasSelectors, MutationPhase::After);
 }
 
 static bool NODELETE needsDescendantTraversal(const RuleFeatureSet& features)
 {
-    return features.usesMatchElement(MatchElement::HasNonSubject)
-        || features.usesMatchElement(MatchElement::HasScopeBreaking)
-        || features.usesMatchElement(MatchElement::HasDescendant)
-        || features.usesMatchElement(MatchElement::HasSiblingDescendant);
+    // With the bundled MatchElement representation, any :has() with hasRelation=Descendant or SiblingDescendant
+    // needs descendant traversal. Since we don't have per-value tracking for hasRelation,
+    // use the usesHasPseudoClass flag as a conservative check.
+    return features.usesHasPseudoClass;
 };
 
 template<typename Function>
@@ -285,19 +308,6 @@ void ChildChangeInvalidation::traverseAddedElements(Function&& function)
                 callFunctionOnInclusiveDescendants(*element);
         }
     }
-}
-
-template<typename Function>
-void ChildChangeInvalidation::traverseRemainingExistingSiblings(Function&& function)
-{
-    if (m_childChange.isInsertion() && m_childChange.type == ContainerNode::ChildChange::Type::AllChildrenReplaced)
-        return;
-
-    for (RefPtr child = m_childChange.previousSiblingElement; child; child = child->previousElementSibling())
-        function(*child);
-
-    for (RefPtr child = m_childChange.nextSiblingElement; child; child = child->nextElementSibling())
-        function(*child);
 }
 
 static void checkForEmptyStyleChange(Element& element)

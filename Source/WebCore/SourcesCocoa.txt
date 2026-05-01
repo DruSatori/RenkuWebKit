@@ -121,11 +121,6 @@ Modules/async-clipboard/mac/ClipboardImageReaderMac.mm @nonARC
 Modules/compression/cocoa/CompressionStreamEncoderCocoa.mm @nonARC
 Modules/compression/cocoa/DecompressionStreamDecoderCocoa.mm @nonARC
 Modules/mediastream/RTCRtpSFrameTransformerCocoa.cpp
-Modules/model-element/scenekit/SceneKitModel.mm @nonARC
-Modules/model-element/scenekit/SceneKitModelLoader.mm @nonARC
-Modules/model-element/scenekit/SceneKitModelLoaderClient.mm @nonARC
-Modules/model-element/scenekit/SceneKitModelLoaderUSD.mm @nonARC
-Modules/model-element/scenekit/SceneKitModelPlayer.mm @nonARC
 Modules/notifications/NotificationDataCocoa.mm @nonARC
 Modules/notifications/NotificationOptionsPayloadCocoa.mm @nonARC
 Modules/notifications/NotificationPayloadCocoa.mm @nonARC
@@ -213,7 +208,6 @@ editing/mac/TextUndoInsertionMarkupMac.mm @nonARC
 fileapi/FileCocoa.mm @nonARC
 history/mac/HistoryItemMac.mm @nonARC
 html/canvas/GPUCanvasContextCocoa.mm @nonARC
-html/canvas/UsdModelLoader.swift
 html/shadow/YouTubeEmbedShadowElement.cpp
 inspector/LegacyWebSocketInspectorInstrumentation.cpp
 inspector/mac/FrameDebuggerMac.mm @nonARC
@@ -456,6 +450,7 @@ platform/graphics/cocoa/AV1UtilitiesCocoa.mm @nonARC @no-unify
 platform/graphics/cocoa/AudioTrackPrivateWebM.cpp
 platform/graphics/cocoa/CMUtilities.mm @nonARC @no-unify
 platform/graphics/cocoa/ColorCocoa.mm @nonARC
+platform/graphics/cocoa/CVPixelBufferUtilities.cpp
 platform/graphics/cocoa/FloatRectCocoa.mm @nonARC
 platform/graphics/cocoa/FontCacheCocoa.mm @nonARC
 platform/graphics/cocoa/FontCacheCoreText.cpp
@@ -478,6 +473,8 @@ platform/graphics/cocoa/MediaPlayerCocoa.mm @nonARC
 platform/graphics/cocoa/MediaPlayerPrivateWebM.mm @nonARC @no-unify
 platform/graphics/cocoa/PlatformMediaEngineConfigurationFactoryCocoa.cpp
 platform/graphics/cocoa/PlatformTimeRangesCocoa.mm @nonARC @no-unify
+platform/graphics/cocoa/ShareableCVPixelBuffer.cpp
+platform/graphics/cocoa/ShareableCVPixelFormat.cpp
 platform/graphics/cocoa/SourceBufferParser.cpp
 platform/graphics/cocoa/SourceBufferParserWebM.cpp
 platform/graphics/cocoa/SystemFontDatabaseCocoa.mm @nonARC
@@ -585,7 +582,6 @@ platform/ios/PasteboardIOS.mm @nonARC
 platform/ios/PlatformEventFactoryIOS.mm @nonARC @no-unify
 platform/ios/PlatformPasteboardIOS.mm @nonARC
 platform/ios/PlatformScreenIOS.mm @nonARC
-platform/ios/PlaybackSessionInterfaceAVKit.mm @nonARC @no-unify
 platform/ios/PlaybackSessionInterfaceAVKitLegacy.mm @nonARC @no-unify
 platform/ios/PlaybackSessionInterfaceIOS.mm @nonARC @no-unify
 platform/ios/PlaybackSessionInterfaceTVOS.cpp
@@ -601,7 +597,6 @@ platform/ios/UIFoundationSoftLink.mm @nonARC
 platform/ios/UIViewControllerUtilities.mm @nonARC
 platform/ios/UserAgentIOS.mm @nonARC
 platform/ios/ValidationBubbleIOS.mm @nonARC
-platform/ios/VideoPresentationInterfaceAVKit.mm @nonARC @no-unify
 platform/ios/VideoPresentationInterfaceAVKitLegacy.mm @nonARC @no-unify
 platform/ios/VideoPresentationInterfaceIOS.mm @nonARC @no-unify
 platform/ios/VideoPresentationInterfaceTVOS.mm @nonARC

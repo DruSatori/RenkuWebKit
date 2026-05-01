@@ -50,15 +50,17 @@
 # - MC: (Metadata Counter) IPInt's metadata pointer. This records the corresponding position in generated metadata.
 # - WI: (Wasm Instance) pointer to the current JSWebAssemblyInstance object. This is used for accessing
 #       function-specific data (callee-save).
-# - PL: (Pointer to Locals) pointer to the address of local 0 in the current function. This is used for accessing
-#       locals quickly.
 # - MB: (Memory Base) pointer to the current Wasm memory base address (callee-save).
 # - BC: (Bounds Check) the size of the current Wasm memory region, for bounds checking (callee-save).
+#
+# Locals are accessed at a constant offset from CFR:
+#   local[i] = CFR - IPIntLocalsBaseOffset - i * LocalSize
 #
 # Finally, we provide four "sc" (safe for call) registers which are guaranteed to not overlap with argument
 # registers (sc0, sc1, sc2, sc3)
 
 const alignIPInt = constexpr JSC::IPInt::alignIPInt
+const alignAtomicIPInt = constexpr JSC::IPInt::alignAtomicIPInt
 const alignArgumInt = constexpr JSC::IPInt::alignArgumInt
 const alignUInt = constexpr JSC::IPInt::alignUInt
 const alignMInt = constexpr JSC::IPInt::alignMInt
@@ -66,7 +68,6 @@ const alignMInt = constexpr JSC::IPInt::alignMInt
 if ARM64 or ARM64E
     const PC = csr7
     const MC = csr6
-    const PL = t6
 
     # Wasm Pinned Registers
     const WI = csr0
@@ -80,7 +81,6 @@ if ARM64 or ARM64E
 elsif X86_64
     const PC = csr2
     const MC = csr1
-    const PL = t5
 
     # Wasm Pinned Registers
     const WI = csr0
@@ -94,7 +94,6 @@ elsif X86_64
 elsif RISCV64
     const PC = csr7
     const MC = csr6
-    const PL = csr10
 
     # Wasm Pinned Registers
     const WI = csr0
@@ -108,7 +107,6 @@ elsif RISCV64
 elsif ARMv7
     const PC = csr1
     const MC = t6
-    const PL = t7
 
     # Wasm Pinned Registers
     const WI = csr0
@@ -122,7 +120,6 @@ elsif ARMv7
 else
     const PC = invalidGPR
     const MC = invalidGPR
-    const PL = invalidGPR
 
     # Wasm Pinned Registers
     const WI = invalidGPR
@@ -169,6 +166,9 @@ const WasmToJSIPIntReturnPCSlot = constexpr Wasm::WasmToJSIPIntReturnPCSlot
 
 const IPIntCalleeSaveSpaceAsVirtualRegisters = constexpr Wasm::numberOfIPIntCalleeSaveRegisters + constexpr Wasm::numberOfIPIntInternalRegisters
 const IPIntCalleeSaveSpaceStackAligned = (IPIntCalleeSaveSpaceAsVirtualRegisters * SlotSize + StackAlignment - 1) & ~StackAlignmentMask
+
+# Offset from CFR to local[0]: local[i] = CFR - IPIntLocalsBaseOffset - i * LocalSize
+const IPIntLocalsBaseOffset = IPIntCalleeSaveSpaceStackAligned + LocalSize
 
 # Must match GPRInfo.h
 if X86_64
@@ -235,32 +235,112 @@ macro advanceMCByReg(amount)
     addp amount, MC
 end
 
-macro decodeLEBVarUInt32(offset, dst, scratch1, scratch2, scratch3, scratch4)
-    # if it's a single byte, fastpath it
-    const tempPC = scratch4
-    leap offset[PC], tempPC
-    loadb [tempPC], dst
-
-    bbb dst, 0x80, .fastpath
-    # otherwise, set up for second iteration
-    # next shift is 7
+macro decodeLEBVarUInt(dst, cursor, scratch1, scratch2)
+    loadb [cursor], dst
+    addp 1, cursor
+    bbb dst, 0x80, .done
+    andq 0x7f, dst
     move 7, scratch1
-    # take off high bit
-    subi 0x80, dst
     validateOpcodeConfig(scratch2)
 .loop:
-    addp 1, tempPC
-    loadb [tempPC], scratch2
-    # scratch3 = high bit 7
-    # leave scratch2 with low bits 6-0
-    move 0x80, scratch3
-    andi scratch2, scratch3
-    xori scratch3, scratch2
-    lshifti scratch1, scratch2
-    addi 7, scratch1
-    ori scratch2, dst
-    bbneq scratch3, 0, .loop
-.fastpath:
+    loadb [cursor], scratch2
+    addp 1, cursor
+    bbb scratch2, 0x80, .lastByte
+    andq 0x7f, scratch2
+    lshiftq scratch1, scratch2
+    orq scratch2, dst
+    addq 7, scratch1
+    jmp .loop
+.lastByte:
+    # bit 7 already 0, no AND needed
+    lshiftq scratch1, scratch2
+    orq scratch2, dst
+.done:
+end
+
+macro decodeLEBVarSInt32(dst, cursor, scratch1, scratch2)
+    loadb [cursor], dst
+    addp 1, cursor
+    bbb dst, 0x80, .singleByte
+    andq 0x7f, dst
+    move 7, scratch1
+    validateOpcodeConfig(scratch2)
+.loop:
+    loadb [cursor], scratch2
+    addp 1, cursor
+    bbb scratch2, 0x80, .lastByte
+    andq 0x7f, scratch2
+    lshiftq scratch1, scratch2
+    orq scratch2, dst
+    addq 7, scratch1
+    jmp .loop
+.lastByte:
+    # bit 7 already 0, no AND needed
+    # Check sign bit (0x40) BEFORE shifting
+    btiz scratch2, 0x40, .noSignExtend
+    lshiftq scratch1, scratch2
+    ori scratch2, dst # Ensure output is always upper zero-cleared.
+    addq 7, scratch1
+    # sign extend if shift < 32
+    bigteq scratch1, 32, .done
+    move -1, scratch2
+    lshiftq scratch1, scratch2
+    ori scratch2, dst # Ensure output is always upper zero-cleared.
+    jmp .done
+.noSignExtend:
+    lshiftq scratch1, scratch2
+    ori scratch2, dst # Ensure output is always upper zero-cleared.
+    jmp .done
+.singleByte:
+    lshifti 25, dst
+    rshifti 25, dst
+.done:
+end
+
+macro decodeLEBVarSInt64(dst, cursor, scratch1, scratch2)
+    loadb [cursor], dst
+    addp 1, cursor
+    bbb dst, 0x80, .singleByte
+    andq 0x7f, dst
+    move 7, scratch1
+    validateOpcodeConfig(scratch2)
+.loop:
+    loadb [cursor], scratch2
+    addp 1, cursor
+    bbb scratch2, 0x80, .lastByte
+    andq 0x7f, scratch2
+    lshiftq scratch1, scratch2
+    orq scratch2, dst
+    addq 7, scratch1
+    jmp .loop
+.lastByte:
+    # bit 7 already 0, no AND needed
+    # Check sign bit (0x40) BEFORE shifting
+    btiz scratch2, 0x40, .noSignExtend
+    lshiftq scratch1, scratch2
+    orq scratch2, dst
+    addq 7, scratch1
+    # sign extend if shift < 64
+    bigteq scratch1, 64, .done
+    move -1, scratch2
+    lshiftq scratch1, scratch2
+    orq scratch2, dst
+    jmp .done
+.noSignExtend:
+    lshiftq scratch1, scratch2
+    orq scratch2, dst
+    jmp .done
+.singleByte:
+    lshiftq 57, dst
+    rshiftq 57, dst
+.done:
+end
+
+macro skipLEB128(cursor, scratch)
+.loop:
+    loadb [cursor], scratch
+    addp 1, cursor
+    bbaeq scratch, 0x80, .loop
 end
 
 macro checkStackOverflow(callee, scratch)
@@ -306,12 +386,6 @@ macro instructionLabel(instrname)
     _ipint%instrname%:
 end
 
-macro slowPathLabel(instrname)
-    aligned _ipint%instrname%_slow_path_validate alignIPInt
-    _ipint%instrname%_slow_path_validate:
-    _ipint%instrname%_slow_path:
-end
-
 macro unimplementedInstruction(instrname)
     instructionLabel(instrname)
     validateOpcodeConfig(a0)
@@ -320,6 +394,31 @@ end
 
 macro reservedOpcode(opcode)
     unimplementedInstruction(_reserved_%opcode%)
+end
+
+macro atomicInstructionLabel(instrname)
+    aligned _ipint%instrname%_atomic_validate alignAtomicIPInt
+    _ipint%instrname%_atomic_validate:
+    _ipint%instrname%:
+end
+
+macro ipintAtomicOp(name, impl)
+    atomicInstructionLabel(name)
+
+    if TRACING
+        move cfr, a1
+        move PC, a2
+        move MC, a3
+        operationCall(macro() cCall4(_ipint_extern_trace) end)
+    end
+
+    impl()
+end
+
+macro reservedAtomicOpcode(opcode)
+    atomicInstructionLabel(_reserved_%opcode%)
+    validateOpcodeConfig(a0)
+    break
 end
 
 # ---------------------------------------
@@ -359,18 +458,14 @@ macro operationCall(fn)
     move wasmInstance, a0
     push PC, MC
     if ARM64 or ARM64E
-        push PL, ws0
-    elsif X86_64
-        push PL
-        # preserve 16 byte alignment.
-        subq MachineRegisterSize, sp
+        # Save ws0 with padding for 16-byte alignment (PC+MC=16, ws0+pad=16, total=32)
+        subp MachineRegisterSize * 2, sp
+        storep ws0, [sp]
     end
     fn()
     if ARM64 or ARM64E
-        pop ws0, PL
-    elsif X86_64
-        addq MachineRegisterSize, sp
-        pop PL
+        loadp [sp], ws0
+        addp MachineRegisterSize * 2, sp
     end
     pop MC, PC
 end
@@ -382,11 +477,8 @@ macro operationCallMayThrowImpl(fn, sizeOfExtraRegistersPreserved)
     move wasmInstance, a0
     push PC, MC
     if ARM64 or ARM64E
-        push PL, ws0
-    elsif X86_64
-        push PL
-        # preserve 16 byte alignment.
-        subq MachineRegisterSize, sp
+        # Save ws0 with padding for 16-byte alignment (PC+MC=16, ws0+ws0=16, total=32)
+        push ws0, ws0
     end
     fn()
     bpneq r1, (constexpr JSC::IPInt::SlowPathExceptionTag), .continuation
@@ -396,15 +488,15 @@ macro operationCallMayThrowImpl(fn, sizeOfExtraRegistersPreserved)
         move cfr, a1
         move sp, a2
         operationCall(macro() cCall3(_ipint_extern_handle_debugger_trap_if_needed) end)
+        addp sizeOfExtraRegistersPreserved + (4 * MachineRegisterSize), sp
+    elsif X86_64
+        addp sizeOfExtraRegistersPreserved + (2 * MachineRegisterSize), sp
     end
-    addp sizeOfExtraRegistersPreserved + (4 * MachineRegisterSize), sp
     jmp _wasm_throw_from_slow_path_trampoline
 .continuation:
     if ARM64 or ARM64E
-        pop ws0, PL
-    elsif X86_64
-        addq MachineRegisterSize, sp
-        pop PL
+        loadp [sp], ws0
+        addp MachineRegisterSize * 2, sp
     end
     pop MC, PC
 end
@@ -434,7 +526,7 @@ end
 
 # OSR
 macro ipintPrologueOSR(increment)
-if JIT
+if WEBASSEMBLY_BBQJIT
     loadp UnboxedWasmCalleeStackSlot[cfr], ws0
     baddis increment, Wasm::IPIntCallee::m_tierUpCounter + Wasm::IPIntTierUpCounter::m_counter[ws0], .continue
 
@@ -471,11 +563,11 @@ end
     if ARMv7
         break # FIXME: ipint support.
     end # ARMv7
-end # JIT
+end # WEBASSEMBLY_BBQJIT
 end
 
 macro ipintLoopOSR(increment)
-if JIT and not ARMv7
+if WEBASSEMBLY_BBQJIT and not ARMv7
     validateOpcodeConfig(ws0)
     loadp UnboxedWasmCalleeStackSlot[cfr], ws0
     baddis increment, Wasm::IPIntCallee::m_tierUpCounter + Wasm::IPIntTierUpCounter::m_counter[ws0], .continue
@@ -484,7 +576,7 @@ if JIT and not ARMv7
     move PC, a2
     # Add 1 to the index due to WTF::UncheckedKeyHashMap not supporting 0 as a key
     addq 1, a2
-    move PL, a3
+    move sp, a3
     operationCall(macro() cCall4(_ipint_extern_loop_osr) end)
     btpz r1, .recover
     restoreIPIntRegisters()
@@ -506,7 +598,7 @@ end
 end
 
 macro ipintEpilogueOSR(increment)
-if JIT and not ARMv7
+if WEBASSEMBLY_BBQJIT and not ARMv7
     loadp UnboxedWasmCalleeStackSlot[cfr], ws0
     baddis increment, Wasm::IPIntCallee::m_tierUpCounter + Wasm::IPIntTierUpCounter::m_counter[ws0], .continue
 
@@ -920,14 +1012,10 @@ if ASSERT_ENABLED
     clobberVolatileRegisters()
 end
 
-    # Restore SP
-    loadp Callee[cfr], ws0 # CalleeBits(JSToWasmCallee*)
-    unboxWasmCallee(ws0, ws1)
-
-    loadi Wasm::JSToWasmCallee::m_frameSize[ws0], ws1
-    subp cfr, ws1, ws1
-    move ws1, sp
-    subp constexpr Wasm::JSToWasmCallee::SpillStackSpaceAligned, sp
+    # Don't restore SP to original position, stack results live above calleeSP.
+    # After a tail call the callee's frame may differ, so derive from actual SP.
+    # Just allocate register spill space below the callee's actual SP.
+    subp constexpr Wasm::JSToWasmCallee::RegisterStackSpaceAligned, sp
 
 if ASSERT_ENABLED
     repeat(ws0, macro (i)
@@ -1181,9 +1269,9 @@ end
 
 macro handleDebuggerTrapIfNeeded()
     push PC, MC
-    push PL, ws0    # sp[0]=PL, sp[1]=ws0 (IPIntCallee*), sp[2]=PC, sp[3]=MC
+    push ws0, ws0   # sp[0]=ws0 (unused), sp[1]=ws0 (IPIntCallee*), sp[2]=PC, sp[3]=MC
     move cfr, a1
-    move sp, a2     # a2 = pointer to saved [PL, ws0, PC, MC]
+    move sp, a2     # a2 = pointer to saved [ws0, ws0, PC, MC]
     operationCall(macro() cCall3(_ipint_extern_handle_debugger_trap_if_needed) end)
     addp 4 * MachineRegisterSize, sp
 end
@@ -1232,7 +1320,7 @@ end)
 op(wasm_throw_from_fault_handler_trampoline_reg_instance, macro ()
     # enableWasmDebugger disables BBQ/OMG, so this trampoline is only
     # reached from IPInt when the debugger is active. The signal handler only patches
-    # the machine PC, so IPInt registers (PC, MC, PL, ws0, cfr) are still live.
+    # the machine PC, so IPInt registers (PC, MC, ws0, cfr) are still live.
     # Exception type comes from instance->m_exception; copy to CFR slot for handle_debugger_trap_if_needed.
     loadi JSWebAssemblyInstance::m_exception[wasmInstance], t0
     storei t0, ArgumentCountIncludingThis + PayloadOffset[cfr]
@@ -1287,7 +1375,6 @@ end
     operationCall(macro() cCall2(_ipint_extern_prepare_function_body) end)
     move r0, ws0
 
-    move sp, PL
     loadp Wasm::IPIntCallee::m_bytecode[ws0], PC
     loadp Wasm::IPIntCallee::m_metadata + VectorBufferOffset[ws0], MC
 
@@ -1336,18 +1423,9 @@ end
     loadp Wasm::IPIntCallee::m_metadata + VectorBufferOffset[ws0], t1
     addp t1, MC
 
-    # Recompute PL
-    if ARM64 or ARM64E
-        loadpairi Wasm::IPIntCallee::m_localSizeToAlloc[ws0], t0, t1
-    else
-        loadi Wasm::IPIntCallee::m_numRethrowSlotsToAlloc[ws0], t1
-        loadi Wasm::IPIntCallee::m_localSizeToAlloc[ws0], t0
-    end
-    addp t1, t0
-    mulp LocalSize, t0
-    addp IPIntCalleeSaveSpaceStackAligned, t0
-    subp cfr, t0, PL
-
+    # Recompute SP from catch metadata. [MC] contains localSizeToAlloc + stackValues.
+    # Add rethrowSlots to get the total frame size below callee-save space.
+    loadi Wasm::IPIntCallee::m_numRethrowSlotsToAlloc[ws0], t1
     loadi [MC], t0
     addp t1, t0
     mulp StackValueSize, t0
@@ -1370,8 +1448,7 @@ if WEBASSEMBLY and (ARM64 or ARM64E or X86_64)
 
     move cfr, a1
     move sp, a2
-    move PL, a3
-    operationCall(macro() cCall4(_ipint_extern_retrieve_and_clear_exception) end)
+    operationCall(macro() cCall3(_ipint_extern_retrieve_and_clear_exception) end)
 
     ipintReloadMemory()
     advanceMC(4)
@@ -1387,8 +1464,7 @@ if WEBASSEMBLY and (ARM64 or ARM64E or X86_64)
 
     move cfr, a1
     move 0, a2
-    move PL, a3
-    operationCall(macro() cCall4(_ipint_extern_retrieve_and_clear_exception) end)
+    operationCall(macro() cCall3(_ipint_extern_retrieve_and_clear_exception) end)
 
     ipintReloadMemory()
     advanceMC(4)
@@ -1406,8 +1482,7 @@ if WEBASSEMBLY and (ARM64 or ARM64E or X86_64 or ARMv7)
 
     move cfr, a1
     move sp, a2
-    move PL, a3
-    operationCall(macro() cCall4(_ipint_extern_retrieve_and_clear_exception) end)
+    operationCall(macro() cCall3(_ipint_extern_retrieve_and_clear_exception) end)
 
     ipintReloadMemory()
     advanceMC(4)
@@ -1425,8 +1500,7 @@ if WEBASSEMBLY and (ARM64 or ARM64E or X86_64 or ARMv7)
 
     move cfr, a1
     move sp, a2
-    move PL, a3
-    operationCall(macro() cCall4(_ipint_extern_retrieve_clear_and_push_exception_and_arguments) end)
+    operationCall(macro() cCall3(_ipint_extern_retrieve_clear_and_push_exception_and_arguments) end)
 
     ipintReloadMemory()
     advanceMC(4)
@@ -1444,8 +1518,7 @@ if WEBASSEMBLY and (ARM64 or ARM64E or X86_64 or ARMv7)
 
     move cfr, a1
     move 0, a2
-    move PL, a3
-    operationCall(macro() cCall4(_ipint_extern_retrieve_and_clear_exception) end)
+    operationCall(macro() cCall3(_ipint_extern_retrieve_and_clear_exception) end)
 
     ipintReloadMemory()
     advanceMC(4)
@@ -1463,8 +1536,7 @@ if WEBASSEMBLY and (ARM64 or ARM64E or X86_64 or ARMv7)
 
     move cfr, a1
     move sp, a2
-    move PL, a3
-    operationCall(macro() cCall4(_ipint_extern_retrieve_clear_and_push_exception) end)
+    operationCall(macro() cCall3(_ipint_extern_retrieve_clear_and_push_exception) end)
 
     ipintReloadMemory()
     advanceMC(4)
@@ -2509,6 +2581,32 @@ unimplementedInstruction(_simd_i32x4_trunc_sat_f64x2_s_zero)
 unimplementedInstruction(_simd_i32x4_trunc_sat_f64x2_u_zero)
 unimplementedInstruction(_simd_f64x2_convert_low_i32x4_s)
 unimplementedInstruction(_simd_f64x2_convert_low_i32x4_u)
+
+    ###################################
+    ## Relaxed SIMD instructions     ##
+    ## Opcodes 0x100 - 0x113         ##
+    ###################################
+
+unimplementedInstruction(_simd_i8x16_relaxed_swizzle)
+unimplementedInstruction(_simd_i32x4_relaxed_trunc_f32x4_s)
+unimplementedInstruction(_simd_i32x4_relaxed_trunc_f32x4_u)
+unimplementedInstruction(_simd_i32x4_relaxed_trunc_f64x2_s_zero)
+unimplementedInstruction(_simd_i32x4_relaxed_trunc_f64x2_u_zero)
+unimplementedInstruction(_simd_f32x4_relaxed_madd)
+unimplementedInstruction(_simd_f32x4_relaxed_nmadd)
+unimplementedInstruction(_simd_f64x2_relaxed_madd)
+unimplementedInstruction(_simd_f64x2_relaxed_nmadd)
+unimplementedInstruction(_simd_i8x16_relaxed_laneselect)
+unimplementedInstruction(_simd_i16x8_relaxed_laneselect)
+unimplementedInstruction(_simd_i32x4_relaxed_laneselect)
+unimplementedInstruction(_simd_i64x2_relaxed_laneselect)
+unimplementedInstruction(_simd_f32x4_relaxed_min)
+unimplementedInstruction(_simd_f32x4_relaxed_max)
+unimplementedInstruction(_simd_f64x2_relaxed_min)
+unimplementedInstruction(_simd_f64x2_relaxed_max)
+unimplementedInstruction(_simd_i16x8_relaxed_q15mulr_s)
+unimplementedInstruction(_simd_i16x8_relaxed_dot_i8x16_i7x16_s)
+unimplementedInstruction(_simd_i32x4_relaxed_dot_i8x16_i7x16_add_s)
 
     #########################
     ## Atomic instructions ##

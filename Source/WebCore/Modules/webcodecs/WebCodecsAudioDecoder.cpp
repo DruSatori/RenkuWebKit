@@ -31,6 +31,7 @@
 
 #include "ContextDestructionObserverInlines.h"
 #include "DOMException.h"
+#include "EventTargetInlines.h"
 #include "ExceptionOr.h"
 #include "JSDOMConvertDictionary.h"
 #include "JSDOMPromiseDeferred.h"
@@ -42,7 +43,6 @@
 #include "WebCodecsEncodedAudioChunk.h"
 #include "WebCodecsErrorCallback.h"
 #include "WebCodecsUtilities.h"
-
 #include <wtf/Scope.h>
 #include <wtf/TZoneMallocInlines.h>
 

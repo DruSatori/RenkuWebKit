@@ -27,6 +27,7 @@
 
 #include "Logging.h"
 #include "SessionState.h"
+#include "WebBackForwardListFrameItem.h"
 #include "WebBackForwardListItem.h"
 #include "WebBackForwardListMessages.h"
 #include "WebProcessProxy.h"
@@ -85,13 +86,19 @@ inline void callCompletionHandler(CompletionHandlers::WebBackForwardList::BackFo
 {
     (*fn)(WTF::move(items));
 }
-inline void callCompletionHandler(CompletionHandlers::WebBackForwardList::BackForwardItemAtIndexCompletionHandler& fn, WebKit::RefPtrFrameState&& state)
+inline void callCompletionHandler(CompletionHandlers::WebBackForwardList::BackForwardItemAtIndexForWebContentCompletionHandler& fn, WebKit::RefPtrFrameState&& state)
 {
     (*fn)(WTF::move(state));
 }
 inline bool filterSpecified(WebBackForwardListItemFilter& fn)
 {
     return bool(*fn);
+}
+
+// Workaround for rdar://168057355
+inline WebKit::FrameState* getFrameState(WebKit::WebBackForwardListFrameItem& item)
+{
+    return &item.frameState();
 }
 
 // Workarounds for rdar://171011011

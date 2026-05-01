@@ -78,21 +78,22 @@ static String signalStopString(int signo)
     return makeString('T', hex(signo, 2, WTF::Uppercase));
 }
 
-static inline StopReasonInfo stopReasonCodeToInfo(StopData::Code code)
+// Maps DebugState::Reason to GDB RSP T-packet signal and reason suffix.
+// Reference: https://sourceware.org/gdb/current/onlinedocs/gdb/Stop-Reply-Packets.html
+static inline StopReasonInfo stopReasonToInfo(const DebugState& state)
 {
-    switch (code) {
-    case StopData::Code::Stop:
+    RELEASE_ASSERT(state.stopReason.has_value());
+    switch (*state.stopReason) {
+    case DebugState::Reason::Interrupted:
         return { signalStopString(SIGSTOP), "signal"_s };
-    case StopData::Code::Trace:
-        return { signalStopString(SIGTRAP), "trace"_s };
-    case StopData::Code::Breakpoint:
+    case DebugState::Reason::Breakpoint:
         return { signalStopString(SIGTRAP), "breakpoint"_s };
-    case StopData::Code::Trap:
+    case DebugState::Reason::Step:
+        return { signalStopString(SIGTRAP), "trace"_s };
+    case DebugState::Reason::WasmTrap:
         return { signalStopString(SIGTRAP), "exception"_s };
-    default:
-        RELEASE_ASSERT_NOT_REACHED();
-        return { String(), "trace"_s };
     }
+    RELEASE_ASSERT_NOT_REACHED();
 }
 
 ExecutionHandler::ExecutionHandler(DebugServer& debugServer, ModuleManager& instanceManager)
@@ -111,12 +112,11 @@ void ExecutionHandler::stopTheWorld(VM& debuggee, StopTheWorldEvent event)
         Locker locker { m_lock };
 
         switch (event) {
-        case StopTheWorldEvent::StepIntoSiteReached:
+        case StopTheWorldEvent::WasmStepIntoSiteReached:
             RELEASE_ASSERT(Thread::currentSingleton().uid() == threadId(*m_debuggee));
             RELEASE_ASSERT(m_debuggee == info.targetVM && info.worldMode == VMManager::Mode::RunOne);
             break;
-        case StopTheWorldEvent::BreakpointHit:
-        case StopTheWorldEvent::TrapHit:
+        case StopTheWorldEvent::WasmProgramStop:
             RELEASE_ASSERT(info.worldMode != VMManager::Mode::Stopped);
             break;
         default:
@@ -134,30 +134,35 @@ void ExecutionHandler::stopTheWorld(VM& debuggee, StopTheWorldEvent event)
     VMManager::singleton().notifyVMStop(debuggee, event);
 }
 
-DebuggerTrapStatus ExecutionHandler::handleDebuggerTrapIfNeeded(CallFrame* callFrame, JSWebAssemblyInstance* instance, IPIntCallee* callee, uint8_t* pc, uint8_t* mc, IPInt::IPIntLocal* locals, IPInt::IPIntStackEntry* stack, Wasm::ExceptionType exceptionType)
+DebuggerTrapStatus ExecutionHandler::handleDebuggerTrapIfNeeded(CallFrame* callFrame, JSWebAssemblyInstance* instance, IPIntCallee* callee, uint8_t* pc, uint8_t* mc, IPInt::IPIntStackEntry* stack, Wasm::ExceptionType exceptionType)
 {
     VM& debuggee = instance->vm();
     if (exceptionType == Wasm::ExceptionType::Unreachable && hasBreakpoints()) {
         VirtualAddress address = VirtualAddress::toVirtual(instance, callee->functionIndex(), pc);
         if (auto* breakpoint = m_breakpointManager->findBreakpoint(address)) {
-            debuggee.debugState()->setBreakpointStopData(breakpoint->type, address, breakpoint->originalBytecode, pc, mc, locals, stack, callee, instance, callFrame);
+            debuggee.debugState()->setBreakpointStopData(breakpoint->type, address, breakpoint->originalBytecode, pc, mc, stack, callee, instance, callFrame);
             dataLogLnIf(Options::verboseWasmDebugger(), "[Code][handleDebuggerTrapIfNeeded] Breakpoint at ", *breakpoint, " with ", *debuggee.debugState()->stopData);
-            stopTheWorld(debuggee, StopTheWorldEvent::BreakpointHit);
+            stopTheWorld(debuggee, StopTheWorldEvent::WasmProgramStop);
             return DebuggerTrapStatus::ResolvedByDebugger; // Don't throw; resume execution at this breakpoint
         }
     }
 
-    if (!isTrapHandlingEnabled())
+    if (!m_debugServer.isDebuggerReady())
         return DebuggerTrapStatus::NotResolvedByDebugger; // Throw; no debugger connected
 
     if (exceptionType == Wasm::ExceptionType::StackOverflow || exceptionType == Wasm::ExceptionType::Termination) {
-        RELEASE_ASSERT(debuggee.debugState()->atPrologue());
-        debuggee.debugState()->stopData->code = StopData::Code::Trap;
+        // Prologue trap: pc/mc/stack are caller's, not the overflowing function's.
+        // handleTrapsIfNeeded() may have already processed a NeedStopTheWorld trap,
+        // serving a debugger stop and clearing stopData via clearStop(); re-establish
+        // prologue context if needed.
+        if (!debuggee.debugState()->stopData)
+            debuggee.debugState()->setPrologueStopData(instance, callee, callFrame);
+        debuggee.debugState()->stopReason = DebugState::Reason::WasmTrap;
         debuggee.debugState()->stopData->wasmTrapType = exceptionType;
     } else
-        debuggee.debugState()->setTrapStopData(callee, instance, callFrame, pc, mc, locals, stack, exceptionType);
+        debuggee.debugState()->setTrapStopData(callee, instance, callFrame, pc, mc, stack, exceptionType);
     dataLogLnIf(Options::verboseWasmDebugger(), "[Code][handleDebuggerTrapIfNeeded] Wasm trap at ", *debuggee.debugState()->stopData);
-    stopTheWorld(debuggee, StopTheWorldEvent::TrapHit);
+    stopTheWorld(debuggee, StopTheWorldEvent::WasmProgramStop);
     return DebuggerTrapStatus::NotResolvedByDebugger; // Throw; trap was reported, now propagate it
 }
 
@@ -183,15 +188,19 @@ ExecutionHandler::ResumeMode ExecutionHandler::stopCode(Locker<Lock>& locker, St
     case StopTheWorldEvent::VMCreated:
     case StopTheWorldEvent::VMActivated:
         RELEASE_ASSERT(m_debuggerState == DebuggerState::InterruptRequested || m_debuggerState == DebuggerState::SwitchRequested);
-        notifyDebuggerOfStop();
-        break;
-    case StopTheWorldEvent::BreakpointHit:
-    case StopTheWorldEvent::TrapHit:
-        RELEASE_ASSERT(m_debuggerState == DebuggerState::StepRequested || m_debuggerState == DebuggerState::ContinueRequested || m_debuggerState == DebuggerState::SwitchRequested);
         m_breakpointManager->clearAllOneTimeBreakpoints();
         notifyDebuggerOfStop();
         break;
-    case StopTheWorldEvent::StepIntoSiteReached:
+    case StopTheWorldEvent::WasmProgramStop:
+        RELEASE_ASSERT(m_debuggerState == DebuggerState::StepRequested || m_debuggerState == DebuggerState::ContinueRequested || m_debuggerState == DebuggerState::SwitchRequested);
+        // FIXME: For module-load stops (isNewModuleLoad), step breakpoints should be preserved
+        // so the in-progress step can complete after LLDB resumes. Clearing them here silently
+        // cancels any active step. This also affects future LLDB expression evaluation, which can
+        // trigger module loads internally and should not interrupt a step.
+        m_breakpointManager->clearAllOneTimeBreakpoints();
+        notifyDebuggerOfStop();
+        break;
+    case StopTheWorldEvent::WasmStepIntoSiteReached:
         RELEASE_ASSERT(m_debuggerState == DebuggerState::StepRequested);
         m_debuggerContinue.notifyOne(); // Notify that breakpoint is set.
         break;
@@ -239,8 +248,8 @@ StopTheWorldStatus ExecutionHandler::handleStopTheWorld(VM& debuggee, StopTheWor
         return STW_RESUME_ALL();
     case ExecutionHandler::ResumeMode::Switch:
         RELEASE_ASSERT(m_debuggee != &debuggee);
-        RELEASE_ASSERT(debuggee.debugState()->isStopped());
-        RELEASE_ASSERT(m_debuggee->debugState()->isStopped());
+        RELEASE_ASSERT(debuggee.debugState()->isStopped);
+        RELEASE_ASSERT(m_debuggee->debugState()->isStopped);
         return STW_CONTEXT_SWITCH(m_debuggee);
     }
     RELEASE_ASSERT_NOT_REACHED();
@@ -258,7 +267,7 @@ void ExecutionHandler::selectDebuggeeIfNeeded(VM& fallbackVM) WTF_REQUIRES_LOCK(
     VM* selectedVM = nullptr;
     VMManager::forEachVM([&](VM& vm) {
         auto* debugState = vm.debugState();
-        if (vm.debugState()->isStopped() && debugState->atPrologue()) {
+        if (vm.debugState()->isStopped && debugState->isStoppedAtPrologue()) {
             selectedVM = &vm;
             return IterationStatus::Done;
         }
@@ -275,7 +284,7 @@ StopTheWorldStatus wasmDebuggerOnStopCallback(VM& debuggee, StopTheWorldEvent ev
 {
     dataLogLnIf(Options::verboseWasmDebugger(), "[STW] Callback invoked with event:", event);
     auto& server = DebugServer::singleton();
-    if (!server.isConnected()) {
+    if (!server.hasDebugger()) {
         dataLogLnIf(Options::verboseWasmDebugger(), "[STW] Not connected, resuming all");
         return STW_RESUME_ALL();
     }
@@ -299,7 +308,7 @@ void ExecutionHandler::handlePostResume()
 void wasmDebuggerOnResumeCallback()
 {
     auto& server = DebugServer::singleton();
-    if (!server.isConnected()) {
+    if (!server.hasDebugger()) {
         dataLogLnIf(Options::verboseWasmDebugger(), "[STW][PostResume] Not connected, resuming all");
         return;
     }
@@ -318,7 +327,7 @@ void ExecutionHandler::resumeImpl(Locker<Lock>& locker)
     RELEASE_ASSERT(Thread::currentSingleton().uid() == debugServerThreadId());
     dataLogLnIf(Options::verboseWasmDebugger(), "[Debugger][Continue] Start");
 
-    RELEASE_ASSERT(debuggeeState()->isStopped());
+    RELEASE_ASSERT(debuggeeState()->isStopped);
     m_debuggerState = DebuggerState::ContinueRequested;
     m_debuggeeContinue.notifyOne(); // Notify debuggee VM with resume all command.
 
@@ -328,11 +337,17 @@ void ExecutionHandler::resumeImpl(Locker<Lock>& locker)
     dataLogLnIf(Options::verboseWasmDebugger(), "[Debugger][Continue] Confirmed that code is running...");
 }
 
+void ExecutionHandler::notifyDebuggerOfNewModule(VM& vm)
+{
+    vm.debugState()->isNewModuleLoad = true;
+    stopTheWorld(vm, StopTheWorldEvent::WasmProgramStop);
+}
+
 static inline VM* findVM(uint64_t threadId)
 {
     VM* result = nullptr;
     VMManager::forEachVM([&](VM& vm) {
-        if (vm.debugState()->isStopped() && threadId == ExecutionHandler::threadId(vm)) {
+        if (vm.debugState()->isStopped && threadId == ExecutionHandler::threadId(vm)) {
             result = &vm;
             return IterationStatus::Done;
         }
@@ -353,14 +368,14 @@ void ExecutionHandler::switchTarget(uint64_t threadId)
     if (m_debuggee == newDebuggee)
         return;
 
-    RELEASE_ASSERT(debuggeeState()->isStopped());
+    RELEASE_ASSERT(debuggeeState()->isStopped);
     m_debuggee = newDebuggee;
     m_debuggerState = DebuggerState::SwitchRequested;
     m_debuggeeContinue.notifyOne(); // Notify to switch VM context.
 
     dataLogLnIf(Options::verboseWasmDebugger(), "[Code][SwitchVM] Notified code to continue and switch VM, waiting...");
     m_debuggerContinue.wait(locker); // Wait for new debuggee VM to stop.
-    RELEASE_ASSERT(debuggeeState()->isStopped());
+    RELEASE_ASSERT(debuggeeState()->isStopped);
     dataLogLnIf(Options::verboseWasmDebugger(), "[Code][SwitchVM] Code is stopped");
 }
 
@@ -377,7 +392,7 @@ void ExecutionHandler::interrupt()
     // Our WebKit implementation handles each interrupt request by activating StopWorld via VM traps.
 
     {
-        RELEASE_ASSERT(!m_debuggee || debuggeeState()->isRunning());
+        RELEASE_ASSERT(!m_debuggee || !debuggeeState()->isStopped);
         m_debuggerState = DebuggerState::InterruptRequested;
         dataLogLnIf(Options::verboseWasmDebugger(), "[Debugger][Interrupt] Calling VMManager::requestStopAll()...");
         VMManager::singleton().requestStopAll(VMManager::StopReason::WasmDebugger);
@@ -397,19 +412,18 @@ void ExecutionHandler::step()
 
     Locker locker { m_lock };
     auto* state = debuggeeState();
-    RELEASE_ASSERT(m_debuggerState == DebuggerState::Replied && state->isStopped());
+    RELEASE_ASSERT(m_debuggerState == DebuggerState::Replied && state->isStopped);
 
     bool resumeAll = false;
-    if (state->atSystemCall() || state->isWasmTrap()) {
+    if (state->isStoppedAtSystemCall() || state->isStoppedDueToWasmTrap()) {
         // There is no valid next WASM instruction to step to in either case.
         // For traps (including StackOverflow at prologue), execution unwinds back to JS —
         // resuming all is the right behavior.
         resumeAll = true;
-    }
-    else if (state->atBreakpoint())
+    } else if (state->isStoppedAtBytecode())
         resumeAll = stepAtBreakpoint(locker, state);
     else {
-        RELEASE_ASSERT(state->atPrologue());
+        RELEASE_ASSERT(state->isStoppedAtPrologue());
         setBreakpointAtEntry(state->stopData->instance, state->stopData->callee.get(), Breakpoint::Type::Step);
     }
 
@@ -430,7 +444,7 @@ void ExecutionHandler::step()
 
 bool ExecutionHandler::stepAtBreakpoint(Locker<Lock>& locker, DebugState* state)
 {
-    RELEASE_ASSERT(state->atBreakpoint());
+    RELEASE_ASSERT(state->isStoppedAtBytecode());
     auto& stopData = *state->stopData;
     dataLogLnIf(Options::verboseWasmDebugger(), "[Debugger][Step] Start with ", stopData);
 
@@ -530,8 +544,7 @@ void ExecutionHandler::setStepIntoBreakpointForCall(VM& callerVM, CalleeBits box
         dataLogLnIf(Options::verboseWasmDebugger(), "[Code][StepIntoEvent] Start for call");
         RELEASE_ASSERT(m_debuggerState == DebuggerState::StepRequested);
 
-        if (!calleeInstance)
-            return;
+        RELEASE_ASSERT(calleeInstance);
         if (!boxedCallee.isNativeCallee())
             return;
         RefPtr wasmCallee = downcast<Wasm::Callee>(boxedCallee.asNativeCallee());
@@ -544,7 +557,7 @@ void ExecutionHandler::setStepIntoBreakpointForCall(VM& callerVM, CalleeBits box
         setBreakpointAtEntry(calleeInstance, downcast<IPIntCallee>(wasmCallee.get()), Breakpoint::Type::Step);
     }();
 
-    stopTheWorld(callerVM, StopTheWorldEvent::StepIntoSiteReached);
+    stopTheWorld(callerVM, StopTheWorldEvent::WasmStepIntoSiteReached);
 }
 
 void ExecutionHandler::setStepIntoBreakpointForThrow(VM& throwVM)
@@ -587,7 +600,7 @@ void ExecutionHandler::setStepIntoBreakpointForThrow(VM& throwVM)
         setBreakpointAtPC(catchInstance, catchCallee->functionIndex(), Breakpoint::Type::Step, handlerPC);
     }();
 
-    stopTheWorld(throwVM, StopTheWorldEvent::StepIntoSiteReached);
+    stopTheWorld(throwVM, StopTheWorldEvent::WasmStepIntoSiteReached);
 }
 
 void ExecutionHandler::setBreakpointAtEntry(JSWebAssemblyInstance* instance, IPIntCallee* callee, Breakpoint::Type type)
@@ -714,7 +727,7 @@ void ExecutionHandler::handleThreadStopInfo(StringView packet)
 
 static uint64_t NODELETE getStopPC(const DebugState& state)
 {
-    if (state.atSystemCall())
+    if (state.isStoppedAtSystemCall())
         return VirtualAddress(VirtualAddress::INVALID_BASE).value();
     RELEASE_ASSERT(state.stopData);
     return state.stopData->address;
@@ -723,12 +736,12 @@ static uint64_t NODELETE getStopPC(const DebugState& state)
 static String getThreadName(const DebugState& state, uint64_t threadId)
 {
     StringView stateName;
-    if (state.atPrologue())
+    if (state.isStoppedAtPrologue())
         stateName = "wasm-prologue"_s;
-    else if (state.atBreakpoint() || state.isWasmTrap())
+    else if (state.isStoppedAtBytecode())
         stateName = "wasm-call"_s;
     else {
-        RELEASE_ASSERT(state.atSystemCall());
+        RELEASE_ASSERT(state.isStoppedAtSystemCall());
         stateName = "system-call"_s;
     }
     return makeString(stateName, " tid:0x"_s, hex(threadId, Lowercase));
@@ -741,23 +754,6 @@ struct ThreadInfo {
     StringView stopReason;
 };
 
-static Vector<ThreadInfo> collectAllStoppedThreads()
-{
-    Vector<ThreadInfo> threads;
-    VMManager::forEachVM([&](VM& vm) {
-        auto* state = vm.debugState();
-        if (!state->isStopped())
-            return IterationStatus::Continue;
-
-        uint64_t threadId = ExecutionHandler::threadId(vm);
-        StopData::Code code = state->atSystemCall() ? StopData::Code::Stop : state->stopData->code;
-        auto stopInfo = stopReasonCodeToInfo(code);
-        threads.append({ threadId, getStopPC(*state), getThreadName(*state, threadId), stopInfo.reasonSuffix });
-        return IterationStatus::Continue;
-    });
-    return threads;
-}
-
 void ExecutionHandler::sendStopReply(AbstractLocker& locker) WTF_REQUIRES_LOCK(m_lock)
 {
     sendStopReplyForThread(locker, threadId(*m_debuggee));
@@ -766,21 +762,43 @@ void ExecutionHandler::sendStopReply(AbstractLocker& locker) WTF_REQUIRES_LOCK(m
 void ExecutionHandler::sendStopReplyForThread(AbstractLocker& locker, uint64_t threadId) WTF_REQUIRES_LOCK(m_lock)
 {
     VM* vm = findVM(threadId);
-    DebugState* state = vm->debugState();
-    if (!vm || !state) {
+    if (!vm) {
         dataLogLnIf(Options::verboseWasmDebugger(), "[Debugger] sendStopReplyForThread: thread ", threadId, " not found");
         sendErrorReply(ProtocolError::InvalidAddress);
         return;
     }
 
-    RELEASE_ASSERT(state->isStopped());
+    DebugState* state = vm->debugState();
+    if (!state) {
+        dataLogLnIf(Options::verboseWasmDebugger(), "[Debugger] sendStopReplyForThread: thread ", threadId, " not found");
+        sendErrorReply(ProtocolError::InvalidAddress);
+        return;
+    }
 
-    // Gather information for the target thread
-    Vector<ThreadInfo> allThreads = collectAllStoppedThreads();
+    RELEASE_ASSERT(state->isStopped);
 
-    // FIXME: Report different stop reasons for active vs passive threads (currently all use same code).
-    StopData::Code code = state->atSystemCall() ? StopData::Code::Stop : state->stopData->code;
-    auto stopInfo = stopReasonCodeToInfo(code);
+    // Collect all stopped threads; swap event thread to index 0 so thread-pcs[i] aligns with threads[i].
+    Vector<ThreadInfo> allThreads;
+    VMManager::forEachVM([&](VM& vm) {
+        auto* state = vm.debugState();
+        if (!state->isStopped)
+            return IterationStatus::Continue;
+        uint64_t tid = ExecutionHandler::threadId(vm);
+        allThreads.append({ tid, getStopPC(*state), getThreadName(*state, tid), stopReasonToInfo(*state).reasonSuffix });
+        if (tid == threadId)
+            std::swap(allThreads[0], allThreads.last());
+        return IterationStatus::Continue;
+    });
+
+    // A "passive thread" is a VM that was collaterally stopped when the world was halted (its
+    // stopReason set to Interrupted by setStopped()), as opposed to the debuggee thread that
+    // actually triggered the stop event (breakpoint/step/trap/interrupt/new-module-load).
+    // Passive threads get signal 0 so LLDB's ShouldSelect() returns false for them, allowing
+    // the event thread to win thread selection in HandleProcessStateChangedEvent.
+    bool isPassiveThread = state->stopReason == DebugState::Reason::Interrupted && m_debuggee && threadId != ExecutionHandler::threadId(*m_debuggee);
+    auto stopInfo = isPassiveThread
+        ? StopReasonInfo { signalStopString(0), "signal"_s }
+        : stopReasonToInfo(*state);
 
     // Build packet with target thread
     StringBuilder reply;
@@ -809,9 +827,33 @@ void ExecutionHandler::sendStopReplyForThread(AbstractLocker& locker, uint64_t t
     reply.append("00:"_s, toNativeEndianHex(getStopPC(*state)), ';');
     reply.append("reason:"_s, stopInfo.reasonSuffix, ';');
 
-    // For trap stops, include a hex-encoded description matching WAMR convention so LLDB
-    // can display the trap reason to the user.
-    if (code == StopData::Code::Trap) {
+    // Append library:; to prompt LLDB to re-query qXfer:libraries:read when there are pending
+    // library changes: (1) new-module-load stop, (2) piggybacked on any natural stop when a module
+    // was loaded but no dedicated stop fired yet, (3) module removal via unregisterModule().
+    // Gated on isDebuggerReady() to avoid sending library:; in the ? reply before the initial
+    // qXfer:libraries:read handshake completes.
+    if (m_moduleManager.needsLibraryRequery() && m_debugServer.isDebuggerReady()) {
+        reply.append("library:;"_s);
+        // Include a human-readable description only for dedicated new-module-load stops.
+        if (state->isNewModuleLoad) {
+            RELEASE_ASSERT(state->isStoppedAtSystemCall());
+            reply.append("description:"_s);
+            StringBuilder description;
+            description.append("loaded new wasm module with ids: "_s);
+            auto ids = m_moduleManager.unnotifiedModuleIds();
+            for (size_t i = 0; i < ids.size(); ++i) {
+                if (i)
+                    description.append(", "_s);
+                description.append(ids[i]);
+            }
+            for (UChar c : StringView(description.toString()).codeUnits())
+                reply.append(hex(static_cast<uint8_t>(c), 2, Lowercase));
+            reply.append(';');
+        }
+    }
+
+    // For trap stops, include a hex-encoded description so LLDB can display the trap reason.
+    if (state->isStoppedDueToWasmTrap()) {
         reply.append("description:"_s);
         for (UChar c : StringView(Wasm::errorMessageForExceptionType(*state->stopData->wasmTrapType)).codeUnits())
             reply.append(hex(static_cast<uint8_t>(c), 2, Lowercase));
@@ -863,12 +905,14 @@ void ExecutionHandler::reset()
     Locker locker { m_lock };
     dataLogLnIf(Options::verboseWasmDebugger(), "[Debugger] Handling client disconnection in ExecutionHandler");
 
-    if (m_debuggee && debuggeeState()->isStopped())
+    // Clear before resuming: resumeImpl() transiently releases m_lock, and the
+    // VM must not re-hit a breakpoint in that window.
+    m_breakpointManager->clearAllBreakpoints();
+
+    if (m_debuggee && debuggeeState()->isStopped)
         resumeImpl(locker);
 
-    m_breakpointManager->clearAllBreakpoints();
     m_debuggerState = DebuggerState::Replied;
-    setTrapHandlingEnabled(false);
     takeAwaitingResumeNotification();
     m_debuggee = nullptr;
 }
@@ -885,7 +929,7 @@ uint64_t ExecutionHandler::threadId(const VM& vm)
 
 DebugState* ExecutionHandler::debuggeeState() const { return m_debuggee->debugState(); }
 
-DebugState* ExecutionHandler::debuggeeStateSafe() const
+DebugState* ExecutionHandler::debuggeeStateForTest() const
 {
     Locker locker { m_lock };
     RELEASE_ASSERT(m_debuggee);
@@ -911,7 +955,7 @@ String ExecutionHandler::callStackStringFor(uint64_t threadId)
     }
 
     auto* state = targetVM->debugState();
-    RELEASE_ASSERT(state->isStopped());
+    RELEASE_ASSERT(state->isStopped);
 
     if (state->stopData) {
         auto& stopData = *state->stopData;

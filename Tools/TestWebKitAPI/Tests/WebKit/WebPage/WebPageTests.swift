@@ -21,19 +21,19 @@
 // ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF
 // THE POSSIBILITY OF SUCH DAMAGE.
 
-// FIXME: Remove !SWIFT_WEBKIT_TOOLCHAIN once Swift toolchain is fixed (see webkit.org/b/307344).
-#if ENABLE_SWIFTUI && canImport(Testing) && compiler(>=6.2) && !SWIFT_WEBKIT_TOOLCHAIN
+#if ENABLE_SWIFTUI
 
 import SwiftUI
 import Observation
 import Testing
 @_spi(Private) @_spi(Testing) import WebKit
 @_spi(Private) import _WebKit_SwiftUI
+private import TestWebKitAPILibrary
 
 // MARK: Supporting test types
 
 @MainActor
-fileprivate class TestNavigationDecider: WebPage.NavigationDeciding {
+private class TestNavigationDecider: WebPage.NavigationDeciding {
     init() {
         (self.navigationActionStream, self.navigationActionContinuation) = AsyncStream.makeStream(of: WebPage.NavigationAction.self)
         (self.navigationResponseStream, self.navigationResponseContinuation) = AsyncStream.makeStream(of: WebPage.NavigationResponse.self)
@@ -47,7 +47,10 @@ fileprivate class TestNavigationDecider: WebPage.NavigationDeciding {
 
     var preferencesMutation: (inout WebPage.NavigationPreferences) -> Void = { _ in }
 
-    func decidePolicy(for action: WebPage.NavigationAction, preferences: inout WebPage.NavigationPreferences) async -> WKNavigationActionPolicy {
+    func decidePolicy(
+        for action: WebPage.NavigationAction,
+        preferences: inout WebPage.NavigationPreferences
+    ) async -> WKNavigationActionPolicy {
         preferencesMutation(&preferences)
 
         navigationActionContinuation.yield(action)
@@ -69,13 +72,13 @@ struct WebPageTests {
         let page = WebPage()
 
         let html = """
-        <html>
-        <head>
-            <title>Title</title>
-        </head>
-        <body></body>
-        </html>
-        """
+            <html>
+            <head>
+                <title>Title</title>
+            </head>
+            <body></body>
+            </html>
+            """
 
         #expect(page.url == nil)
         #expect(page.title == "")
@@ -136,4 +139,4 @@ struct WebPageTests {
     }
 }
 
-#endif
+#endif // ENABLE_SWIFTUI

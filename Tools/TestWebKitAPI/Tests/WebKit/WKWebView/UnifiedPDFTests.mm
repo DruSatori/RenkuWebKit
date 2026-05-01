@@ -206,7 +206,7 @@ TEST_F(UnifiedPDFWithKeyboardScrolling, DisplayModeTransitionLandingPage)
 
 UNIFIED_PDF_TEST(CopyEditingCommandOnEmptySelectionShouldNotCrash)
 {
-    auto webView = adoptNS([[TestWKWebView alloc] initWithFrame:CGRectMake(0, 0, 600, 600) configuration:configurationForWebViewTestingUnifiedPDF().get() addToWindow:YES]);
+    RetainPtr webView = adoptNS([[TestWKWebView alloc] initWithFrame:CGRectMake(0, 0, 600, 600) configuration:configurationForWebViewTestingUnifiedPDF().get() addToWindow:YES]);
     [webView setForceWindowToBecomeKey:YES];
 
     RetainPtr request = [NSURLRequest requestWithURL:[NSBundle.test_resourcesBundle URLForResource:@"multiple-pages" withExtension:@"pdf"]];
@@ -300,7 +300,7 @@ UNIFIED_PDF_TEST(PrintSize)
             mimeType = @"application/pdf";
             data = [NSData dataWithContentsOfURL:[NSBundle.test_resourcesBundle URLForResource:@"test_print" withExtension:@"pdf"]];
         }
-        auto response = adoptNS([[NSURLResponse alloc] initWithURL:url MIMEType:mimeType expectedContentLength:data.length textEncodingName:nil]);
+        RetainPtr response = adoptNS([[NSURLResponse alloc] initWithURL:url MIMEType:mimeType expectedContentLength:data.length textEncodingName:nil]);
         [task didReceiveResponse:response.get()];
         [task didReceiveData:data];
         [task didFinish];
@@ -410,6 +410,43 @@ UNIFIED_PDF_TEST(TextAnnotationBackgroundColorDoesNotAdaptToColorScheme)
     RetainPtr darkModeColor = evaluateAnnotationBackgroundColor();
 
     EXPECT_WK_STREQ(lightModeColor, darkModeColor);
+}
+
+UNIFIED_PDF_TEST(SelectionHighlightColorDoesNotAdaptToColorScheme)
+{
+    RetainPtr webView = adoptNS([[TestWKWebView alloc] initWithFrame:CGRectMake(0, 0, 600, 600) configuration:configurationForWebViewTestingUnifiedPDF().get() addToWindow:YES]);
+    [webView synchronouslyLoadRequest:[NSURLRequest requestWithURL:[NSBundle.test_resourcesBundle URLForResource:@"test" withExtension:@"pdf"]]];
+    [[webView window] makeFirstResponder:webView.get()];
+    [[webView window] makeKeyAndOrderFront:nil];
+    [[webView window] orderFrontRegardless];
+
+    CGRect webViewBounds = [webView bounds];
+    auto webViewWidth = CGRectGetWidth(webViewBounds);
+    auto webViewHeight = CGRectGetHeight(webViewBounds);
+
+    // We sample the inner 20% of the web view since
+    // the plugin background does adapt to color scheme.
+    CGRect snapshotRect = CGRectMake(webViewWidth * .4, webViewHeight * .4, webViewWidth * .2, webViewHeight * .2);
+
+    [webView forceLightMode];
+    [webView waitForNextPresentationUpdate];
+
+    [webView sendClickAtPoint:NSMakePoint(100, 100)];
+    [webView selectAll:nil];
+    [webView waitForNextPresentationUpdate];
+    auto lightModeColors = [webView sampleColorsInRect:snapshotRect];
+
+    [webView sendClickAtPoint:NSMakePoint(50, 50)];
+    [webView waitForNextPresentationUpdate];
+    [webView forceDarkMode];
+    [webView waitForNextPresentationUpdate];
+
+    [webView sendClickAtPoint:NSMakePoint(100, 100)];
+    [webView selectAll:nil];
+    [webView waitForNextPresentationUpdate];
+    auto darkModeColors = [webView sampleColorsInRect:snapshotRect];
+
+    EXPECT_EQ(lightModeColors, darkModeColors);
 }
 
 #endif // PLATFORM(MAC)
@@ -1445,6 +1482,46 @@ UNIFIED_PDF_TEST(BackgroundDoesNotAdaptToColorSchemeOnEmbeddedDocuments)
     EXPECT_TRUE(CGColorEqualToColor(finalBackgroundColor.get(), initialBackgroundColor.get()));
 }
 #endif
+
+static RetainPtr<NSString> pluginScrollingNodeSubstring(NSString *tree)
+{
+    NSRange range = [tree rangeOfString:@"(Plugin scrolling node"];
+    if (range.location == NSNotFound)
+        return @"";
+    return [tree substringFromIndex:range.location];
+}
+
+UNIFIED_PDF_TEST(MainFramePDFScrollbarAdaptsToDarkMode)
+{
+    RetainPtr webView = adoptNS([[TestWKWebView alloc] initWithFrame:CGRectMake(0, 0, 600, 600) configuration:configurationForWebViewTestingUnifiedPDF().get()]);
+    [webView synchronouslyLoadRequest:[NSURLRequest requestWithURL:[NSBundle.test_resourcesBundle URLForResource:@"multiple-pages" withExtension:@"pdf"]]];
+    [webView waitForNextPresentationUpdate];
+
+    [webView forceLightMode];
+    [webView waitForNextPresentationUpdate];
+
+    RetainPtr lightModeTree = pluginScrollingNodeSubstring([webView stringByEvaluatingJavaScript:@"internals.scrollingStateTreeAsText()"]);
+    EXPECT_FALSE([lightModeTree containsString:@"uses dark appearance for scrollbars"]);
+
+    [webView forceDarkMode];
+    [webView waitForNextPresentationUpdate];
+
+    RetainPtr darkModeTree = pluginScrollingNodeSubstring([webView stringByEvaluatingJavaScript:@"internals.scrollingStateTreeAsText()"]);
+    EXPECT_TRUE([darkModeTree containsString:@"uses dark appearance for scrollbars"]);
+}
+
+UNIFIED_PDF_TEST(EmbeddedPDFScrollbarDoesNotAdaptToDarkMode)
+{
+    RetainPtr webView = adoptNS([[TestWKWebView alloc] initWithFrame:CGRectMake(0, 0, 600, 600) configuration:configurationForWebViewTestingUnifiedPDF().get()]);
+    [webView synchronouslyLoadHTMLString:@"<embed src='multiple-pages.pdf' width='600' height='600'>"];
+    [webView waitForNextPresentationUpdate];
+
+    [webView forceDarkMode];
+    [webView waitForNextPresentationUpdate];
+
+    RetainPtr pluginNode = pluginScrollingNodeSubstring([webView stringByEvaluatingJavaScript:@"internals.scrollingStateTreeAsText()"]);
+    EXPECT_FALSE([pluginNode containsString:@"uses dark appearance for scrollbars"]);
+}
 
 } // namespace TestWebKitAPI
 

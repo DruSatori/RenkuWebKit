@@ -64,7 +64,6 @@ struct InteractionInformationAtPosition {
     InteractionInformationAtPosition(
         InteractionInformationRequest&&,
         bool canBeValid,
-        std::optional<bool> hitNodeOrWindowHasDoubleClickListener,
         Selectability&&,
         bool isSelected,
         bool prefersDraggingOverTextSelection,
@@ -100,6 +99,7 @@ struct InteractionInformationAtPosition {
         WebCore::FloatPoint&& adjustedPointForNodeRespondingToClickEvents,
         URL&&,
         URL&& imageURL,
+        URL&& modelURL,
         String&& imageMIMEType,
         String&& title,
         String&& idAttribute,
@@ -127,7 +127,6 @@ struct InteractionInformationAtPosition {
     InteractionInformationRequest request;
 
     bool canBeValid { true };
-    std::optional<bool> hitNodeOrWindowHasDoubleClickListener;
 
     Selectability selectability { Selectability::Selectable };
 
@@ -165,6 +164,7 @@ struct InteractionInformationAtPosition {
     WebCore::FloatPoint adjustedPointForNodeRespondingToClickEvents;
     URL url;
     URL imageURL;
+    URL modelURL;
     String imageMIMEType;
     String title;
     String idAttribute;

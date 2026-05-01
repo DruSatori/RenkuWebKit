@@ -53,7 +53,7 @@ static NSString *loadableURL3 = @"data:text/html,no%20error%20C";
 
 TEST(WKBackForwardList, RemoveCurrentItem)
 {
-    auto webView = adoptNS([[WKWebView alloc] init]);
+    RetainPtr webView = adoptNS([[WKWebView alloc] init]);
 
     [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:loadableURL1]]];
     [webView _test_waitForDidFinishNavigation];
@@ -88,7 +88,7 @@ TEST(WKBackForwardList, RemoveCurrentItemWithNeighbors)
     // Regression test: when the current item is filtered out, the currentIndex should
     // be decremented (so the predecessor becomes current), not left unchanged (which
     // would make the successor current).
-    auto webView = adoptNS([[WKWebView alloc] init]);
+    RetainPtr webView = adoptNS([[WKWebView alloc] init]);
 
     [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:loadableURL1]]];
     [webView _test_waitForDidFinishNavigation];
@@ -124,7 +124,7 @@ TEST(WKBackForwardList, RemoveCurrentItemWithNeighbors)
 
 TEST(WKBackForwardList, CanNotGoBackAfterRestoringEmptySessionState)
 {
-    auto webView = adoptNS([[WKWebView alloc] init]);
+    RetainPtr webView = adoptNS([[WKWebView alloc] init]);
 
     [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:loadableURL1]]];
     [webView _test_waitForDidFinishNavigation];
@@ -138,7 +138,7 @@ TEST(WKBackForwardList, CanNotGoBackAfterRestoringEmptySessionState)
     EXPECT_EQ((NSUInteger)1, list.backList.count);
     EXPECT_EQ((NSUInteger)0, list.forwardList.count);
 
-    auto singlePageWebView = adoptNS([[WKWebView alloc] init]);
+    RetainPtr singlePageWebView = adoptNS([[WKWebView alloc] init]);
 
     [singlePageWebView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:loadableURL1]]];
     [singlePageWebView _test_waitForDidFinishNavigation];
@@ -155,7 +155,7 @@ TEST(WKBackForwardList, CanNotGoBackAfterRestoringEmptySessionState)
 
 TEST(WKBackForwardList, RestoringNilSessionState)
 {
-    auto webView = adoptNS([[WKWebView alloc] init]);
+    RetainPtr webView = adoptNS([[WKWebView alloc] init]);
 
     [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:loadableURL1]]];
     [webView _test_waitForDidFinishNavigation];
@@ -169,7 +169,7 @@ TEST(WKBackForwardList, RestoringNilSessionState)
     EXPECT_EQ((NSUInteger)1, list.backList.count);
     EXPECT_EQ((NSUInteger)0, list.forwardList.count);
 
-    auto singlePageWebView = adoptNS([[WKWebView alloc] init]);
+    RetainPtr singlePageWebView = adoptNS([[WKWebView alloc] init]);
 
     [singlePageWebView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:loadableURL1]]];
     [singlePageWebView _test_waitForDidFinishNavigation];
@@ -211,8 +211,8 @@ TEST(WKBackForwardList, WindowLocationAsyncPolicyDecision)
 {
     NSURL *simple = [NSBundle.test_resourcesBundle URLForResource:@"simple" withExtension:@"html"];
     NSURL *simple2 = [NSBundle.test_resourcesBundle URLForResource:@"simple2" withExtension:@"html"];
-    auto webView = adoptNS([[WKWebView alloc] init]);
-    auto delegate = adoptNS([[AsyncPolicyDecisionDelegate alloc] init]);
+    RetainPtr webView = adoptNS([[WKWebView alloc] init]);
+    RetainPtr delegate = adoptNS([[AsyncPolicyDecisionDelegate alloc] init]);
     [webView setNavigationDelegate:delegate.get()];
     [webView loadHTMLString:@"<script>window.location='simple.html'</script>" baseURL:simple2];
     TestWebKitAPI::Util::run(&done);
@@ -221,25 +221,25 @@ TEST(WKBackForwardList, WindowLocationAsyncPolicyDecision)
 
 TEST(WKBackForwardList, InteractionStateRestoration)
 {
-    auto webView = adoptNS([[WKWebView alloc] init]);
+    RetainPtr webView = adoptNS([[WKWebView alloc] init]);
 
-    NSURL *url1 = [NSBundle.test_resourcesBundle URLForResource:@"simple" withExtension:@"html"];
-    NSURL *url2 = [NSBundle.test_resourcesBundle URLForResource:@"simple2" withExtension:@"html"];
-    NSURL *url3 = [NSBundle.test_resourcesBundle URLForResource:@"simple3" withExtension:@"html"];
+    RetainPtr url1 = [NSBundle.test_resourcesBundle URLForResource:@"simple" withExtension:@"html"];
+    RetainPtr url2 = [NSBundle.test_resourcesBundle URLForResource:@"simple2" withExtension:@"html"];
+    RetainPtr url3 = [NSBundle.test_resourcesBundle URLForResource:@"simple3" withExtension:@"html"];
 
-    [webView loadRequest:[NSURLRequest requestWithURL:url1]];
+    [webView loadRequest:[NSURLRequest requestWithURL:url1.get()]];
     [webView _test_waitForDidFinishNavigation];
 
-    [webView loadRequest:[NSURLRequest requestWithURL:url2]];
+    [webView loadRequest:[NSURLRequest requestWithURL:url2.get()]];
     [webView _test_waitForDidFinishNavigation];
 
-    [webView loadRequest:[NSURLRequest requestWithURL:url3]];
+    [webView loadRequest:[NSURLRequest requestWithURL:url3.get()]];
     [webView _test_waitForDidFinishNavigation];
 
     WKBackForwardList *list = [webView backForwardList];
     EXPECT_EQ((NSUInteger)2, list.backList.count);
     EXPECT_EQ((NSUInteger)0, list.forwardList.count);
-    EXPECT_STREQ([[list.currentItem URL] absoluteString].UTF8String, url3.absoluteString.UTF8String);
+    EXPECT_STREQ([[list.currentItem URL] absoluteString].UTF8String, [url3 absoluteString].UTF8String);
 
     id interactionState = [webView interactionState];
     RetainPtr<NSURL> temporaryFile = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:[NSUUID UUID].UUIDString] isDirectory:NO];
@@ -264,7 +264,7 @@ TEST(WKBackForwardList, InteractionStateRestoration)
 
     EXPECT_EQ((NSUInteger)2, newList.backList.count);
     EXPECT_EQ((NSUInteger)0, newList.forwardList.count);
-    EXPECT_STREQ([[newList.currentItem URL] absoluteString].UTF8String, url3.absoluteString.UTF8String);
+    EXPECT_STREQ([[newList.currentItem URL] absoluteString].UTF8String, [url3 absoluteString].UTF8String);
 
     done = false;
     [webView evaluateJavaScript:@"document.body.innerText" completionHandler:^(id result, NSError *error) {
@@ -302,55 +302,55 @@ TEST(WKBackForwardList, InteractionStateRestoration)
 
 TEST(WKBackForwardList, InteractionStateRestorationNil)
 {
-    auto webView = adoptNS([[WKWebView alloc] init]);
+    RetainPtr webView = adoptNS([[WKWebView alloc] init]);
 
-    NSURL *url1 = [NSBundle.test_resourcesBundle URLForResource:@"simple" withExtension:@"html"];
-    NSURL *url2 = [NSBundle.test_resourcesBundle URLForResource:@"simple2" withExtension:@"html"];
-    NSURL *url3 = [NSBundle.test_resourcesBundle URLForResource:@"simple3" withExtension:@"html"];
+    RetainPtr url1 = [NSBundle.test_resourcesBundle URLForResource:@"simple" withExtension:@"html"];
+    RetainPtr url2 = [NSBundle.test_resourcesBundle URLForResource:@"simple2" withExtension:@"html"];
+    RetainPtr url3 = [NSBundle.test_resourcesBundle URLForResource:@"simple3" withExtension:@"html"];
 
-    [webView loadRequest:[NSURLRequest requestWithURL:url1]];
+    [webView loadRequest:[NSURLRequest requestWithURL:url1.get()]];
     [webView _test_waitForDidFinishNavigation];
 
-    [webView loadRequest:[NSURLRequest requestWithURL:url2]];
+    [webView loadRequest:[NSURLRequest requestWithURL:url2.get()]];
     [webView _test_waitForDidFinishNavigation];
 
-    [webView loadRequest:[NSURLRequest requestWithURL:url3]];
+    [webView loadRequest:[NSURLRequest requestWithURL:url3.get()]];
     [webView _test_waitForDidFinishNavigation];
 
     WKBackForwardList *list = [webView backForwardList];
     EXPECT_EQ((NSUInteger)2, list.backList.count);
     EXPECT_EQ((NSUInteger)0, list.forwardList.count);
-    EXPECT_STREQ([[list.currentItem URL] absoluteString].UTF8String, url3.absoluteString.UTF8String);
+    EXPECT_STREQ([[list.currentItem URL] absoluteString].UTF8String, [url3 absoluteString].UTF8String);
 
     [webView setInteractionState:nil];
 
     list = [webView backForwardList];
     EXPECT_EQ((NSUInteger)2, list.backList.count);
     EXPECT_EQ((NSUInteger)0, list.forwardList.count);
-    EXPECT_STREQ([[list.currentItem URL] absoluteString].UTF8String, url3.absoluteString.UTF8String);
+    EXPECT_STREQ([[list.currentItem URL] absoluteString].UTF8String, [url3 absoluteString].UTF8String);
 }
 
 TEST(WKBackForwardList, InteractionStateRestorationInvalid)
 {
-    auto webView = adoptNS([[WKWebView alloc] init]);
+    RetainPtr webView = adoptNS([[WKWebView alloc] init]);
 
-    NSURL *url1 = [NSBundle.test_resourcesBundle URLForResource:@"simple" withExtension:@"html"];
-    NSURL *url2 = [NSBundle.test_resourcesBundle URLForResource:@"simple2" withExtension:@"html"];
-    NSURL *url3 = [NSBundle.test_resourcesBundle URLForResource:@"simple3" withExtension:@"html"];
+    RetainPtr url1 = [NSBundle.test_resourcesBundle URLForResource:@"simple" withExtension:@"html"];
+    RetainPtr url2 = [NSBundle.test_resourcesBundle URLForResource:@"simple2" withExtension:@"html"];
+    RetainPtr url3 = [NSBundle.test_resourcesBundle URLForResource:@"simple3" withExtension:@"html"];
 
-    [webView loadRequest:[NSURLRequest requestWithURL:url1]];
+    [webView loadRequest:[NSURLRequest requestWithURL:url1.get()]];
     [webView _test_waitForDidFinishNavigation];
 
-    [webView loadRequest:[NSURLRequest requestWithURL:url2]];
+    [webView loadRequest:[NSURLRequest requestWithURL:url2.get()]];
     [webView _test_waitForDidFinishNavigation];
 
-    [webView loadRequest:[NSURLRequest requestWithURL:url3]];
+    [webView loadRequest:[NSURLRequest requestWithURL:url3.get()]];
     [webView _test_waitForDidFinishNavigation];
 
     WKBackForwardList *list = [webView backForwardList];
     EXPECT_EQ((NSUInteger)2, list.backList.count);
     EXPECT_EQ((NSUInteger)0, list.forwardList.count);
-    EXPECT_STREQ([[list.currentItem URL] absoluteString].UTF8String, url3.absoluteString.UTF8String);
+    EXPECT_STREQ([[list.currentItem URL] absoluteString].UTF8String, [url3 absoluteString].UTF8String);
 
     NSString *invalidState = @"foo";
     [webView setInteractionState:invalidState];
@@ -358,7 +358,7 @@ TEST(WKBackForwardList, InteractionStateRestorationInvalid)
     list = [webView backForwardList];
     EXPECT_EQ((NSUInteger)2, list.backList.count);
     EXPECT_EQ((NSUInteger)0, list.forwardList.count);
-    EXPECT_STREQ([[list.currentItem URL] absoluteString].UTF8String, url3.absoluteString.UTF8String);
+    EXPECT_STREQ([[list.currentItem URL] absoluteString].UTF8String, [url3 absoluteString].UTF8String);
 }
 
 // Restoring state with multiple items causes the Swift restoreFromState loop to iterate more than
@@ -371,10 +371,10 @@ TEST(WKBackForwardList, InteractionStateRestorationMultipleItems)
     RetainPtr url1 = [NSBundle.test_resourcesBundle URLForResource:@"simple" withExtension:@"html"];
     RetainPtr url2 = [NSBundle.test_resourcesBundle URLForResource:@"simple2" withExtension:@"html"];
 
-    [webView loadRequest:[NSURLRequest requestWithURL:url1]];
+    [webView loadRequest:[NSURLRequest requestWithURL:url1.get()]];
     [webView _test_waitForDidFinishNavigation];
 
-    [webView loadRequest:[NSURLRequest requestWithURL:url2]];
+    [webView loadRequest:[NSURLRequest requestWithURL:url2.get()]];
     [webView _test_waitForDidFinishNavigation];
 
     id interactionState = [webView interactionState];
@@ -444,20 +444,20 @@ static RetainPtr<WKNavigation> lastNavigation;
 
 TEST(WKBackForwardList, BackSwipeNavigationSkipsItemsWithoutUserGesture)
 {
-    auto webView = adoptNS([[WKWebView alloc] initWithFrame:CGRectMake(0, 0, 320, 500)]);
+    RetainPtr webView = adoptNS([[WKWebView alloc] initWithFrame:CGRectMake(0, 0, 320, 500)]);
     [webView setAllowsBackForwardNavigationGestures:YES];
     [webView becomeFirstResponder];
 
-    auto navigationDelegate = adoptNS([WKBackForwardNavigationDelegate new]);
+    RetainPtr navigationDelegate = adoptNS([WKBackForwardNavigationDelegate new]);
     webView.get().navigationDelegate = navigationDelegate.get();
 
-    NSURL *url1 = [NSBundle.test_resourcesBundle URLForResource:@"simple" withExtension:@"html"];
-    NSURL *url2 = [NSBundle.test_resourcesBundle URLForResource:@"simple2" withExtension:@"html"];
+    RetainPtr url1 = [NSBundle.test_resourcesBundle URLForResource:@"simple" withExtension:@"html"];
+    RetainPtr url2 = [NSBundle.test_resourcesBundle URLForResource:@"simple2" withExtension:@"html"];
 
-    [webView loadRequest:[NSURLRequest requestWithURL:url1]];
+    [webView loadRequest:[NSURLRequest requestWithURL:url1.get()]];
     [navigationDelegate waitForDidFinishNavigationOrDidSameDocumentNavigation];
 
-    [webView loadRequest:[NSURLRequest requestWithURL:url2]];
+    [webView loadRequest:[NSURLRequest requestWithURL:url2.get()]];
     [navigationDelegate waitForDidFinishNavigationOrDidSameDocumentNavigation];
 
     // Add back/forward list items without user gestures.
@@ -470,7 +470,8 @@ TEST(WKBackForwardList, BackSwipeNavigationSkipsItemsWithoutUserGesture)
     [webView _evaluateJavaScriptWithoutUserGesture:@"history.pushState(null, document.title, location.pathname + '#c');" completionHandler:nil];
     [navigationDelegate waitForDidFinishNavigationOrDidSameDocumentNavigation];
 
-    EXPECT_EQ([webView backForwardList].backList.count, 4U);
+    // 4 items in the back list, but most should be invisible because of the user gesture flag.
+    EXPECT_EQ([webView backForwardList].backList.count, 1U);
     EXPECT_EQ([webView backForwardList].forwardList.count, 0U);
 
     // Navigating back via a swipe gesture should skip those back/forward list items without a user gesture.
@@ -478,28 +479,29 @@ TEST(WKBackForwardList, BackSwipeNavigationSkipsItemsWithoutUserGesture)
     [webView _completeBackSwipeForTesting];
     [navigationDelegate waitForDidFinishNavigationOrDidSameDocumentNavigation];
 
-    EXPECT_STREQ([webView URL].absoluteString.UTF8String, url1.absoluteString.UTF8String);
+    EXPECT_STREQ([webView URL].absoluteString.UTF8String, [url1 absoluteString].UTF8String);
 
+    // 4 items in the forward list, but most should be invisible because of the user gesture flag.
+    EXPECT_EQ([webView backForwardList].forwardList.count, 1U);
     EXPECT_EQ([webView backForwardList].backList.count, 0U);
-    EXPECT_EQ([webView backForwardList].forwardList.count, 4U);
 }
 
 TEST(WKBackForwardList, BackSwipeNavigationDoesNotSkipItemsWithUserGesture)
 {
-    auto webView = adoptNS([[WKWebView alloc] initWithFrame:CGRectMake(0, 0, 320, 500)]);
+    RetainPtr webView = adoptNS([[WKWebView alloc] initWithFrame:CGRectMake(0, 0, 320, 500)]);
     [webView setAllowsBackForwardNavigationGestures:YES];
     [webView becomeFirstResponder];
 
-    auto navigationDelegate = adoptNS([WKBackForwardNavigationDelegate new]);
+    RetainPtr navigationDelegate = adoptNS([WKBackForwardNavigationDelegate new]);
     webView.get().navigationDelegate = navigationDelegate.get();
 
-    NSURL *url1 = [NSBundle.test_resourcesBundle URLForResource:@"simple" withExtension:@"html"];
-    NSURL *url2 = [NSBundle.test_resourcesBundle URLForResource:@"simple2" withExtension:@"html"];
+    RetainPtr url1 = [NSBundle.test_resourcesBundle URLForResource:@"simple" withExtension:@"html"];
+    RetainPtr url2 = [NSBundle.test_resourcesBundle URLForResource:@"simple2" withExtension:@"html"];
 
-    [webView loadRequest:[NSURLRequest requestWithURL:url1]];
+    [webView loadRequest:[NSURLRequest requestWithURL:url1.get()]];
     [navigationDelegate waitForDidFinishNavigationOrDidSameDocumentNavigation];
 
-    [webView loadRequest:[NSURLRequest requestWithURL:url2]];
+    [webView loadRequest:[NSURLRequest requestWithURL:url2.get()]];
     [navigationDelegate waitForDidFinishNavigationOrDidSameDocumentNavigation];
 
     // Add back/forward list item with a user gesture.
@@ -514,7 +516,7 @@ TEST(WKBackForwardList, BackSwipeNavigationDoesNotSkipItemsWithUserGesture)
     [webView _completeBackSwipeForTesting];
     [navigationDelegate waitForDidFinishNavigationOrDidSameDocumentNavigation];
 
-    EXPECT_STREQ([webView URL].absoluteString.UTF8String, url2.absoluteString.UTF8String);
+    EXPECT_STREQ([webView URL].absoluteString.UTF8String, [url2 absoluteString].UTF8String);
 
     EXPECT_EQ([webView backForwardList].backList.count, 1U);
     EXPECT_EQ([webView backForwardList].forwardList.count, 1U);
@@ -522,19 +524,19 @@ TEST(WKBackForwardList, BackSwipeNavigationDoesNotSkipItemsWithUserGesture)
 
 static void runBackForwardNavigationSkipsItemsWithoutUserGestureTest(Function<void(WKWebView *, ASCIILiteral destination)>&& navigate)
 {
-    auto webView = adoptNS([[WKWebView alloc] init]);
+    RetainPtr webView = adoptNS([[WKWebView alloc] init]);
 
-    auto navigationDelegate = adoptNS([WKBackForwardNavigationDelegate new]);
+    RetainPtr navigationDelegate = adoptNS([WKBackForwardNavigationDelegate new]);
     webView.get().navigationDelegate = navigationDelegate.get();
 
-    NSURL *url1 = [NSBundle.test_resourcesBundle URLForResource:@"simple" withExtension:@"html"];
-    NSURL *url2 = [NSBundle.test_resourcesBundle URLForResource:@"simple2" withExtension:@"html"];
-    NSURL *url3 = [NSBundle.test_resourcesBundle URLForResource:@"simple3" withExtension:@"html"];
+    RetainPtr url1 = [NSBundle.test_resourcesBundle URLForResource:@"simple" withExtension:@"html"];
+    RetainPtr url2 = [NSBundle.test_resourcesBundle URLForResource:@"simple2" withExtension:@"html"];
+    RetainPtr url3 = [NSBundle.test_resourcesBundle URLForResource:@"simple3" withExtension:@"html"];
 
-    [webView loadRequest:[NSURLRequest requestWithURL:url1]];
+    [webView loadRequest:[NSURLRequest requestWithURL:url1.get()]];
     [navigationDelegate waitForDidFinishNavigationOrDidSameDocumentNavigation];
 
-    [webView loadRequest:[NSURLRequest requestWithURL:url2]];
+    [webView loadRequest:[NSURLRequest requestWithURL:url2.get()]];
     [navigationDelegate waitForDidFinishNavigationOrDidSameDocumentNavigation];
 
     // Test case:
@@ -545,24 +547,24 @@ static void runBackForwardNavigationSkipsItemsWithoutUserGestureTest(Function<vo
     [navigationDelegate waitForDidFinishNavigationOrDidSameDocumentNavigation];
     EXPECT_FALSE([lastNavigation _isUserInitiated]);
     EXPECT_TRUE(webView.get().backForwardList.currentItem._wasCreatedByJSWithoutUserInteraction);
-    RetainPtr expectedURLString = makeString(String(url2.absoluteString), "#a"_s).createNSString();
+    RetainPtr expectedURLString = makeString(String([url2 absoluteString]), "#a"_s).createNSString();
     EXPECT_WK_STREQ([lastNavigation _request].URL.absoluteString.UTF8String, expectedURLString.get().UTF8String);
 
     navigate(webView.get(), "location.pathname + '#b'"_s);
     [navigationDelegate waitForDidFinishNavigationOrDidSameDocumentNavigation];
     EXPECT_FALSE([lastNavigation _isUserInitiated]);
     EXPECT_TRUE(webView.get().backForwardList.currentItem._wasCreatedByJSWithoutUserInteraction);
-    expectedURLString = makeString(String(url2.absoluteString), "#b"_s).createNSString();
+    expectedURLString = makeString(String([url2 absoluteString]), "#b"_s).createNSString();
     EXPECT_WK_STREQ([lastNavigation _request].URL.absoluteString.UTF8String, expectedURLString.get().UTF8String);
 
     navigate(webView.get(), "location.pathname + '#c'"_s);
     [navigationDelegate waitForDidFinishNavigationOrDidSameDocumentNavigation];
     EXPECT_FALSE([lastNavigation _isUserInitiated]);
     EXPECT_TRUE(webView.get().backForwardList.currentItem._wasCreatedByJSWithoutUserInteraction);
-    expectedURLString = makeString(String(url2.absoluteString), "#c"_s).createNSString();
+    expectedURLString = makeString(String([url2 absoluteString]), "#c"_s).createNSString();
     EXPECT_WK_STREQ([lastNavigation _request].URL.absoluteString.UTF8String, expectedURLString.get().UTF8String);
 
-    [webView loadRequest:[NSURLRequest requestWithURL:url3]];
+    [webView loadRequest:[NSURLRequest requestWithURL:url3.get()]];
     [navigationDelegate waitForDidFinishNavigationOrDidSameDocumentNavigation];
     EXPECT_FALSE(webView.get().backForwardList.currentItem._wasCreatedByJSWithoutUserInteraction);
 
@@ -574,9 +576,9 @@ static void runBackForwardNavigationSkipsItemsWithoutUserGestureTest(Function<vo
     [navigationDelegate waitForDidFinishNavigationOrDidSameDocumentNavigation];
 
     // We should go back to url2#c.
-    expectedURLString = makeString(String(url2.absoluteString), "#c"_s).createNSString();
+    expectedURLString = makeString(String([url2 absoluteString]), "#c"_s).createNSString();
     EXPECT_STREQ([webView URL].absoluteString.UTF8String, expectedURLString.get().UTF8String);
-    EXPECT_EQ([webView backForwardList].backList.count, 4U);
+    EXPECT_EQ([webView backForwardList].backList.count, 1U);
     EXPECT_EQ([webView backForwardList].forwardList.count, 1U);
 
     // Let's go back again.
@@ -584,18 +586,18 @@ static void runBackForwardNavigationSkipsItemsWithoutUserGestureTest(Function<vo
     [navigationDelegate waitForDidFinishNavigationOrDidSameDocumentNavigation];
 
     // We should have skipped over url2#b, url2#a and url2, to end up on url1.
-    EXPECT_STREQ([webView URL].absoluteString.UTF8String, url1.absoluteString.UTF8String);
+    EXPECT_STREQ([webView URL].absoluteString.UTF8String, [url1 absoluteString].UTF8String);
     EXPECT_EQ([webView backForwardList].backList.count, 0U);
-    EXPECT_EQ([webView backForwardList].forwardList.count, 5U);
+    EXPECT_EQ([webView backForwardList].forwardList.count, 2U);
 
     // Now let's go forward.
     [webView goForward];
     [navigationDelegate waitForDidFinishNavigationOrDidSameDocumentNavigation];
 
     // We should get to the latest url2 URL, that is url2#c.
-    expectedURLString = makeString(String(url2.absoluteString), "#c"_s).createNSString();
+    expectedURLString = makeString(String([url2 absoluteString]), "#c"_s).createNSString();
     EXPECT_STREQ([webView URL].absoluteString.UTF8String, expectedURLString.get().UTF8String);
-    EXPECT_EQ([webView backForwardList].backList.count, 4U);
+    EXPECT_EQ([webView backForwardList].backList.count, 1U);
     EXPECT_EQ([webView backForwardList].forwardList.count, 1U);
 
     // Let's go forward again.
@@ -603,7 +605,7 @@ static void runBackForwardNavigationSkipsItemsWithoutUserGestureTest(Function<vo
     [navigationDelegate waitForDidFinishNavigationOrDidSameDocumentNavigation];
 
     // We should now be on url3.
-    EXPECT_STREQ([webView URL].absoluteString.UTF8String, url3.absoluteString.UTF8String);
+    EXPECT_STREQ([webView URL].absoluteString.UTF8String, [url3 absoluteString].UTF8String);
     EXPECT_EQ([webView backForwardList].backList.count, 5U);
     EXPECT_EQ([webView backForwardList].forwardList.count, 0U);
 
@@ -611,17 +613,17 @@ static void runBackForwardNavigationSkipsItemsWithoutUserGestureTest(Function<vo
     [webView _evaluateJavaScriptWithoutUserGesture:@"history.back();" completionHandler:^(id, NSError *) { }];
     [navigationDelegate waitForDidFinishNavigationOrDidSameDocumentNavigation];
 
-    expectedURLString = makeString(String(url2.absoluteString), "#c"_s).createNSString();
+    expectedURLString = makeString(String([url2 absoluteString]), "#c"_s).createNSString();
     EXPECT_STREQ([webView URL].absoluteString.UTF8String, expectedURLString.get().UTF8String);
-    EXPECT_EQ([webView backForwardList].backList.count, 4U);
+    EXPECT_EQ([webView backForwardList].backList.count, 1U);
     EXPECT_EQ([webView backForwardList].forwardList.count, 1U);
 
     [webView _evaluateJavaScriptWithoutUserGesture:@"history.back();" completionHandler:^(id, NSError *) { }];
     [navigationDelegate waitForDidFinishNavigationOrDidSameDocumentNavigation];
-    expectedURLString = makeString(String(url2.absoluteString), "#b"_s).createNSString();
+    expectedURLString = makeString(String([url2 absoluteString]), "#b"_s).createNSString();
     EXPECT_STREQ([webView URL].absoluteString.UTF8String, expectedURLString.get().UTF8String);
-    EXPECT_EQ([webView backForwardList].backList.count, 3U);
-    EXPECT_EQ([webView backForwardList].forwardList.count, 2U);
+    EXPECT_EQ([webView backForwardList].backList.count, 1U);
+    EXPECT_EQ([webView backForwardList].forwardList.count, 1U);
 }
 
 TEST(WKBackForwardList, BackForwardNavigationSkipsItemsWithoutUserGesturePushState)
@@ -660,33 +662,51 @@ TEST(WKBackForwardList, BackForwardNavigationSkipsItemsWithoutUserGestureSubfram
         { "/iframe.html"_s, { "<script>onload = () => { setTimeout(() => { history.pushState(null, document.title, '#'); }, 0); };</script>"_s } },
     }, TestWebKitAPI::HTTPServer::Protocol::Http);
 
-    auto webView = adoptNS([[WKWebView alloc] init]);
+    RetainPtr webView = adoptNS([[TestWKWebView alloc] init]);
 
-    auto navigationDelegate = adoptNS([WKBackForwardNavigationDelegate new]);
+    RetainPtr navigationDelegate = adoptNS([WKBackForwardNavigationDelegate new]);
     webView.get().navigationDelegate = navigationDelegate.get();
 
+    // After this load, the bf list is:
+    // (source)*
     [webView loadRequest:server.request("/source.html"_s)];
     [navigationDelegate waitForDidFinishNavigationOrDidSameDocumentNavigation];
 
+    // After this load, the bf list is:
+    // (source) - (destination)*
     [webView loadRequest:server.request("/destination.html"_s)];
     [navigationDelegate waitForDidFinishNavigationOrDidSameDocumentNavigation];
 
-    // Wait for the subframe to call pushState().
-    while ([webView backForwardList].backList.count != 2)
+    // Wait for the subframe to call pushState(). The API-visible backList is filtered
+    // so we poll history.length which reflects the unfiltered count.
+    while ([[webView objectByEvaluatingJavaScript:@"history.length"] integerValue] < 3)
         TestWebKitAPI::Util::spinRunLoop();
+
+    // After the push state without user gesture in the iframe, the bf list is:
+    // (source) - (destination) - [destination`]*
+    // Because the current item has no user gesture, going back would skip the previous item
+    // that *does* have a user gesture. So the back list count should be 1, not 2.
+    EXPECT_EQ([webView backForwardList].backList.count, 1U);
 
     [webView goBack];
     [navigationDelegate waitForDidFinishNavigationOrDidSameDocumentNavigation];
 
     // We should be back to source.html since we would have ignored the history item
     // added by the subframe without user interaction.
+    // The bf list should look like:
+    // (source)* - (destination) - [destination`]
     EXPECT_EQ([webView backForwardList].backList.count, 0U);
     EXPECT_STREQ([webView URL].absoluteString.UTF8String, server.request("/source.html"_s).URL.absoluteString.UTF8String);
 
     [webView goForward];
     [navigationDelegate waitForDidFinishNavigationOrDidSameDocumentNavigation];
 
-    EXPECT_EQ([webView backForwardList].backList.count, 2U);
+    // Going forward skips the middle item (which has a user gesture) to the final item.
+    // So the list is once again:
+    // (source) - (destination) - [destination`]*
+    // Like before, vecause the current item has no user gesture, going back would skip the previous item
+    // that *does* have a user gesture. So the back list count should be 1, not 2.
+    EXPECT_EQ([webView backForwardList].backList.count, 1U);
     EXPECT_EQ([webView backForwardList].forwardList.count, 0U);
     EXPECT_STREQ([webView URL].absoluteString.UTF8String, server.request("/destination.html"_s).URL.absoluteString.UTF8String);
 }
@@ -700,9 +720,9 @@ TEST(WKBackForwardList, BackForwardNavigationSkipsClientSideRedirectWithCOOP)
         { "/destination.html"_s, { "foo"_s } },
     }, TestWebKitAPI::HTTPServer::Protocol::Https);
 
-    auto webView = adoptNS([[WKWebView alloc] init]);
+    RetainPtr webView = adoptNS([[WKWebView alloc] init]);
 
-    auto navigationDelegate = adoptNS([WKBackForwardNavigationDelegate new]);
+    RetainPtr navigationDelegate = adoptNS([WKBackForwardNavigationDelegate new]);
     webView.get().navigationDelegate = navigationDelegate.get();
 
     [webView loadRequest:server.request("/source.html"_s)];
@@ -736,56 +756,56 @@ TEST(WKBackForwardList, BackForwardNavigationSkipsClientSideRedirectWithCOOP)
 
 static void runBackForwardNavigationDoesNotSkipItemsWithUserGestureTest(Function<void(WKWebView *, ASCIILiteral fragment)>&& navigate)
 {
-    auto webView = adoptNS([[WKWebView alloc] init]);
+    RetainPtr webView = adoptNS([[WKWebView alloc] init]);
 
-    auto navigationDelegate = adoptNS([WKBackForwardNavigationDelegate new]);
+    RetainPtr navigationDelegate = adoptNS([WKBackForwardNavigationDelegate new]);
     webView.get().navigationDelegate = navigationDelegate.get();
 
     // Test case: url1 -> url2 -> url2#a (with user gesture)
     // No item should be skipped when navigating backwards or forwards.
 
-    NSURL *url1 = [NSBundle.test_resourcesBundle URLForResource:@"simple" withExtension:@"html"];
-    NSURL *url2 = [NSBundle.test_resourcesBundle URLForResource:@"simple2" withExtension:@"html"];
+    RetainPtr url1 = [NSBundle.test_resourcesBundle URLForResource:@"simple" withExtension:@"html"];
+    RetainPtr url2 = [NSBundle.test_resourcesBundle URLForResource:@"simple2" withExtension:@"html"];
 
-    [webView loadRequest:[NSURLRequest requestWithURL:url1]];
+    [webView loadRequest:[NSURLRequest requestWithURL:url1.get()]];
     [navigationDelegate waitForDidFinishNavigationOrDidSameDocumentNavigation];
 
-    [webView loadRequest:[NSURLRequest requestWithURL:url2]];
+    [webView loadRequest:[NSURLRequest requestWithURL:url2.get()]];
     [navigationDelegate waitForDidFinishNavigationOrDidSameDocumentNavigation];
 
     // Add back/forward list items without user gestures.
     navigate(webView.get(), "#a"_s);
     [navigationDelegate waitForDidFinishNavigationOrDidSameDocumentNavigation];
-    RetainPtr expectedURLString = makeString(String(url2.absoluteString), "#a"_s).createNSString();
+    RetainPtr expectedURLString = makeString(String([url2 absoluteString]), "#a"_s).createNSString();
     EXPECT_WK_STREQ([lastNavigation _request].URL.absoluteString.UTF8String, expectedURLString.get().UTF8String);
 
-    auto* lastURL = [webView URL];
+    RetainPtr lastURL = [webView URL];
     EXPECT_FALSE([lastURL isEqual:url2]);
 
     EXPECT_FALSE(webView.get().backForwardList.backItem._wasCreatedByJSWithoutUserInteraction);
     [webView goBack];
     [navigationDelegate waitForDidFinishNavigationOrDidSameDocumentNavigation];
-    EXPECT_WK_STREQ([lastNavigation _request].URL.absoluteString.UTF8String, url2.absoluteString.UTF8String);
+    EXPECT_WK_STREQ([lastNavigation _request].URL.absoluteString.UTF8String, [url2 absoluteString].UTF8String);
 
-    EXPECT_STREQ([webView URL].absoluteString.UTF8String, url2.absoluteString.UTF8String);
+    EXPECT_STREQ([webView URL].absoluteString.UTF8String, [url2 absoluteString].UTF8String);
 
     EXPECT_FALSE(webView.get().backForwardList.backItem._wasCreatedByJSWithoutUserInteraction);
     [webView goBack];
     [navigationDelegate waitForDidFinishNavigationOrDidSameDocumentNavigation];
 
-    EXPECT_STREQ([webView URL].absoluteString.UTF8String, url1.absoluteString.UTF8String);
+    EXPECT_STREQ([webView URL].absoluteString.UTF8String, [url1 absoluteString].UTF8String);
 
     [webView goForward];
     [navigationDelegate waitForDidFinishNavigationOrDidSameDocumentNavigation];
 
-    EXPECT_STREQ([webView URL].absoluteString.UTF8String, url2.absoluteString.UTF8String);
+    EXPECT_STREQ([webView URL].absoluteString.UTF8String, [url2 absoluteString].UTF8String);
 
     [webView goForward];
     [navigationDelegate waitForDidFinishNavigationOrDidSameDocumentNavigation];
-    expectedURLString = makeString(String(url2.absoluteString), "#a"_s).createNSString();
+    expectedURLString = makeString(String([url2 absoluteString]), "#a"_s).createNSString();
     EXPECT_WK_STREQ([lastNavigation _request].URL.absoluteString.UTF8String, expectedURLString.get().UTF8String);
 
-    EXPECT_STREQ([webView URL].absoluteString.UTF8String, lastURL.absoluteString.UTF8String);
+    EXPECT_STREQ([webView URL].absoluteString.UTF8String, [lastURL absoluteString].UTF8String);
 }
 
 TEST(WKBackForwardList, BackForwardNavigationDoesNotSkipItemsWithUserGesturePushState)
@@ -828,22 +848,22 @@ TEST(WKBackForwardList, BackForwardNavigationDoesNotSkipItemsWithRecentUserGestu
 
 TEST(WKBackForwardList, BackForwardNavigationDoesNotSkipUpdatedItemWithRecentUserGesture)
 {
-    auto webView = adoptNS([[WKWebView alloc] init]);
+    RetainPtr webView = adoptNS([[WKWebView alloc] init]);
 
-    auto navigationDelegate = adoptNS([WKBackForwardNavigationDelegate new]);
+    RetainPtr navigationDelegate = adoptNS([WKBackForwardNavigationDelegate new]);
     webView.get().navigationDelegate = navigationDelegate.get();
 
-    NSURL *url1 = [NSBundle.test_resourcesBundle URLForResource:@"simple" withExtension:@"html"];
-    NSURL *url2 = [NSBundle.test_resourcesBundle URLForResource:@"fragment-navigation-before-load-event" withExtension:@"html"];
+    RetainPtr url1 = [NSBundle.test_resourcesBundle URLForResource:@"simple" withExtension:@"html"];
+    RetainPtr url2 = [NSBundle.test_resourcesBundle URLForResource:@"fragment-navigation-before-load-event" withExtension:@"html"];
 
-    [webView loadRequest:[NSURLRequest requestWithURL:url1]];
+    [webView loadRequest:[NSURLRequest requestWithURL:url1.get()]];
     [navigationDelegate waitForDidFinishNavigationOrDidSameDocumentNavigation];
 
-    [webView loadRequest:[NSURLRequest requestWithURL:url2]];
+    [webView loadRequest:[NSURLRequest requestWithURL:url2.get()]];
     [navigationDelegate waitForDidFinishNavigation];
 
     // Page navigated to #fragment before the load event.
-    RetainPtr expectedURLString = makeString(String(url2.absoluteString), "#fragment"_s).createNSString();
+    RetainPtr expectedURLString = makeString(String([url2 absoluteString]), "#fragment"_s).createNSString();
     EXPECT_STREQ([webView URL].absoluteString.UTF8String, expectedURLString.get().UTF8String);
 
     // Navigate with a user gesture.
@@ -859,15 +879,15 @@ TEST(WKBackForwardList, BackForwardNavigationDoesNotSkipUpdatedItemWithRecentUse
 
 TEST(WKBackForwardList, BackNavigationHijacking)
 {
-    auto webView = adoptNS([[WKWebView alloc] init]);
+    RetainPtr webView = adoptNS([[WKWebView alloc] init]);
 
-    auto navigationDelegate = adoptNS([WKBackForwardNavigationDelegate new]);
+    RetainPtr navigationDelegate = adoptNS([WKBackForwardNavigationDelegate new]);
     webView.get().navigationDelegate = navigationDelegate.get();
 
-    NSURL *url1 = [NSBundle.test_resourcesBundle URLForResource:@"simple" withExtension:@"html"];
-    NSURL *url2 = [NSBundle.test_resourcesBundle URLForResource:@"simple2" withExtension:@"html"];
+    RetainPtr url1 = [NSBundle.test_resourcesBundle URLForResource:@"simple" withExtension:@"html"];
+    RetainPtr url2 = [NSBundle.test_resourcesBundle URLForResource:@"simple2" withExtension:@"html"];
 
-    [webView loadRequest:[NSURLRequest requestWithURL:url1]];
+    [webView loadRequest:[NSURLRequest requestWithURL:url1.get()]];
     [navigationDelegate waitForDidFinishNavigationOrDidSameDocumentNavigation];
 
     [webView _evaluateJavaScriptWithoutUserGesture:@"history.pushState(null, null, '');" completionHandler:nil];
@@ -878,20 +898,20 @@ TEST(WKBackForwardList, BackNavigationHijacking)
     [navigationDelegate waitForDidFinishNavigationOrDidSameDocumentNavigation];
     TestWebKitAPI::Util::run(&ranJS);
 
-    [webView loadRequest:[NSURLRequest requestWithURL:url2]];
+    [webView loadRequest:[NSURLRequest requestWithURL:url2.get()]];
     [navigationDelegate waitForDidFinishNavigationOrDidSameDocumentNavigation];
-    EXPECT_STREQ([webView URL].absoluteString.UTF8String, url2.absoluteString.UTF8String);
+    EXPECT_STREQ([webView URL].absoluteString.UTF8String, [url2 absoluteString].UTF8String);
 
     EXPECT_TRUE(webView.get().backForwardList.backItem._wasCreatedByJSWithoutUserInteraction);
     [webView goBack];
     [navigationDelegate waitForDidFinishNavigationOrDidSameDocumentNavigation];
-    EXPECT_STREQ([webView URL].absoluteString.UTF8String, url1.absoluteString.UTF8String);
+    EXPECT_STREQ([webView URL].absoluteString.UTF8String, [url1 absoluteString].UTF8String);
 
     TestWebKitAPI::Util::spinRunLoop(10);
     usleep(100000);
     TestWebKitAPI::Util::spinRunLoop(10);
 
-    EXPECT_STREQ([webView URL].absoluteString.UTF8String, url1.absoluteString.UTF8String);
+    EXPECT_STREQ([webView URL].absoluteString.UTF8String, [url1 absoluteString].UTF8String);
 }
 
 TEST(WKBackForwardList, BackForwardListRemoveAndAddSubframes)
@@ -904,10 +924,10 @@ TEST(WKBackForwardList, BackForwardListRemoveAndAddSubframes)
         { "/frame2"_s, { "<script> alert('frame2'); </script>"_s } },
         { "/frame3"_s, { "<script> alert('frame3'); </script>"_s } },
     }, TestWebKitAPI::HTTPServer::Protocol::Https);
-    auto webView = adoptNS([[WKWebView alloc] init]);
-    auto navigationDelegate = adoptNS([WKBackForwardNavigationDelegate new]);
+    RetainPtr webView = adoptNS([[WKWebView alloc] init]);
+    RetainPtr navigationDelegate = adoptNS([WKBackForwardNavigationDelegate new]);
     webView.get().navigationDelegate = navigationDelegate.get();
-    auto uiDelegate = adoptNS([TestUIDelegate new]);
+    RetainPtr uiDelegate = adoptNS([TestUIDelegate new]);
     webView.get().UIDelegate = uiDelegate.get();
 
     [webView loadRequest:server.request("/index"_s)];
@@ -947,7 +967,7 @@ TEST(WKBackForwardList, SessionStateTitleTruncation)
         { "/"_s, { "<script>document.title='a'.repeat(10000);window.history.pushState({}, '', window.location+'?a=b');</script>"_s } }
     });
 
-    auto webView = adoptNS([WKWebView new]);
+    RetainPtr webView = adoptNS([WKWebView new]);
     [webView loadRequest:server.request()];
     while (!webView.get().canGoBack)
         TestWebKitAPI::Util::spinRunLoop();
@@ -1109,6 +1129,308 @@ TEST(WKBackForwardList, NoPageCacheGoBackAfterNavigatingSameSiteIframe)
     runGoBackAfterNavigatingSameSiteIframe(ShouldEnablePageCache::No);
 }
 
+TEST(WKBackForwardList, RemoveAllItems)
+{
+    RetainPtr webView = adoptNS([[WKWebView alloc] init]);
+
+    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:loadableURL1]]];
+    [webView _test_waitForDidFinishNavigation];
+
+    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:loadableURL2]]];
+    [webView _test_waitForDidFinishNavigation];
+
+    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:loadableURL3]]];
+    [webView _test_waitForDidFinishNavigation];
+
+    WKBackForwardList *list = [webView backForwardList];
+    EXPECT_EQ(list.backList.count, (NSUInteger)2);
+    EXPECT_EQ(list.forwardList.count, (NSUInteger)0);
+
+    [list _removeAllItems];
+
+    EXPECT_EQ(list.backList.count, (NSUInteger)0);
+    EXPECT_EQ(list.forwardList.count, (NSUInteger)0);
+    EXPECT_EQ(list.currentItem, nil);
+}
+
+TEST(WKBackForwardList, ClearKeepsCurrentItem)
+{
+    RetainPtr webView = adoptNS([[WKWebView alloc] init]);
+
+    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:loadableURL1]]];
+    [webView _test_waitForDidFinishNavigation];
+
+    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:loadableURL2]]];
+    [webView _test_waitForDidFinishNavigation];
+
+    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:loadableURL3]]];
+    [webView _test_waitForDidFinishNavigation];
+
+    [webView goBack];
+    [webView _test_waitForDidFinishNavigation];
+
+    // entries = [A, B(current), C]
+    WKBackForwardList *list = [webView backForwardList];
+    EXPECT_EQ(list.backList.count, (NSUInteger)1);
+    EXPECT_EQ(list.forwardList.count, (NSUInteger)1);
+    EXPECT_STREQ([[list.currentItem URL] absoluteString].UTF8String, loadableURL2.UTF8String);
+
+    [list _clear];
+
+    // Only the current item should remain.
+    EXPECT_EQ(list.backList.count, (NSUInteger)0);
+    EXPECT_EQ(list.forwardList.count, (NSUInteger)0);
+    EXPECT_STREQ([[list.currentItem URL] absoluteString].UTF8String, loadableURL2.UTF8String);
+}
+
+TEST(WKBackForwardList, ClearWithSingleItemDoesNothing)
+{
+    RetainPtr webView = adoptNS([[WKWebView alloc] init]);
+
+    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:loadableURL1]]];
+    [webView _test_waitForDidFinishNavigation];
+
+    WKBackForwardList *list = [webView backForwardList];
+    EXPECT_EQ(list.backList.count, (NSUInteger)0);
+    EXPECT_EQ(list.forwardList.count, (NSUInteger)0);
+
+    [list _clear];
+
+    // A single-item list should be unchanged.
+    EXPECT_EQ(list.backList.count, (NSUInteger)0);
+    EXPECT_EQ(list.forwardList.count, (NSUInteger)0);
+    EXPECT_STREQ([[list.currentItem URL] absoluteString].UTF8String, loadableURL1.UTF8String);
+}
+
+TEST(WKBackForwardList, LoggingString)
+{
+    RetainPtr webView = adoptNS([[WKWebView alloc] init]);
+
+    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:loadableURL1]]];
+    [webView _test_waitForDidFinishNavigation];
+
+    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:loadableURL2]]];
+    [webView _test_waitForDidFinishNavigation];
+
+    NSString *description = [[webView backForwardList] _loggingStringForTesting];
+    EXPECT_GT(description.length, 0U);
+    EXPECT_TRUE([description containsString:@"no%20error"]);
+}
+
+TEST(WKBackForwardList, PageClosed)
+{
+    RetainPtr webView = adoptNS([[WKWebView alloc] init]);
+
+    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:loadableURL1]]];
+    [webView _test_waitForDidFinishNavigation];
+
+    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:loadableURL2]]];
+    [webView _test_waitForDidFinishNavigation];
+
+    EXPECT_EQ([webView backForwardList].backList.count, (NSUInteger)1);
+
+    [webView _close];
+
+    EXPECT_EQ([webView backForwardList].backList.count, (NSUInteger)0);
+    EXPECT_EQ([webView backForwardList].currentItem, nil);
+
+    webView = nil;
+    // If the deinit assertion fires this test will crash.
+}
+
+TEST(WKBackForwardList, RestoreFromStateAndSetItemsAsRestoredFromSession)
+{
+    // Exercise restoreFromState and setItemsAsRestoredFromSession (without filter)
+    // by restoring session state via _restoreSessionState:andNavigate:YES.
+    RetainPtr url1 = [NSBundle.test_resourcesBundle URLForResource:@"simple" withExtension:@"html"];
+    RetainPtr url2 = [NSBundle.test_resourcesBundle URLForResource:@"simple2" withExtension:@"html"];
+    RetainPtr url3 = [NSBundle.test_resourcesBundle URLForResource:@"simple3" withExtension:@"html"];
+
+    RetainPtr source = adoptNS([[WKWebView alloc] init]);
+    [source loadRequest:[NSURLRequest requestWithURL:url1.get()]];
+    [source _test_waitForDidFinishNavigation];
+    [source loadRequest:[NSURLRequest requestWithURL:url2.get()]];
+    [source _test_waitForDidFinishNavigation];
+    [source loadRequest:[NSURLRequest requestWithURL:url3.get()]];
+    [source _test_waitForDidFinishNavigation];
+
+    _WKSessionState *sessionState = [source _sessionState];
+
+    RetainPtr webView = adoptNS([[WKWebView alloc] init]);
+    [webView _restoreSessionState:sessionState andNavigate:YES];
+    [webView _test_waitForDidFinishNavigation];
+
+    WKBackForwardList *list = [webView backForwardList];
+    EXPECT_EQ(list.backList.count, (NSUInteger)2);
+    EXPECT_EQ(list.forwardList.count, (NSUInteger)0);
+    EXPECT_STREQ([[list.currentItem URL] absoluteString].UTF8String, [url3 absoluteString].UTF8String);
+}
+
+TEST(WKBackForwardList, BackwardSkipIteratesThroughConsecutiveJSItems)
+{
+    // Covers the while-loop in itemSkippingBackForwardItemsAddedByJSWithoutUserGesture
+    // for the backward direction, plus the backward post-loop step.
+    //
+    // State: url1 -> url2 -> url2#a(JS) -> url2#b(JS, current)
+    //
+    // goBack: current is JS, item at -1 (url2#a) is also JS, so the while loop
+    // iterates past it to url2 (non-JS). The backward post-loop then steps one
+    // further to url1, which is the final navigation target.
+    //
+    // goForward from url1: url2 is immediately forward and is non-JS (main while
+    // skipped), but url2#a and url2#b beyond it are JS, so the forward inner while
+    // advances to url2#b.
+
+    RetainPtr webView = adoptNS([[WKWebView alloc] init]);
+    RetainPtr navigationDelegate = adoptNS([WKBackForwardNavigationDelegate new]);
+    webView.get().navigationDelegate = navigationDelegate.get();
+
+    RetainPtr url1 = [NSBundle.test_resourcesBundle URLForResource:@"simple" withExtension:@"html"];
+    RetainPtr url2 = [NSBundle.test_resourcesBundle URLForResource:@"simple2" withExtension:@"html"];
+
+    [webView loadRequest:[NSURLRequest requestWithURL:url1.get()]];
+    [navigationDelegate waitForDidFinishNavigationOrDidSameDocumentNavigation];
+
+    [webView loadRequest:[NSURLRequest requestWithURL:url2.get()]];
+    [navigationDelegate waitForDidFinishNavigationOrDidSameDocumentNavigation];
+
+    [webView _evaluateJavaScriptWithoutUserGesture:@"history.pushState(null, '', '#a');" completionHandler:nil];
+    [navigationDelegate waitForDidFinishNavigationOrDidSameDocumentNavigation];
+
+    [webView _evaluateJavaScriptWithoutUserGesture:@"history.pushState(null, '', '#b');" completionHandler:nil];
+    [navigationDelegate waitForDidFinishNavigationOrDidSameDocumentNavigation];
+
+    EXPECT_EQ([webView backForwardList].backList.count, 1U);
+
+    [webView goBack];
+    [navigationDelegate waitForDidFinishNavigationOrDidSameDocumentNavigation];
+
+    EXPECT_STREQ([webView URL].absoluteString.UTF8String, [url1 absoluteString].UTF8String);
+    EXPECT_EQ([webView backForwardList].backList.count, 0U);
+    EXPECT_EQ([webView backForwardList].forwardList.count, 1U);
+
+    [webView goForward];
+    [navigationDelegate waitForDidFinishNavigationOrDidSameDocumentNavigation];
+
+    RetainPtr expectedURL = makeString(String([url2 absoluteString]), "#b"_s).createNSString();
+    EXPECT_STREQ([webView URL].absoluteString.UTF8String, expectedURL.get().UTF8String);
+    EXPECT_EQ([webView backForwardList].backList.count, 1U);
+    EXPECT_EQ([webView backForwardList].forwardList.count, 0U);
+}
+
+TEST(WKBackForwardList, ForwardSkipIteratesThroughLeadingConsecutiveJSItems)
+{
+    // Covers the while-loop in itemSkippingBackForwardItemsAddedByJSWithoutUserGesture
+    // for the forward direction when the immediately-forward item is JS.
+    //
+    // State: url1 -> url1#a(JS) -> url1#b(JS) -> url2
+    //
+    // Navigate directly to url1, then goForward: item at +1 is url1#a (JS), so the
+    // main while iterates past url1#a and url1#b, reaching url2 (non-JS). Nothing
+    // follows url2, so the inner while is skipped and we land on url2.
+
+    RetainPtr webView = adoptNS([[WKWebView alloc] init]);
+    RetainPtr navigationDelegate = adoptNS([WKBackForwardNavigationDelegate new]);
+    webView.get().navigationDelegate = navigationDelegate.get();
+
+    RetainPtr url1 = [NSBundle.test_resourcesBundle URLForResource:@"simple" withExtension:@"html"];
+    RetainPtr url2 = [NSBundle.test_resourcesBundle URLForResource:@"simple2" withExtension:@"html"];
+
+    [webView loadRequest:[NSURLRequest requestWithURL:url1.get()]];
+    [navigationDelegate waitForDidFinishNavigationOrDidSameDocumentNavigation];
+
+    [webView _evaluateJavaScriptWithoutUserGesture:@"history.pushState(null, '', '#a');" completionHandler:nil];
+    [navigationDelegate waitForDidFinishNavigationOrDidSameDocumentNavigation];
+
+    [webView _evaluateJavaScriptWithoutUserGesture:@"history.pushState(null, '', '#b');" completionHandler:nil];
+    [navigationDelegate waitForDidFinishNavigationOrDidSameDocumentNavigation];
+
+    [webView loadRequest:[NSURLRequest requestWithURL:url2.get()]];
+    [navigationDelegate waitForDidFinishNavigationOrDidSameDocumentNavigation];
+
+    // backList is ordered oldest-first; firstObject is url1 (the original loadRequest item).
+    WKBackForwardListItem *url1Item = [webView backForwardList].backList.firstObject;
+    [webView goToBackForwardListItem:url1Item];
+    [navigationDelegate waitForDidFinishNavigationOrDidSameDocumentNavigation];
+
+    EXPECT_STREQ([webView URL].absoluteString.UTF8String, [url1 absoluteString].UTF8String);
+
+    [webView goForward];
+    [navigationDelegate waitForDidFinishNavigationOrDidSameDocumentNavigation];
+
+    EXPECT_STREQ([webView URL].absoluteString.UTF8String, [url2 absoluteString].UTF8String);
+    EXPECT_EQ([webView backForwardList].backList.count, 3U);
+    EXPECT_EQ([webView backForwardList].forwardList.count, 0U);
+}
+
+TEST(WKBackForwardList, BackwardSkipReturnsNonJSItemWhenNothingFurtherBack)
+{
+    // Covers the guard in the backward post-loop of
+    // itemSkippingBackForwardItemsAddedByJSWithoutUserGesture (line 660-662).
+    //
+    // State: url1 -> url1#a(JS, current)
+    //
+    // goBack: current is JS so we don't early-return. Item at -1 is url1 (non-JS)
+    // so the main while is skipped. The backward post-loop tries to step one further
+    // back (itemAtIndex(-2)) which is nil, so it returns originalItem (url1).
+
+    RetainPtr webView = adoptNS([[WKWebView alloc] init]);
+    RetainPtr navigationDelegate = adoptNS([WKBackForwardNavigationDelegate new]);
+    webView.get().navigationDelegate = navigationDelegate.get();
+
+    RetainPtr url1 = [NSBundle.test_resourcesBundle URLForResource:@"simple" withExtension:@"html"];
+
+    [webView loadRequest:[NSURLRequest requestWithURL:url1.get()]];
+    [navigationDelegate waitForDidFinishNavigationOrDidSameDocumentNavigation];
+
+    [webView _evaluateJavaScriptWithoutUserGesture:@"history.pushState(null, '', '#a');" completionHandler:nil];
+    [navigationDelegate waitForDidFinishNavigationOrDidSameDocumentNavigation];
+
+    EXPECT_TRUE([webView backForwardList].currentItem._wasCreatedByJSWithoutUserInteraction);
+
+    [webView goBack];
+    [navigationDelegate waitForDidFinishNavigationOrDidSameDocumentNavigation];
+
+    EXPECT_STREQ([webView URL].absoluteString.UTF8String, [url1 absoluteString].UTF8String);
+    EXPECT_EQ([webView backForwardList].backList.count, 0U);
+    EXPECT_EQ([webView backForwardList].forwardList.count, 0U);
+}
+
+TEST(WKBackForwardList, ForwardSkipReturnsFirstJSItemWhenAllForwardItemsAreJS)
+{
+    // Create a back/forward list with the following state:
+    // url1 -> url1#a(JS) -> url1#b(JS) -> url1#c(JS)
+    //
+    // Navigate to url1's item, and verify the API visible forward list is empty.
+
+    RetainPtr webView = adoptNS([[WKWebView alloc] init]);
+    RetainPtr navigationDelegate = adoptNS([WKBackForwardNavigationDelegate new]);
+    webView.get().navigationDelegate = navigationDelegate.get();
+
+    RetainPtr url1 = [NSBundle.test_resourcesBundle URLForResource:@"simple" withExtension:@"html"];
+
+    [webView loadRequest:[NSURLRequest requestWithURL:url1.get()]];
+    [navigationDelegate waitForDidFinishNavigationOrDidSameDocumentNavigation];
+
+    [webView _evaluateJavaScriptWithoutUserGesture:@"history.pushState(null, '', '#a');" completionHandler:nil];
+    [navigationDelegate waitForDidFinishNavigationOrDidSameDocumentNavigation];
+
+    [webView _evaluateJavaScriptWithoutUserGesture:@"history.pushState(null, '', '#b');" completionHandler:nil];
+    [navigationDelegate waitForDidFinishNavigationOrDidSameDocumentNavigation];
+
+    [webView _evaluateJavaScriptWithoutUserGesture:@"history.pushState(null, '', '#c');" completionHandler:nil];
+    [navigationDelegate waitForDidFinishNavigationOrDidSameDocumentNavigation];
+
+    WKBackForwardListItem *url1Item = [webView backForwardList].backList.firstObject;
+    [webView goToBackForwardListItem:url1Item];
+    [navigationDelegate waitForDidFinishNavigationOrDidSameDocumentNavigation];
+
+    EXPECT_STREQ([webView URL].absoluteString.UTF8String, [url1 absoluteString].UTF8String);
+
+    EXPECT_EQ([webView backForwardList].backList.count, 0U);
+    EXPECT_EQ([webView backForwardList].forwardList.count, 0U);
+}
+
 static void runGoBackAfterNavigatingSameSiteIframe2(ShouldEnablePageCache shouldEnablePageCache)
 {
     TestWebKitAPI::HTTPServer server({
@@ -1197,4 +1519,113 @@ TEST(WKBackForwardList, PageCacheGoBackAfterNavigatingSameSiteIframe2)
 TEST(WKBackForwardList, NoPageCacheGoBackAfterNavigatingSameSiteIframe2)
 {
     runGoBackAfterNavigatingSameSiteIframe2(ShouldEnablePageCache::No);
+}
+
+TEST(WKBackForwardList, BackForwardNavigationSkipsPromiseRedirectWithoutUserInteraction)
+{
+    // When a web page asynchronously adds items to the session history after the load event,
+    // the JavaScript visible session history should see the new entries... But the browser-visible
+    // session history (like what the user sees when looking at the back/forward list buttons) now
+    // hides these entries.
+    //
+    // This test uses both JavaScript and the WKBackForwardList API to verify both views of the
+    // session history are as expected.
+
+    TestWebKitAPI::HTTPServer server({
+        { "/opener"_s, { "<a id='link' href='/pageA' target='_blank'>Open</a>"
+            "<script>function clickLink() { document.getElementById('link').click(); }</script>"_s } },
+        { "/pageA"_s, { "<script>"
+            "window.onload = function() {"
+            "  var data = new TextEncoder().encode('test data for hashing');"
+            "  crypto.subtle.digest('SHA-256', data).then(function(hash) {"
+            "    return crypto.subtle.importKey('raw', hash, { name: 'AES-CBC', length: 256 }, false, ['encrypt']);"
+            "  }).then(function(key) {"
+            "    var iv = new Uint8Array(16);"
+            "    return crypto.subtle.encrypt({ name: 'AES-CBC', iv: iv }, key, data);"
+            "  }).then(function(encrypted) {"
+            "    window.location.href = '/pageB';"
+            "  });"
+            "};"
+            "</script>"_s } },
+        { "/pageB"_s, { "Page B"_s } },
+        { "/pageC"_s, { "Page C"_s } },
+        { "/pageD"_s, { "Page D"_s } },
+    }, TestWebKitAPI::HTTPServer::Protocol::Http);
+
+    RetainPtr openerWebView = adoptNS([[TestWKWebView alloc] initWithFrame:CGRectZero]);
+    [openerWebView configuration].preferences.javaScriptCanOpenWindowsAutomatically = YES;
+
+    __block RetainPtr<TestWKWebView> popupWebView;
+    __block bool popupCreated = false;
+    RetainPtr navigationDelegate = adoptNS([WKBackForwardNavigationDelegate new]);
+
+    RetainPtr uiDelegate = adoptNS([TestUIDelegate new]);
+    uiDelegate.get().createWebViewWithConfiguration = ^(WKWebViewConfiguration *configuration, WKNavigationAction *action, WKWindowFeatures *windowFeatures) {
+        popupWebView = adoptNS([[TestWKWebView alloc] initWithFrame:CGRectZero configuration:configuration]);
+        [popupWebView setNavigationDelegate:navigationDelegate.get()];
+        popupCreated = true;
+        return popupWebView.get();
+    };
+    [openerWebView setUIDelegate:uiDelegate.get()];
+
+    RetainPtr openerNavigationDelegate = adoptNS([WKBackForwardNavigationDelegate new]);
+    [openerWebView setNavigationDelegate:openerNavigationDelegate.get()];
+    [openerWebView loadRequest:server.request("/opener"_s)];
+    [openerNavigationDelegate waitForDidFinishNavigation];
+
+    [openerWebView evaluateJavaScript:@"clickLink()" completionHandler:nil];
+    TestWebKitAPI::Util::run(&popupCreated);
+
+    // Wait for two navigations to finish: To page A, then to Page B.
+    [navigationDelegate waitForDidFinishNavigation];
+    [navigationDelegate waitForDidFinishNavigation];
+
+    // Page A did some crypto operations in a promise chain.
+    // At the end of that promise chain it did a JS redirect to page B.
+    // So the session history looks like this:
+    // (A) -> (B)*
+    // Parenthesis indicates the page had no user interaction.
+    // Asterisk indicates the current item.
+    // JavaScript will always see the full session history, so the length there is 2.
+    EXPECT_STREQ([[popupWebView stringByEvaluatingJavaScript:@"history.length"] UTF8String], "2");
+
+    // But the API back/forward list ignores entries without user interaction.
+    // Therefore both the backList and forwardList should be empty.
+    EXPECT_EQ([popupWebView backForwardList].backList.count, 0U);
+    EXPECT_EQ([popupWebView backForwardList].forwardList.count, 0U);
+
+    [popupWebView loadRequest:server.request("/pageC"_s)];
+    [navigationDelegate waitForDidFinishNavigation];
+
+    // The history now looks like this:
+    // (A) -> (B) -> C*
+    // JavaScript sees all 3, but the API back/forward list ignores those first two entries.
+    EXPECT_STREQ([[popupWebView stringByEvaluatingJavaScript:@"history.length"] UTF8String], "3");
+    EXPECT_EQ([popupWebView backForwardList].backList.count, 0U);
+    EXPECT_EQ([popupWebView backForwardList].forwardList.count, 0U);
+    EXPECT_STREQ([popupWebView URL].absoluteString.UTF8String, server.request("/pageC"_s).URL.absoluteString.UTF8String);
+
+    [popupWebView loadRequest:server.request("/pageD"_s)];
+    [navigationDelegate waitForDidFinishNavigation];
+
+    // The history now looks like this:
+    // (A) -> (B) -> C -> D*
+    // JavaScript sees all 4, the API back/forward list should see only 2.
+    EXPECT_STREQ([[popupWebView stringByEvaluatingJavaScript:@"history.length"] UTF8String], "4");
+    EXPECT_EQ([popupWebView backForwardList].backList.count, 1U);
+    EXPECT_EQ([popupWebView backForwardList].forwardList.count, 0U);
+    EXPECT_STREQ([popupWebView URL].absoluteString.UTF8String, server.request("/pageD"_s).URL.absoluteString.UTF8String);
+
+    [popupWebView goBack];
+    [navigationDelegate waitForDidFinishNavigation];
+
+    // The history now looks like this:
+    // (A) -> (B) -> C* -> D
+    EXPECT_EQ([popupWebView backForwardList].backList.count, 0U);
+    EXPECT_EQ([popupWebView backForwardList].forwardList.count, 1U);
+    EXPECT_STREQ([popupWebView URL].absoluteString.UTF8String, server.request("/pageC"_s).URL.absoluteString.UTF8String);
+
+    // Attempting to goBack now should simply fail.
+    auto *navigation = [popupWebView goBack];
+    EXPECT_NULL(navigation);
 }

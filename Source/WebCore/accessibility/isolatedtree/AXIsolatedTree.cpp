@@ -28,6 +28,7 @@
 #if ENABLE(ACCESSIBILITY_ISOLATED_TREE)
 #include "AXIsolatedTree.h"
 
+#include "AccessibilityNodeObjectInlines.h"
 #include "AXAttributeCacheScope.h"
 #include "AXGeometryManager.h"
 #include "AXIsolatedObject.h"
@@ -116,6 +117,10 @@ Ref<AXIsolatedTree> AXIsolatedTree::createEmpty(AXObjectCache& axObjectCache)
     // Now that the tree is ready to take client requests, add it to the tree maps so that it can be found.
     storeTree(axObjectCache, tree);
 
+#if ENABLE(ACCESSIBILITY_LOCAL_FRAME)
+    tree->updateFrameGeometryAndScrollPositionIfNeeded(axObjectCache);
+#endif
+
     return tree;
 }
 
@@ -196,11 +201,6 @@ RefPtr<AXIsolatedTree> AXIsolatedTree::create(AXObjectCache& axObjectCache)
     tree->setInitialSortedNonRootWebAreas(axIDs(axObjectCache.sortedNonRootWebAreas()));
     tree->updateLoadingProgress(axObjectCache.loadingProgress());
 
-#if ENABLE(ACCESSIBILITY_LOCAL_FRAME)
-    if (std::optional geometry = axObjectCache.getAndUpdateFrameGeometry())
-        tree->setFrameGeometry(FrameGeometry { *geometry });
-#endif
-
     auto relations = axObjectCache.relations();
     // Add unconnected nodes for relation origins and targets that are either
     // ignored or have no renderer (e.g., inside display:none containers).
@@ -221,6 +221,10 @@ RefPtr<AXIsolatedTree> AXIsolatedTree::create(AXObjectCache& axObjectCache)
 
     // Now that the tree is ready to take client requests, add it to the tree maps so that it can be found.
     storeTree(axObjectCache, tree);
+
+#if ENABLE(ACCESSIBILITY_LOCAL_FRAME)
+    tree->updateFrameGeometryAndScrollPositionIfNeeded(axObjectCache);
+#endif
 
     if (AXObjectCache::isAppleInternalInstall()) [[unlikely]]
         WTFEndSignpostAlways(tree.ptr(), InitialAccessibilityIsolatedTreeBuild);
@@ -311,13 +315,6 @@ void AXIsolatedTree::removeTreeForFrameID(FrameIdentifier frameID)
 RefPtr<AXIsolatedTree> AXIsolatedTree::treeForFrameID(FrameIdentifier frameID)
 {
     Locker locker { s_storeLock };
-    return treeFrameCache().get(frameID);
-}
-
-RefPtr<AXIsolatedTree> AXIsolatedTree::treeForFrameIDAlreadyLocked(FrameIdentifier frameID)
-{
-    AX_BROKEN_ASSERT(s_storeLock.isHeld());
-
     return treeFrameCache().get(frameID);
 }
 
@@ -415,7 +412,7 @@ void AXIsolatedTree::addUnconnectedNode(Ref<AccessibilityObject> axObject)
     m_unconnectedNodes.add(objectID);
 }
 
-void AXIsolatedTree::queueRemovals(Vector<AXID>&& subtreeRemovals)
+void AXIsolatedTree::queueRemovals(Vector<NodeAndParentID>&& subtreeRemovals)
 {
     AX_ASSERT(isMainThread());
 
@@ -423,12 +420,12 @@ void AXIsolatedTree::queueRemovals(Vector<AXID>&& subtreeRemovals)
     queueRemovalsLocked(WTF::move(subtreeRemovals));
 }
 
-void AXIsolatedTree::queueRemovalsLocked(Vector<AXID>&& subtreeRemovals)
+void AXIsolatedTree::queueRemovalsLocked(Vector<NodeAndParentID>&& subtreeRemovals)
 {
     AX_ASSERT(isMainThread());
     AX_ASSERT(m_changeLogLock.isLocked());
 
-    m_pendingSubtreeRemovals.addAll(WTF::move(subtreeRemovals));
+    m_pendingSubtreeRemovals.appendVector(WTF::move(subtreeRemovals));
     m_pendingProtectedFromDeletionIDs.addAll(std::exchange(m_protectedFromDeletionIDs, { }));
 }
 
@@ -478,7 +475,7 @@ Vector<AXIsolatedTree::NodeChange> AXIsolatedTree::resolveAppends()
     return resolvedAppends;
 }
 
-void AXIsolatedTree::queueAppendsAndRemovals(Vector<NodeChange>&& appends, Vector<AXID>&& subtreeRemovals)
+void AXIsolatedTree::queueAppendsAndRemovals(Vector<NodeChange>&& appends, Vector<NodeAndParentID>&& subtreeRemovals)
 {
     AX_ASSERT(isMainThread());
 
@@ -1021,7 +1018,15 @@ void AXIsolatedTree::updateChildren(AccessibilityObject& axObject, ResolveNodeCh
     // An example of this is when an empty element such as a <canvas> or <div>
     // has added a new child. So find the closest ancestor of axObject that has
     // an associated isolated object and update its children.
-    auto* axAncestor = &axObject;
+    //
+    // This behavior is important despite the isolated tree including ignored
+    // objects (and thus every object being "in-tree"). Without it, if we build
+    // the isolated tree from a main-thread tree that has only a scroll area and
+    // web area, the incremental tree updates that follow may not actually ever
+    // update the webarea's empty children, leaving the whole tree empty forever.
+    RefPtr axAncestor = &axObject;
+    while (axAncestor && !m_nodeMap.contains(axAncestor->objectID()))
+        axAncestor = downcast<AccessibilityObject>(axAncestor->parentInCoreTree());
 
     if (!axAncestor || axAncestor->isDetached()) {
         // This update was triggered before the isolated tree has been repopulated.
@@ -1030,7 +1035,9 @@ void AXIsolatedTree::updateChildren(AccessibilityObject& axObject, ResolveNodeCh
         return;
     }
 
-    // FIXME: This copy out of the hashmap seems unnecessary — can we use HashMap::find instead?
+    // This must be a copy, not a reference via HashMap::find, because collectNodeChangesForSubtree
+    // (called below) can insert into m_nodeMap, potentially triggering a rehash that would
+    // invalidate any iterator or reference into the map.
     auto oldIDs = m_nodeMap.get(axAncestor->objectID());
     auto& oldChildrenIDs = oldIDs.childrenIDs;
 
@@ -1095,7 +1102,9 @@ void AXIsolatedTree::updateChildren(AccessibilityObject& axObject, ResolveNodeCh
         updateDependentProperties(*axAncestor);
     }
 
-    m_subtreesToRemove.appendVector(WTF::move(oldChildrenIDs));
+    AXID parentID = axAncestor->objectID();
+    for (AXID childID : oldChildrenIDs)
+        m_subtreesToRemove.append({ childID, parentID });
     if (resolveNodeChanges == ResolveNodeChanges::Yes)
         queueRemovalsAndUnresolvedChanges();
 }
@@ -1125,12 +1134,6 @@ void AXIsolatedTree::setPageActivityState(OptionSet<ActivityState> state)
 OptionSet<ActivityState> AXIsolatedTree::pageActivityState() const
 {
     Locker locker { s_storeLock };
-    return m_pageActivityState;
-}
-
-OptionSet<ActivityState> AXIsolatedTree::lockedPageActivityState() const
-{
-    AX_ASSERT(s_storeLock.isLocked());
     return m_pageActivityState;
 }
 
@@ -1258,10 +1261,21 @@ void AXIsolatedTree::setSelectedTextMarkerRange(AXTextMarkerRange&& range)
 }
 
 #if ENABLE(ACCESSIBILITY_LOCAL_FRAME)
-void AXIsolatedTree::setFrameGeometry(FrameGeometry&& geometry)
+void AXIsolatedTree::setFrameGeometry(AXFrameGeometry&& geometry, IntPoint viewOriginScrollPosition)
 {
     Locker locker { m_changeLogLock };
     m_pendingFrameGeometry = WTF::move(geometry);
+    m_pendingFrameViewOriginScrollPosition = viewOriginScrollPosition;
+}
+
+void AXIsolatedTree::updateFrameGeometryAndScrollPositionIfNeeded(AXObjectCache& cache)
+{
+    if (std::optional geometry = cache.getAndUpdateFrameGeometry()) {
+        IntPoint viewOriginScrollPosition;
+        if (CheckedPtr view = cache.document()->view())
+            viewOriginScrollPosition = IntPoint(view->documentScrollPositionRelativeToViewOrigin());
+        setFrameGeometry(AXFrameGeometry { *geometry }, viewOriginScrollPosition);
+    }
 }
 #endif
 
@@ -1301,8 +1315,7 @@ void AXIsolatedTree::updateRootScreenRelativePosition()
 
 #if ENABLE(ACCESSIBILITY_LOCAL_FRAME)
         // Sync current cache value to isolated tree and fire async request to keep it up-to-date.
-        if (std::optional geometry = cache->getAndUpdateFrameGeometry())
-            setFrameGeometry(FrameGeometry { *geometry });
+        updateFrameGeometryAndScrollPositionIfNeeded(*cache);
 #endif
     }
 }
@@ -1315,7 +1328,7 @@ void AXIsolatedTree::removeNode(AXID axID, std::optional<AXID> parentID)
 
     m_unresolvedPendingAppends.remove(axID);
     removeSubtreeFromNodeMap(axID, parentID);
-    queueRemovals({ axID });
+    queueRemovals({ { axID, parentID } });
 }
 
 void AXIsolatedTree::removeSubtreeFromNodeMap(std::optional<AXID> objectID, std::optional<AXID> axParentID)
@@ -1421,6 +1434,103 @@ void AXIsolatedTree::clearTreeContentsLocked()
     // will be cleaned up automatically when the tree is destroyed.
 }
 
+// When a node is queued for both subtree removal and appending in the same
+// batch (e.g. when an in-process FrameHost is replaced with an out-of-process
+// one during site isolation), the old subtree snapshot and the new one can
+// both end up in m_pendingAppends. The removal root may not yet be in the
+// node map, so deleteSubtree won't encounter it.
+//
+// For each unique appended ID, this function walks up its parent chain to
+// check whether any ancestor was removed from the same parent it's being
+// appended under. Results are memoized so each node is visited at most once
+// across all walks, giving O(n) total work.
+//
+// Nodes that were removed from one parent but appended under a different
+// parent are reparenting operations and should be kept.
+void AXIsolatedTree::removeStaleAppends(const Vector<NodeAndParentID>& removals)
+{
+    // Build a map from removed AXID to the parent it was removed from, for
+    // O(1) lookups during the ancestor walk.
+    HashMap<AXID, Markable<AXID>> removedNodeToParentMap;
+    for (const auto& removal : removals)
+        removedNodeToParentMap.set(removal.nodeID, removal.parentID);
+
+    // Build a map from appended AXID to its final parentID (last entry wins,
+    // since later appends override earlier ones in the append loop).
+    HashMap<AXID, Markable<AXID>> appendedParentIDs;
+    for (const auto& item : m_pendingAppends)
+        appendedParentIDs.set(item.data.axID, item.data.parentID);
+
+    // For each unique appended ID, walk up the parent chain to determine
+    // whether it or any ancestor was removed from the same parent it's being
+    // appended under. Memoize results so shared ancestors are only resolved
+    // once.
+    HashMap<AXID, bool> ancestorWasRemoved;
+    HashSet<AXID> idsToRemove;
+
+    for (const auto& appendedID : appendedParentIDs.keys()) {
+        if (ancestorWasRemoved.contains(appendedID))
+            continue;
+
+        Vector<AXID> unresolvedAncestors;
+        AXID currentID = appendedID;
+        std::optional<bool> result;
+
+        while (!result) {
+            auto cachedIterator = ancestorWasRemoved.find(currentID);
+            if (cachedIterator != ancestorWasRemoved.end()) {
+                result = cachedIterator->value;
+                break;
+            }
+
+            unresolvedAncestors.append(currentID);
+
+            // Check if this node was removed. If so, compare parents: only
+            // keep it if both parents are known and differ (a reparent).
+            // If either parent is unknown, treat as stale to be safe.
+            auto removedIterator = removedNodeToParentMap.find(currentID);
+            if (removedIterator != removedNodeToParentMap.end()) {
+                auto currentAppendIterator = appendedParentIDs.find(currentID);
+                Markable<AXID> appendedParentID = (currentAppendIterator != appendedParentIDs.end()) ? currentAppendIterator->value : Markable<AXID> { };
+                Markable<AXID> removedParentID = removedIterator->value;
+                bool isReparent = appendedParentID && removedParentID && *appendedParentID != *removedParentID;
+                result = !isReparent;
+                break;
+            }
+
+            // Find this node's parent, first in pending appends, then in
+            // the existing tree.
+            auto appendedIterator = appendedParentIDs.find(currentID);
+            if (appendedIterator != appendedParentIDs.end() && appendedIterator->value) {
+                currentID = *appendedIterator->value;
+                continue;
+            }
+
+            if (auto* existingObject = objectForID(currentID)) {
+                if (auto existingParentID = existingObject->parent()) {
+                    currentID = *existingParentID;
+                    continue;
+                }
+            }
+
+            // Reached a root or dead end — no removed ancestor.
+            result = false;
+        }
+
+        for (const auto& axID : unresolvedAncestors) {
+            ancestorWasRemoved.set(axID, *result);
+            if (*result)
+                idsToRemove.add(axID);
+        }
+    }
+
+    if (!idsToRemove.isEmpty()) {
+        m_pendingAppends.removeAllMatching([&](const NodeChange& change) {
+            return idsToRemove.contains(change.data.axID);
+        });
+    }
+}
+
 void AXIsolatedTree::applyPendingChangesLocked()
 {
     AXTRACE("AXIsolatedTree::applyPendingChanges"_s);
@@ -1446,48 +1556,55 @@ void AXIsolatedTree::applyPendingChangesLocked()
         m_focusedNodeID = m_pendingFocusedNodeID;
     }
 
-    while (m_pendingSubtreeRemovals.size()) {
-        // WTF_IGNORES_THREAD_SAFETY_ANALYSIS because we _do_ hold the m_changeLogLock, but the thread-safety
-        // analysis throws a false-positive compile error when we access m_pendingProtectedFromDeletionIDs in
-        // this lambda.
-        std::function<void(Ref<AXCoreObject>&&)> deleteSubtree = [this, protectedThis = Ref { *this }, &deleteSubtree] (Ref<AXCoreObject>&& coreObjectToDelete) WTF_IGNORES_THREAD_SAFETY_ANALYSIS {
-            auto& objectToDelete = downcast<AXIsolatedObject>(coreObjectToDelete.get());
-            while (objectToDelete.m_children.size()) {
-                Ref child = objectToDelete.m_children.takeLast();
-                if (!m_pendingProtectedFromDeletionIDs.contains(child->objectID()))
-                    deleteSubtree(WTF::move(child));
+    // Snapshot the IDs pending subtree removal before processing, so we can
+    // use them to filter stale nodes from m_pendingAppends afterwards. This is
+    // necessary because a pending removal root may not yet be in the node map
+    // (e.g. when an in-process FrameHost is replaced with an out-of-process
+    // one during site isolation), so deleteSubtree won't encounter it.
+    auto removedIDs = std::exchange(m_pendingSubtreeRemovals, { });
+
+    // WTF_IGNORES_THREAD_SAFETY_ANALYSIS because we _do_ hold the m_changeLogLock, but the thread-safety
+    // analysis throws a false-positive compile error when we access m_pendingProtectedFromDeletionIDs in
+    // this lambda.
+    std::function<void(Ref<AXCoreObject>&&)> deleteSubtree = [this, protectedThis = Ref { *this }, &deleteSubtree] (Ref<AXCoreObject>&& coreObjectToDelete) WTF_IGNORES_THREAD_SAFETY_ANALYSIS {
+        auto& objectToDelete = downcast<AXIsolatedObject>(coreObjectToDelete.get());
+        while (objectToDelete.m_children.size()) {
+            Ref child = objectToDelete.m_children.takeLast();
+            if (!m_pendingProtectedFromDeletionIDs.contains(child->objectID()))
+                deleteSubtree(WTF::move(child));
+        }
+
+        // There's no need to call the more comprehensive AXCoreObject::detach here since
+        // we're deleting the entire subtree of this object and thus don't need to `detachRemoteParts`.
+        objectToDelete.detachWrapper(AccessibilityDetachmentType::ElementDestroyed);
+
+        AXID deleteAXID = objectToDelete.objectID();
+        m_readerThreadNodeMap.remove(deleteAXID);
+
+        for (const AXID& childID : objectToDelete.m_unresolvedChildrenIDs) {
+            // Ideally, assuming m_children has been initialized, there would be no unresolved children IDs.
+            // But sometimes when initializing m_children, AXIsolatedTree::objectForID fails for an unknown
+            // reason, and thus we are left with an entry in m_unresolvedChildrenIDs. See the ASSERT in
+            // AXIsolatedObject::children. In case any of our unresolved IDs got populated with an object
+            // later somehow, try to clean them up.
+            if (!m_pendingProtectedFromDeletionIDs.contains(childID)) {
+                if (RefPtr child = m_readerThreadNodeMap.take(childID))
+                    deleteSubtree(child.releaseNonNull());
             }
+        }
+    };
 
-            // There's no need to call the more comprehensive AXCoreObject::detach here since
-            // we're deleting the entire subtree of this object and thus don't need to `detachRemoteParts`.
-            objectToDelete.detachWrapper(AccessibilityDetachmentType::ElementDestroyed);
-
-            auto deleteAXID = objectToDelete.objectID();
-            m_readerThreadNodeMap.remove(deleteAXID);
-            m_pendingSubtreeRemovals.remove(deleteAXID);
-
-            for (const AXID& childID : objectToDelete.m_unresolvedChildrenIDs) {
-                // Ideally, assuming m_children has been initialized, there would be no unresolved children IDs.
-                // But sometimes when initializing m_children, AXIsolatedTree::objectForID fails for an unknown
-                // reason, and thus we are left with an entry in m_unresolvedChildrenIDs. See the ASSERT in
-                // AXIsolatedObject::children. In case any of our unresolved IDs got populated with an object
-                // later somehow, try to clean them up.
-                if (!m_pendingProtectedFromDeletionIDs.contains(childID)) {
-                    if (RefPtr child = m_readerThreadNodeMap.take(childID))
-                        deleteSubtree(child.releaseNonNull());
-                }
-            }
-        };
-
-        // This dereference is safe because we checked m_pendingSubtreeRemovals.size() to get here.
-        auto axID = *m_pendingSubtreeRemovals.takeAny();
-        if (m_pendingProtectedFromDeletionIDs.contains(axID))
+    for (const auto& removal : removedIDs) {
+        if (m_pendingProtectedFromDeletionIDs.contains(removal.nodeID))
             continue;
 
-        if (RefPtr object = m_readerThreadNodeMap.take(axID))
+        if (RefPtr object = m_readerThreadNodeMap.take(removal.nodeID))
             deleteSubtree(object.releaseNonNull());
     }
     m_pendingProtectedFromDeletionIDs.clear();
+
+    if (!removedIDs.isEmpty())
+        removeStaleAppends(removedIDs);
 
     for (auto& item : m_pendingAppends) {
         auto axID = item.data.axID;
@@ -1561,6 +1678,8 @@ void AXIsolatedTree::applyPendingChangesLocked()
         m_frameGeometry = std::exchange(m_pendingFrameGeometry, std::nullopt).value();
         m_hasReceivedFrameGeometry = true;
     }
+    if (m_pendingFrameViewOriginScrollPosition)
+        m_frameViewOriginScrollPosition = std::exchange(m_pendingFrameViewOriginScrollPosition, std::nullopt).value();
 #endif
 
     // Do this at the end because it requires looking up the root node by ID, so doing it at the end
@@ -1604,12 +1723,19 @@ AXTreePtr findAXTree(Function<bool(AXTreePtr)>&& match)
     }
 
 #if ENABLE(ACCESSIBILITY_ISOLATED_TREE)
-    Locker locker { AXTreeStore<AXIsolatedTree>::s_storeLock };
-    for (auto it = AXTreeStore<AXIsolatedTree>::isolatedTreeMap().begin(); it != AXTreeStore<AXIsolatedTree>::isolatedTreeMap().end(); ++it) {
-        RefPtr tree = it->value.get();
-        if (!tree)
-            continue;
-
+    // Snapshot all live trees while holding the lock, then release it before
+    // calling the match callback. The callback can trigger applyPendingChanges
+    // (e.g. via focusedNodeID), which can call treeForFrameID via
+    // crossFrameChildObject, which needs to acquire s_storeLock.
+    Vector<RefPtr<AXIsolatedTree>> trees;
+    {
+        Locker locker { AXTreeStore<AXIsolatedTree>::s_storeLock };
+        for (auto& entry : AXTreeStore<AXIsolatedTree>::isolatedTreeMap()) {
+            if (RefPtr tree = entry.value.get())
+                trees.append(WTF::move(tree));
+        }
+    }
+    for (auto& tree : trees) {
         if (match(tree))
             return tree;
     }
@@ -2110,10 +2236,8 @@ IsolatedObjectData createIsolatedObjectData(const Ref<AccessibilityObject>& axOb
             setProperty(AXProperty::IsFocusedWebArea, object.isFocused());
         }
 
-        if (object.supportsPath()) {
+        if (object.supportsPath())
             setProperty(AXProperty::SupportsPath, true);
-            setProperty(AXProperty::Path, WTF::makeUnique<Path>(object.elementPath()));
-        }
 
         if (object.supportsKeyShortcuts()) {
             setProperty(AXProperty::SupportsKeyShortcuts, true);
