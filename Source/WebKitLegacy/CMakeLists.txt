@@ -14,7 +14,7 @@ set(WebKitLegacy_SOURCES
     WebCoreSupport/NetworkStorageSessionMap.cpp
     WebCoreSupport/WebBroadcastChannelRegistry.cpp
     WebCoreSupport/WebResourceLoadScheduler.cpp
-    WebCoreSupport/WebViewGroup.mm
+    WebCoreSupport/WebViewGroup.cpp
 )
 
 set(WebKitLegacy_PRIVATE_INCLUDE_DIRECTORIES

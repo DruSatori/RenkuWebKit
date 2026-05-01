@@ -28,6 +28,7 @@
 #ifdef BUILDING_WITH_CMAKE
 // WebSocketChannel.cpp (in Sources.txt, not loaded by CMake) depends on SocketStreamHandle.
 // Stub out -- WK2 NetworkProcess handles WebSockets.
+#import <WebCore/ThreadableWebSocketChannel.h>
 #import <WebCore/WebTransportSession.h>
 #import <wtf/CompletionHandler.h>
 
