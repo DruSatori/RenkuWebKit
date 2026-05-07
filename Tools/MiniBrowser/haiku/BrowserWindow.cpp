@@ -61,7 +61,7 @@ BrowserWindow::BrowserWindow()
 	m_ForwardButton = new BButton("","Forward", new BMessage(GO_FORWARD));
 	m_StopButton = new BButton("","Stop", new BMessage(STOP));
 
-	m_url = new BTextControl("url", "", "", NULL);
+	m_url = new BTextControl("url", "", "", new BMessage(GOTO_URL));
 
 	m_goButton = new BButton("", "Go", new BMessage(GOTO_URL));
 

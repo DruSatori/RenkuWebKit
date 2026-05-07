@@ -42,6 +42,10 @@ void NavigationClient::didCommitNavigation(WebPageProxy& page, API::Navigation* 
 {
     BMessage message(DID_COMMIT_NAVIGATION);
     m_webView->getAppLooper()->PostMessage(&message);
+
+    BMessage urlMessage(URL_CHANGE);
+    urlMessage.AddString("url", BString(m_webView->getCurrentURL()));
+    m_webView->getAppLooper()->PostMessage(&urlMessage);
 }
 
 void NavigationClient::didReceiveServerRedirectForProvisionalNavigation(WebPageProxy& page, API::Navigation* navigation, API::Object* userData)
