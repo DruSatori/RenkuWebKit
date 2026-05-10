@@ -67,7 +67,8 @@ ScrollbarThemeHaiku::~ScrollbarThemeHaiku()
 
 int ScrollbarThemeHaiku::scrollbarThickness(ScrollbarWidth scrollbarWidth, OverlayScrollbarSizeRelevancy overlayRelavancy)
 {
-    // FIXME: Should we make a distinction between a Small and a Regular Scrollbar?
+    if (scrollbarWidth == ScrollbarWidth::None || overlayRelavancy == OverlayScrollbarSizeRelevancy::IgnoreOverlayScrollbarSize)
+        return 0;
 
     if (m_drawOuterFrame)
        return (int)be_control_look->GetScrollBarWidth() +1;
