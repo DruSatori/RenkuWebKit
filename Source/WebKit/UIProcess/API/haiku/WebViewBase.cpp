@@ -41,6 +41,7 @@
 #include "WebCore/Region.h"
 #include "wtf/MainThread.h"
 
+#include <LayoutUtils.h>
 #include <Window.h>
 
 #if USE(COORDINATED_GRAPHICS) || USE(TEXTURE_MAPPER)
@@ -169,5 +170,21 @@ void WebViewBase::WindowActivated(bool active)
     // Called when window becomes active/inactive
     fPageClient->setWindowActive(active);
     fPage->activityStateDidChange({ WebCore::ActivityState::WindowIsActive });
+}
+
+BSize WebViewBase::MinSize()
+{
+    return BLayoutUtils::ComposeSize(ExplicitMinSize(), BSize(100, 100));
+}
+
+BSize WebViewBase::MaxSize()
+{
+    return BLayoutUtils::ComposeSize(ExplicitMaxSize(), 
+        BSize(B_SIZE_UNLIMITED, B_SIZE_UNLIMITED));
+}
+
+BSize WebViewBase::PreferredSize()
+{
+    return BLayoutUtils::ComposeSize(ExplicitPreferredSize(), BSize(640, 480));
 }
 

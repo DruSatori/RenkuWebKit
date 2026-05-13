@@ -59,6 +59,10 @@ public:
 	void MouseDown(BPoint where) override;
 	void MakeFocus(bool focused) override;
 	void WindowActivated(bool active) override;
+	// BView layout overrides
+	virtual BSize MinSize() override;
+	virtual BSize MaxSize() override;
+	virtual BSize PreferredSize() override;
     // hook methods
     virtual void FrameResized(float, float);
     virtual void Draw(BRect);
