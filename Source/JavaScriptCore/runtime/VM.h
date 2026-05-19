@@ -112,7 +112,6 @@ class CompactTDZEnvironmentMap;
 class ConservativeRoots;
 class ControlFlowProfiler;
 class CrossTaskToken;
-class EvacuatedStackSlice;
 class Exception;
 class ExceptionScope;
 class FuzzerAgent;
@@ -526,7 +525,8 @@ public:
     WriteBarrier<Structure> webAssemblyCalleeGroupStructure;
 #endif
     WriteBarrier<Structure> moduleProgramExecutableStructure;
-    WriteBarrier<Structure> promiseReactionStructure;
+    WriteBarrier<Structure> slimPromiseReactionStructure;
+    WriteBarrier<Structure> fullPromiseReactionStructure;
     WriteBarrier<Structure> jsMicrotaskDispatcherStructure;
     WriteBarrier<Structure> moduleLoaderStructure;
     WriteBarrier<Structure> moduleRegistryEntryStructure;
@@ -579,6 +579,9 @@ public:
 
     WriteBarrier<JSCell> m_orderedHashTableDeletedValue;
     WriteBarrier<JSCell> m_orderedHashTableSentinel;
+
+    WriteBarrier<JSCell> m_cachedSortScratch;
+    WriteBarrier<JSCell> m_sortScratchSentinel;
 
     WriteBarrier<NativeExecutable> m_fastCanConstructBoundExecutable;
     WriteBarrier<NativeExecutable> m_slowCanConstructBoundExecutable;
@@ -951,11 +954,6 @@ public:
     void clearScratchBuffers();
     bool isScratchBuffer(void*);
 
-    void addEvacuatedStackSlice(EvacuatedStackSlice*);
-    void removeEvacuatedStackSlice(EvacuatedStackSlice*);
-    void addEvacuatedCalleeSaves(std::span<CPURegister>);
-    void removeEvacuatedCalleeSaves(std::span<CPURegister>);
-
     EncodedJSValue* exceptionFuzzingBuffer(size_t size)
     {
         ASSERT(Options::useExceptionFuzz());
@@ -965,7 +963,6 @@ public:
     }
 
     void gatherScratchBufferRoots(ConservativeRoots&);
-    void gatherEvacuatedStackRoots(ConservativeRoots&);
 
     static constexpr unsigned expectedMaxActiveSideStateCount = 4;
     void pushCheckpointOSRSideState(std::unique_ptr<CheckpointOSRExitSideState>&&);
@@ -1296,8 +1293,6 @@ private:
     Lock m_scratchBufferLock;
     Vector<ScratchBuffer*> m_scratchBuffers;
     size_t m_sizeOfLastScratchBuffer { 0 };
-    Vector<EvacuatedStackSlice*> m_evacuatedStackSlices;
-    Vector<std::span<CPURegister>> m_evacuatedCalleeSaves;
     Vector<std::unique_ptr<CheckpointOSRExitSideState>, expectedMaxActiveSideStateCount> m_checkpointSideState;
     InlineWatchpointSet m_primitiveGigacageEnabled { IsWatched };
     FunctionHasExecutedCache m_functionHasExecutedCache;

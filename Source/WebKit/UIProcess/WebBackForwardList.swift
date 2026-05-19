@@ -622,7 +622,7 @@ final class WebBackForwardList {
         }
 
         for (i, entry) in entries.enumerated() {
-            if filterSpecified(filter) && !callFilter(filter, entry) {
+            if filter.pointee.__convertToBool() && !filter.pointee(entry) {
                 if let stateCurrentIndex = Optional(fromCxx: backForwardListState.currentIndex) {
                     if i <= stateCurrentIndex && stateCurrentIndex != 0 {
                         setOptionalUInt32Value(&backForwardListState.currentIndex, stateCurrentIndex - 1)
@@ -666,7 +666,7 @@ final class WebBackForwardList {
     }
 
     func setItemsAsRestoredFromSessionIf(functor: WebBackForwardListItemFilter) {
-        for entry in entries where callFilter(functor, entry) {
+        for entry in entries where functor.pointee(entry) {
             entry.setWasRestoredFromSession()
         }
     }
@@ -699,6 +699,11 @@ final class WebBackForwardList {
             return (nil, 0)
         }
 
+        let startingItemResult = itemAtIndexWithoutSkipping(index: startingIndex)
+        guard let startingItem = startingItemResult.item else {
+            preconditionFailure("Starting item should always exist")
+        }
+
         let maybeItem = itemAtIndexWithoutSkipping(index: itemIndex)
 
         #if os(macOS) || os(iOS) || os(watchOS) || os(tvOS) || os(visionOS)
@@ -715,34 +720,26 @@ final class WebBackForwardList {
         // A -> A#a (no userInteraction) -> B -> B#a (no user interaction) -> B#b (no user interaction)
         // If we're on B and navigate back, we don't want to skip anything and load A#a.
         // However, if we're on A and navigate forward, we do want to skip items and end up on B#b.
-        // swift-format-ignore: NeverForceUnwrap
-        if direction == Direction.backward && !currentItem()!.wasCreatedByJSWithoutUserInteraction() {
-            // The exception to the above is that if the entire list of back items is missing user interaction,
-            // they should all be ignored. For example:
-            // A (no userInteraction) -> B (no userInteraction) -> C*
-            // From the API perspective, C should be item 0, and going back is not an option.
-            // This happens e.g. with new windows that undergo a series of JS driven client redirects.
-            // See https://bugs.webkit.org/show_bug.cgi?id=310243
-            let itemToReturn = maybeItem
-            var checkItem = maybeItem
-            while true {
-                guard let checkItemUnwrapped = checkItem.item, checkItemUnwrapped.wasCreatedByJSWithoutUserInteraction() else {
-                    break
-                }
-                guard checkItem.index > 0 else {
-                    // We reached the beginning of the list and still didn't find an item with user interaction,
-                    // therefore we are returning nothing.
+        // The forward logic comes later.
+        if direction == .backward && !startingItem.wasCreatedByJSWithoutUserInteraction() {
+            return maybeItem
+        }
+
+        // If every item from this point back to the start of the list was created by JS without user interaction,
+        // we ignore them all.
+        if direction == .backward && startingItem.wasCreatedByJSWithoutUserInteraction() {
+            var innerItem = maybeItem
+            while let innerItemUnwrapped = innerItem.item, innerItemUnwrapped.wasCreatedByJSWithoutUserInteraction() {
+                guard innerItem.index > 0 else {
                     return (nil, 0)
                 }
-
-                checkItem = itemAtIndexWithoutSkipping(index: checkItem.index - 1)
+                innerItem = itemAtIndexWithoutSkipping(index: innerItem.index - 1)
+                assert(innerItem.item != nil)
             }
-            return itemToReturn
         }
 
         let (definiteItem, index) = maybeItem
         guard let definiteItem else {
-            // Matches C++ by not asserting in release mode until past the above two 'if's
             preconditionFailure("Should have an item by now")
         }
         var item = (item: definiteItem, index: index)
@@ -1055,7 +1052,7 @@ final class WebBackForwardList {
         // value. Since the load is really going on in a new provisional process, we want to ignore such requests from the committed process.
         // Any real new load in the committed process would have cleared m_provisionalPage.
         if let webPageProxy = page.get(), webPageProxy.hasProvisionalPage() {
-            callCompletionHandler(completionHandler, consuming: counts())
+            completionHandler.pointee(consuming: counts())
             return
         }
 
@@ -1066,7 +1063,7 @@ final class WebBackForwardList {
         itemID: WebCore.BackForwardItemIdentifier,
         completionHandler: CompletionHandlers.WebBackForwardList.BackForwardListContainsItemCompletionHandler
     ) {
-        callCompletionHandler(completionHandler, itemForID(identifier: itemID) != nil)
+        completionHandler.pointee(itemForID(identifier: itemID) != nil)
     }
 
     func backForwardGoToItemShared(
@@ -1076,7 +1073,7 @@ final class WebBackForwardList {
         if let webPageProxy = page.get() {
             if messageCheckCompletion(
                 process: WebKit.RefWebProcessProxy(webPageProxy.legacyMainFrameProcess()),
-                completionHandler: { callCompletionHandler(completionHandler, consuming: counts()) },
+                completionHandler: { completionHandler.pointee(consuming: counts()) },
                 !WebKit.isInspectorPage(webPageProxy)
             ) {
                 return
@@ -1087,7 +1084,7 @@ final class WebBackForwardList {
             goToItem(item: item)
         }
 
-        callCompletionHandler(completionHandler, consuming: counts())
+        completionHandler.pointee(consuming: counts())
     }
 
     func backForwardAllItems(
@@ -1100,7 +1097,7 @@ final class WebBackForwardList {
                 frameStates.append(frameItem.copyFrameStateWithChildren().ptr())
             }
         }
-        callCompletionHandler(completionHandler, consuming: WebKit.VectorRefFrameState(array: frameStates))
+        completionHandler.pointee(consuming: WebKit.VectorRefFrameState(array: frameStates))
     }
 
     func backForwardItemAtIndexForWebContent(
@@ -1111,18 +1108,18 @@ final class WebBackForwardList {
         // FIXME: This should verify that the web process requesting the item hosts the specified frame.
         let delta = Int(delta)
         guard let item = itemAtDeltaFromCurrentIndex(delta: delta, allowSkipping: false) else {
-            callCompletionHandler(completionHandler, consuming: WebKit.RefPtrFrameState())
+            completionHandler.pointee(consuming: WebKit.RefPtrFrameState())
             return
         }
         guard let frameItem = item.mainFrameItem().childItemForFrameID(frameID) else {
-            callCompletionHandler(completionHandler, consuming: WebKit.RefPtrFrameState(item.copyMainFrameStateWithChildren().ptr()))
+            completionHandler.pointee(consuming: WebKit.RefPtrFrameState(item.copyMainFrameStateWithChildren().ptr()))
             return
         }
-        callCompletionHandler(completionHandler, consuming: WebKit.RefPtrFrameState(frameItem.copyFrameStateWithChildren().ptr()))
+        completionHandler.pointee(consuming: WebKit.RefPtrFrameState(frameItem.copyFrameStateWithChildren().ptr()))
     }
 
     func backForwardListCounts(completionHandler: CompletionHandlers.WebBackForwardList.BackForwardListCountsCompletionHandler) {
-        callCompletionHandler(completionHandler, consuming: counts())
+        completionHandler.pointee(consuming: counts())
     }
 }
 

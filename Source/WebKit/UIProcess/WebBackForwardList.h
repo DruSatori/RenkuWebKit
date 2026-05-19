@@ -32,6 +32,7 @@
 #include <WebCore/BackForwardItemIdentifier.h>
 #include <WebCore/LocalFrameLoaderClient.h>
 #include <wtf/Ref.h>
+#include <wtf/ThreadGroup.h>
 #include <wtf/Vector.h>
 #include <wtf/WeakPtr.h>
 
@@ -103,7 +104,7 @@ public:
     FrameState* findFrameStateInItem(WebCore::BackForwardItemIdentifier, WebCore::FrameIdentifier, uint64_t);
     void updateFrameIdentifier(WebCore::FrameIdentifier oldFrameID, WebCore::FrameIdentifier newFrameID);
 
-    String loggingString();
+    String loggingString() const;
 
 private:
     explicit WebBackForwardList(WebPageProxy&);

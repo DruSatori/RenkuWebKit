@@ -80,6 +80,9 @@ void RenderMathMLToken::computePreferredLogicalWidths()
 {
     ASSERT(needsPreferredLogicalWidthsUpdate());
 
+    if (document().settings().coreMathMLDeprecateLegacyMathvariant())
+        return RenderMathMLBlock::computePreferredLogicalWidths();
+
     if (m_mathVariantGlyphDirty)
         updateMathVariantGlyph();
 
@@ -182,6 +185,8 @@ void RenderMathMLToken::layoutBlock(RelayoutChildren relayoutChildren, LayoutUni
     setLogicalHeight(LayoutUnit(mathVariantGlyph.font->boundsForGlyph(mathVariantGlyph.glyph).height()));
 
     adjustLayoutForBorderAndPadding();
+
+    updateLogicalHeight();
 
     layoutOutOfFlowBoxes(relayoutChildren);
 }

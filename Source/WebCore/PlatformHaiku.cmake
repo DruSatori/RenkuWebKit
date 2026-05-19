@@ -72,12 +72,12 @@ list(APPEND WebCore_SOURCES
 
   editing/glib/EditorGLib.cpp
 
-  platform/Cursor.cpp
-
   page/haiku/DragControllerHaiku.cpp
   page/haiku/EventHandlerHaiku.cpp
 
   page/PointerLockController.cpp
+
+  platform/Cursor.cpp
 
   platform/audio/FFTFrameStub.cpp
 
@@ -154,6 +154,7 @@ list(APPEND WebCore_SOURCES
   platform/text/haiku/StringHaiku.cpp
 
   platform/unix/LoggingUnix.cpp
+  platform/unix/SharedMemoryUnix.cpp
 
   rendering/haiku/RenderThemeHaiku.cpp
 
@@ -187,14 +188,21 @@ set(WebCore_USER_AGENT_SCRIPTS
 set(WebCore_USER_AGENT_SCRIPTS_DEPENDENCIES ${WEBCORE_DIR}/rendering/haiku/RenderThemeHaiku.cpp)
 
 list(APPEND WebCore_LIBRARIES
+  be
+  #bnetapi
+  bsd
+  execinfo
+  #${LIBGCRYPT_LIBRARIES}
   ${JPEG_LIBRARY}
-  ${LIBGCRYPT_LIBRARIES}
-  ${LIBTASN1_LIBRARIES}
-  ${LIBXSLT_LIBRARIES}
+  network
   ${PNG_LIBRARY}
   psl
+  shared
+  #${LIBTASN1_LIBRARIES}
+  textencoding
+  translation
   ${WEBP_LIBRARIES}
-  be bsd network bnetapi textencoding translation execinfo shared
+  ${LIBXSLT_LIBRARIES}
 )
 
 list(APPEND WebCore_SYSTEM_INCLUDE_DIRECTORIES
@@ -205,7 +213,7 @@ list(APPEND WebCore_SYSTEM_INCLUDE_DIRECTORIES
   ${SQLITE_INCLUDE_DIR}
   ${WEBP_INCLUDE_DIRS}
   ${ZLIB_INCLUDE_DIRS}
-  /system/develop/headers/private/netservices
+  #/system/develop/headers/private/netservices
 )
 
 if (ENABLE_WEB_AUDIO)

@@ -127,6 +127,8 @@ bool MathMLElement::hasPresentationalHintsForAttribute(const QualifiedName& name
     case AttributeNames::displaystyleAttr:
     case AttributeNames::scriptlevelAttr:
         return true;
+    case AttributeNames::mathvariantAttr:
+        return document().settings().coreMathMLDeprecateLegacyMathvariant();
     default:
         break;
     }
@@ -241,6 +243,15 @@ void MathMLElement::collectPresentationalHintsForAttribute(const QualifiedName& 
         break;
     }
 
+    if (document().settings().coreMathMLDeprecateLegacyMathvariant() && name.nodeName() == AttributeNames::mathvariantAttr) {
+        // In MathML Core the mathvariant attribute only has a supported value of normal which sets
+        // a presentational hint resetting the value of text-transform to none.
+        // https://w3c.github.io/mathml-core/#dfn-mathvariant
+        if (hasTagName(MathMLNames::miTag) && equalLettersIgnoringASCIICase(value, "normal"_s))
+            addPropertyToPresentationalHintStyle(style, CSSPropertyTextTransform, CSSValueNone);
+        return;
+    }
+
     if (document().settings().coreMathMLEnabled()) {
         StyledElement::collectPresentationalHintsForAttribute(name, value, style);
         return;
@@ -296,7 +307,7 @@ void MathMLElement::defaultEventHandler(Event& event)
             const auto& href = attributeWithoutSynchronization(hrefAttr);
             event.setDefaultHandled();
             if (RefPtr frame = document().frame())
-                frame->loader().changeLocation(document().completeURL(href), selfTargetFrameName(), &event, ReferrerPolicy::EmptyString, document().shouldOpenExternalURLsPolicyToPropagate());
+                frame->loader().changeLocation(document().completeURL(href, ScriptExecutionContext::ForceUTF8::No), selfTargetFrameName(), &event, ReferrerPolicy::EmptyString, document().shouldOpenExternalURLsPolicyToPropagate());
             return;
         }
     }
@@ -353,6 +364,11 @@ bool MathMLElement::supportsFocus() const
         return StyledElement::supportsFocus();
     // If not a link we should still be able to focus the element if it has tabIndex.
     return isLink() || StyledElement::supportsFocus();
+}
+
+int MathMLElement::defaultTabIndex() const
+{
+    return localName() == HTMLNames::aTag ? 0 : -1;
 }
 
 }

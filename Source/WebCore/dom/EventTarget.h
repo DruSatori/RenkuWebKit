@@ -35,16 +35,11 @@
 #include <WebCore/EventListenerOptions.h>
 #include <WebCore/PlatformExportMacros.h>
 #include <WebCore/ScriptWrappable.h>
-#include <memory>
 #include <wtf/CanMakeWeakPtr.h>
 #include <wtf/CheckedPtr.h>
-#include <wtf/EnumTraits.h>
 #include <wtf/Forward.h>
 #include <wtf/TZoneMalloc.h>
 #include <wtf/Variant.h>
-#include <wtf/WeakPtr.h>
-#include <wtf/WeakPtrFactory.h>
-#include <wtf/WeakPtrImpl.h>
 
 namespace JSC {
 class JSValue;
@@ -97,11 +92,7 @@ public:
     virtual enum EventTargetInterfaceType NODELETE eventTargetInterface() const = 0;
     virtual ScriptExecutionContext* scriptExecutionContext() const = 0;
 
-#if PLATFORM(WIN)
     virtual WebCoreOpaqueRoot NODELETE opaqueRoot() const;
-#else
-    virtual inline WebCoreOpaqueRoot NODELETE opaqueRoot() const; // Defined in EventTargetInlines.h.
-#endif
 
     virtual bool NODELETE isPaymentRequest() const;
 
@@ -127,10 +118,10 @@ public:
     bool setAttributeEventListener(const AtomString& eventType, RefPtr<EventListener>&&, DOMWrapperWorld&);
     RefPtr<JSEventListener> attributeEventListener(const AtomString& eventType, DOMWrapperWorld&);
 
-    bool hasEventListeners() const;
-    bool hasEventListeners(const AtomString& eventType) const;
+    inline bool hasEventListeners() const; // Defined in EventTargetInlines.h
+    inline bool hasEventListeners(const AtomString& eventType) const; // Defined in EventTargetInlines.h
     bool hasAnyEventListeners(std::span<const AtomString> eventTypes) const;
-    bool hasCapturingEventListeners(const AtomString& eventType);
+    inline bool hasCapturingEventListeners(const AtomString& eventType); // Defined in EventTargetInlines.h
     bool NODELETE hasActiveEventListeners(const AtomString& eventType) const;
 
     Vector<AtomString> eventTypes() const;
@@ -140,18 +131,18 @@ public:
     void fireEventListeners(Event&, EventInvokePhase);
 
     template<typename Visitor>
-    inline void visitJSEventListenersInGCThread(Visitor&);
+    inline void visitJSEventListenersInGCThread(Visitor&); // Defined in EventTargetInlines.h
     void invalidateJSEventListeners(JSC::JSObject*);
 
-    inline const EventTargetData* eventTargetData() const;
-    inline EventTargetData* eventTargetData();
-    inline EventTargetData* eventTargetDataConcurrently();
+    inline const EventTargetData* eventTargetData() const; // Defined in EventTargetInlines.h
+    inline EventTargetData* eventTargetData(); // Defined in EventTargetInlines.h
+    inline EventTargetData* eventTargetDataConcurrently(); // Defined in EventTargetInlines.h
 
     template<typename CallbackType>
-    inline void enumerateEventListenerTypes(NOESCAPE const CallbackType&) const;
+    inline void enumerateEventListenerTypes(NOESCAPE const CallbackType&) const; // Defined in EventTargetInlines.h
 
     template<typename CallbackType>
-    inline bool containsMatchingEventListener(NOESCAPE const CallbackType&) const;
+    inline bool containsMatchingEventListener(NOESCAPE const CallbackType&) const; // Defined in EventTargetInlines.h
 
     bool hasEventTargetData() const { return hasEventTargetFlag(EventTargetFlag::HasEventTargetData); }
     bool isNode() const { return hasEventTargetFlag(EventTargetFlag::IsNode); }

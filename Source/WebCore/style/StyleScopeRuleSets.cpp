@@ -35,6 +35,7 @@
 #include "CSSViewTransitionRule.h"
 #include "DeclarationOrigin.h"
 #include "DocumentInlines.h"
+#include "DocumentPage.h"
 #include "ExtensionStyleSheets.h"
 #include "FrameLoader.h"
 #include "HTMLNames.h"
@@ -48,6 +49,7 @@
 #include "StyleSheetContents.h"
 #include <JavaScriptCore/ConsoleTypes.h>
 #include <ranges>
+#include <wtf/PointerComparison.h>
 
 namespace WebCore {
 namespace Style {
@@ -155,19 +157,6 @@ void ScopeRuleSets::collectRulesFromUserStyleSheets(const Vector<Ref<CSSStyleShe
         ASSERT(sheet->contents().isUserStyleSheet());
         builder.addRulesFromSheet(sheet->contents());
     }
-}
-
-template<typename Rules>
-RefPtr<RuleSet> makeRuleSet(const Rules& rules)
-{
-    size_t size = rules.size();
-    if (!size)
-        return nullptr;
-    auto ruleSet = RuleSet::create();
-    for (size_t i = 0; i < size; ++i)
-        ruleSet->addRule(*rules[i].styleRule, rules[i].selectorIndex, rules[i].selectorListIndex);
-    ruleSet->shrinkToFit();
-    return ruleSet;
 }
 
 void ScopeRuleSets::resetAuthorStyle()
@@ -291,8 +280,6 @@ void ScopeRuleSets::collectFeatures() const
     if (RefPtr userStyle = this->userStyle())
         m_features.add(userStyle->features());
 
-    m_scopeBreakingHasPseudoClassInvalidationRuleSet = makeRuleSet(m_features.scopeBreakingHasPseudoClassRules);
-
     m_idInvalidationRuleSets.clear();
     m_classInvalidationRuleSets.clear();
     m_attributeInvalidationRuleSets.clear();
@@ -306,8 +293,8 @@ void ScopeRuleSets::collectFeatures() const
     m_features.shrinkToFit();
 }
 
-template<typename KeyType, typename RuleFeatureVectorType, typename Hash, typename HashTraits>
-static Vector<InvalidationRuleSet>* ensureInvalidationRuleSets(const KeyType& key, HashMap<KeyType, std::unique_ptr<Vector<InvalidationRuleSet>>, Hash, HashTraits>& ruleSetMap, const HashMap<KeyType, std::unique_ptr<RuleFeatureVectorType>, Hash, HashTraits>& ruleFeatures)
+template<typename KeyType, typename Hash, typename HashTraits>
+static Vector<InvalidationRuleSet>* ensureInvalidationRuleSets(const KeyType& key, HashMap<KeyType, std::unique_ptr<Vector<InvalidationRuleSet>>, Hash, HashTraits>& ruleSetMap, const HashMap<KeyType, std::unique_ptr<RuleFeatureVector>, Hash, HashTraits>& ruleFeatures)
 {
     return ruleSetMap.ensure(key, [&] () -> std::unique_ptr<Vector<InvalidationRuleSet>> {
         auto* features = ruleFeatures.get(key);
@@ -342,12 +329,7 @@ static Vector<InvalidationRuleSet>* ensureInvalidationRuleSets(const KeyType& ke
         HashMap<GenericHashKey<RuleSetKey>, RefPtr<RuleSet>> ruleSetMap;
 
         for (auto& feature : *features) {
-            auto key = [&] {
-                if constexpr (std::is_same_v<typename RuleFeatureVectorType::ValueType, RuleFeatureWithInvalidationSelector>)
-                    return GenericHashKey<RuleSetKey> { { feature.matchElement, feature.isNegation, &feature.invalidationSelector, &feature.scopeSelector } };
-                else
-                    return GenericHashKey<RuleSetKey> { { feature.matchElement, feature.isNegation } };
-            }();
+            auto key = GenericHashKey<RuleSetKey> { { feature.matchElement, feature.isNegation, &feature.invalidationSelector, &feature.scopeSelector } };
 
             auto& ruleSet = ruleSetMap.ensure(key, [] {
                 return RuleSet::create();
@@ -360,9 +342,9 @@ static Vector<InvalidationRuleSet>* ensureInvalidationRuleSets(const KeyType& ke
             auto& key = entry.key.key();
             entry.value->shrinkToFit();
             auto invalidationSelector = [&] {
-                if (key.invalidationSelector && key.scopeSelector && !key.scopeSelector->isEmpty())
+                if (!key.invalidationSelector->isEmpty() && !key.scopeSelector->isEmpty())
                     return CSSSelectorParser::makeHasArgumentWithScope(key.invalidationSelector->first(), key.scopeSelector->first());
-                if (key.invalidationSelector)
+                if (!key.invalidationSelector->isEmpty())
                     return CSSSelectorList { *key.invalidationSelector };
                 return CSSSelectorList { };
             }();
@@ -371,7 +353,7 @@ static Vector<InvalidationRuleSet>* ensureInvalidationRuleSets(const KeyType& ke
                 WTF::move(invalidationSelector),
                 key.matchElement,
                 key.isNegation,
-                key.scopeSelector ? *key.scopeSelector : CSSSelectorList { }
+                *key.scopeSelector
             };
         }));
     }).iterator->value.get();

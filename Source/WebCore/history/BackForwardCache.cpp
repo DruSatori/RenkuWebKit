@@ -504,7 +504,7 @@ std::unique_ptr<CachedPage> BackForwardCache::trySuspendPage(Page& page, ForceSu
 
     // Focus the main frame, defocusing a focused subframe (if we have one). We do this here,
     // before the page enters the back/forward cache, while we still can dispatch DOM blur/focus events.
-    if (CheckedRef focusController = page.focusController(); focusController->focusedLocalFrame())
+    if (CheckedRef focusController = page.focusController(); focusController->localFocusedFrame())
         focusController->setFocusedFrame(mainFrame.ptr());
 
     // Fire the pagehide event in all frames.
@@ -549,17 +549,29 @@ bool BackForwardCache::addIfCacheable(BackForwardFrameItemIdentifier identifier,
     return true;
 }
 
+static bool hasRemoteFrameDescendant(const Frame& frame)
+{
+    for (auto* child = frame.tree().firstChild(); child; child = child->tree().nextSibling()) {
+        if (is<RemoteFrame>(*child))
+            return true;
+        if (hasRemoteFrameDescendant(*child))
+            return true;
+    }
+    return false;
+}
+
 bool BackForwardCache::addIfCacheable(HistoryItem& item, Page* page)
 {
     if (!page)
         return false;
 
-    // Same-site BFCache is not yet supported under Site Isolation — same-origin
-    // navigations can leave stale RemotePageProxy objects in the BCG.
-    // Cross-site (multi-process) BFCache uses the other addIfCacheable overload
-    // which is only called when both SI and multiProcessBackForwardCache are enabled.
-    if (page->settings().siteIsolationEnabled())
-        return false;
+    // Same-site BFCache is supported when the page has no cross-site
+    // iframes. Cross-site iframes require UIProcess coordination for
+    // suspension which is not yet implemented for the in-process path.
+    if (page->settings().siteIsolationEnabled()) {
+        if (RefPtr mainFrame = page->mainFrame(); mainFrame && hasRemoteFrameDescendant(*mainFrame))
+            return false;
+    }
 
     if (!addIfCacheable(item.frameItemID(), *page))
         return false;
@@ -576,7 +588,15 @@ std::unique_ptr<CachedPage> BackForwardCache::suspendPage(Page& page)
 
 std::unique_ptr<CachedPage> BackForwardCache::take(HistoryItem& item, Page* page)
 {
-    auto it = m_cachedPageMap.find(item.frameItemID());
+    auto cachedPage = take(item.frameItemID(), page);
+    if (cachedPage)
+        item.notifyChanged();
+    return cachedPage;
+}
+
+std::unique_ptr<CachedPage> BackForwardCache::take(BackForwardFrameItemIdentifier identifier, Page* page)
+{
+    auto it = m_cachedPageMap.find(identifier);
     if (it == m_cachedPageMap.end())
         return nullptr;
     if (auto* pruningReason = std::get_if<PruningReason>(&it->value)) {
@@ -586,14 +606,16 @@ std::unique_ptr<CachedPage> BackForwardCache::take(HistoryItem& item, Page* page
         return nullptr;
     }
 
-    m_items.remove(item.frameItemID());
-    auto cachedPage = std::get<UniqueRef<CachedPage>>(m_cachedPageMap.take(it));
-    item.notifyChanged();
+    if (page && &std::get<UniqueRef<CachedPage>>(it->value)->page() != page)
+        return nullptr;
 
-    RELEASE_LOG(BackForwardCache, "BackForwardCache::take item: %s, frameItem: %s, size: %u / %u", item.itemID().toString().utf8().data(), item.frameItemID().toString().utf8().data(), pageCount(), maxSize());
+    m_items.remove(identifier);
+    auto cachedPage = std::get<UniqueRef<CachedPage>>(m_cachedPageMap.take(it));
+
+    RELEASE_LOG(BackForwardCache, "BackForwardCache::take frameItemID: %s, size: %u / %u", identifier.toString().utf8().data(), pageCount(), maxSize());
 
     if (cachedPage->hasExpired() || (page && page->isResourceCachingDisabledByWebInspector())) {
-        LOG(BackForwardCache, "Not restoring page for %s from back/forward cache because cache entry has expired", item.url().string().ascii().data());
+        LOG(BackForwardCache, "Not restoring page from back/forward cache because cache entry has expired");
         logBackForwardCacheFailureDiagnosticMessage(page, DiagnosticLoggingKeys::expiredKey());
         return nullptr;
     }
@@ -632,6 +654,8 @@ CachedPage* BackForwardCache::get(HistoryItem& item, Page* page)
             logBackForwardCacheFailureDiagnosticMessage(page, pruningReasonToDiagnosticLoggingKey(pruningReason));
         return nullptr;
     }, [&](UniqueRef<CachedPage>& cachedPage) -> CachedPage* {
+        if (page && &cachedPage->page() != page)
+            return nullptr;
         if (cachedPage->hasExpired() || (page && page->isResourceCachingDisabledByWebInspector())) {
             LOG(BackForwardCache, "Not restoring page for %s from back/forward cache because cache entry has expired", item.url().string().ascii().data());
             logBackForwardCacheFailureDiagnosticMessage(page, DiagnosticLoggingKeys::expiredKey());

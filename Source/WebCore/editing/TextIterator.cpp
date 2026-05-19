@@ -55,7 +55,6 @@
 #include "ICUSearcher.h"
 #include "ImageOverlay.h"
 #include "LocalFrame.h"
-#include "NodeInlines.h"
 #include "NodeTraversal.h"
 #include "Range.h"
 #include "RenderBoxInlines.h"
@@ -947,8 +946,13 @@ static bool isBlockLevelReplacedElement(Node& node)
         && !renderer->isFloatingOrOutOfFlowPositioned();
 }
 
-bool shouldEmitNewlinesBeforeAndAfterNode(Node& node)
+bool shouldEmitNewlinesBeforeAndAfterNode(Node& node, bool emitsNewlinesPerInnerTextSpec)
 {
+    // <p> elements always emit newlines regardless of their CSS display value.
+    // https://html.spec.whatwg.org/multipage/dom.html#rendered-text-collection-steps
+    if (emitsNewlinesPerInnerTextSpec && is<HTMLParagraphElement>(node))
+        return true;
+
     // Block flow (versus inline flow) is represented by having
     // a newline both before and after the element.
     auto* renderer = node.renderer();
@@ -999,10 +1003,10 @@ bool shouldEmitNewlinesBeforeAndAfterNode(Node& node)
         && !renderer->isBody();
 }
 
-static bool shouldEmitNewlineAfterNode(Node& node, bool emitsCharactersBetweenAllVisiblePositions = false)
+static bool shouldEmitNewlineAfterNode(Node& node, bool emitsCharactersBetweenAllVisiblePositions = false, bool emitsNewlinesPerInnerTextSpec = false)
 {
     // FIXME: It should be better but slower to create a VisiblePosition here.
-    if (!shouldEmitNewlinesBeforeAndAfterNode(node))
+    if (!shouldEmitNewlinesBeforeAndAfterNode(node, emitsNewlinesPerInnerTextSpec))
         return false;
 
     // Don't emit a new line at the end of the document unless we're matching the behavior of VisiblePosition.
@@ -1016,9 +1020,9 @@ static bool shouldEmitNewlineAfterNode(Node& node, bool emitsCharactersBetweenAl
     return false;
 }
 
-static bool NODELETE shouldEmitNewlineBeforeNode(Node& node)
+static bool NODELETE shouldEmitNewlineBeforeNode(Node& node, bool emitsNewlinesPerInnerTextSpec = false)
 {
-    return shouldEmitNewlinesBeforeAndAfterNode(node); 
+    return shouldEmitNewlinesBeforeAndAfterNode(node, emitsNewlinesPerInnerTextSpec);
 }
 
 static bool shouldEmitExtraNewlineForNode(Node& node, bool emitsNewlinesPerInnerTextSpec)
@@ -1153,10 +1157,11 @@ void TextIterator::representNodeOffsetZero()
             RefPtr parentNode = currentNode->parentNode();
             emitCharacter('\t', WTF::move(parentNode), WTF::move(currentNode), 0, 0);
         }
-    } else if (shouldEmitNewlineBeforeNode(*currentNode) || (emitsNewlinesPerInnerTextSpec && isBlockLevelReplacedElement(*currentNode))) {
+    } else if (shouldEmitNewlineBeforeNode(*currentNode, emitsNewlinesPerInnerTextSpec) || (emitsNewlinesPerInnerTextSpec && isBlockLevelReplacedElement(*currentNode))) {
         if (shouldRepresentNodeOffsetZero()) {
             RefPtr parentNode = currentNode->parentNode();
             emitCharacter('\n', WTF::move(parentNode), WTF::move(currentNode), 0, 0);
+            m_isBlockNewline = true;
             // Per the spec, <p> elements require a blank line (2 newlines) before them.
             if (emitsNewlinesPerInnerTextSpec && is<HTMLParagraphElement>(*m_currentNode))
                 m_nodeForAdditionalNewline = m_currentNode.get();
@@ -1165,6 +1170,7 @@ void TextIterator::representNodeOffsetZero()
             // but <p> requires a blank line. Emit one more newline if we don't have enough.
             RefPtr parentNode = currentNode->parentNode();
             emitCharacter('\n', WTF::move(parentNode), WTF::move(currentNode), 0, 0);
+            m_isBlockNewline = true;
             // If the preceding '\n' was a content newline (e.g. from <pre> text) rather
             // than a block-boundary newline, m_consecutiveNewlineCount was reset to 0 by
             // emitText and the single emitCharacter above only brings it to 1. Schedule
@@ -1234,13 +1240,21 @@ void TextIterator::exitNode(Node* exitedNode)
     // the logic in _web_attributedStringFromRange match. We'll get that for free when we switch to use
     // TextIterator in _web_attributedStringFromRange.
     // See <rdar://problem/5428427> for an example of how this mismatch will cause problems.
-    if (m_lastTextNode && (shouldEmitNewlineAfterNode(*protect(m_currentNode), m_behaviors.contains(TextIteratorBehavior::EmitsCharactersBetweenAllVisiblePositions)) || (m_behaviors.contains(TextIteratorBehavior::EmitsNewlinesPerInnerTextSpec) && isBlockLevelReplacedElement(*protect(m_currentNode))))) {
+    if (m_lastTextNode && (shouldEmitNewlineAfterNode(*protect(m_currentNode), m_behaviors.contains(TextIteratorBehavior::EmitsCharactersBetweenAllVisiblePositions), m_behaviors.contains(TextIteratorBehavior::EmitsNewlinesPerInnerTextSpec)) || (m_behaviors.contains(TextIteratorBehavior::EmitsNewlinesPerInnerTextSpec) && isBlockLevelReplacedElement(*protect(m_currentNode))))) {
         // use extra newline to represent margin bottom, as needed
         bool addNewline = shouldEmitExtraNewlineForNode(*protect(m_currentNode), m_behaviors.contains(TextIteratorBehavior::EmitsNewlinesPerInnerTextSpec));
 
+        // Per the innerText spec, every non-last table row produces a literal '\n' line
+        // break, independent of surrounding content. So when we reach a <tr> exit whose
+        // row-exit newline hasn't been emitted yet, emit it even if m_lastCharacter is
+        // already '\n' (e.g. from the previous row's exit or from a block inside the cell).
+        bool needsTableRowExitNewline = m_behaviors.contains(TextIteratorBehavior::EmitsNewlinesPerInnerTextSpec)
+            && is<RenderTableRow>(m_currentNode->renderer())
+            && m_lastTableRowEmittedExitNewlineFor.get() != m_currentNode.get();
+
         // FIXME: We need to emit a '\n' as we leave an empty block(s) that
         // contain a VisiblePosition when doing selection preservation.
-        if (m_lastCharacter != '\n') {
+        if (m_lastCharacter != '\n' || needsTableRowExitNewline) {
             // insert a newline with a position following this block's contents.
             emitCharacter('\n', protect(baseNode->parentNode()), baseNode.copyRef(), 1, 1);
             m_isBlockNewline = true;
@@ -1253,6 +1267,9 @@ void TextIterator::exitNode(Node* exitedNode)
             emitCharacter('\n', protect(baseNode->parentNode()), baseNode.copyRef(), 1, 1);
             m_isBlockNewline = true;
         }
+
+        if (needsTableRowExitNewline)
+            m_lastTableRowEmittedExitNewlineFor = m_currentNode.get();
     }
     
     // If nothing was emitted, see if we need to emit a space.

@@ -96,7 +96,7 @@ private:
 // at points where replaced elements break up the text flow. The text is delivered in
 // the chunks it's already stored in, to avoid copying any text.
 
-bool NODELETE shouldEmitNewlinesBeforeAndAfterNode(Node&);
+bool NODELETE shouldEmitNewlinesBeforeAndAfterNode(Node&, bool emitsNewlinesPerInnerTextSpec = false);
 
 class TextIterator {
     WTF_MAKE_TZONE_ALLOCATED_EXPORT(TextIterator, WEBCORE_EXPORT);
@@ -185,6 +185,11 @@ private:
     // Used when deciding whether to emit a "positioning" (e.g. newline) before any other content
     bool m_hasEmitted { false };
     bool m_isBlockNewline { false };
+
+    // Tracks the last <tr> for which we emitted a row-exit '\n', so consecutive
+    // empty/effectively-empty rows can each contribute their own line break per the
+    // innerText spec, while preventing the same row from emitting twice.
+    WeakPtr<Node, WeakPtrImplWithEventTargetData> m_lastTableRowEmittedExitNewlineFor;
 
     // Used when deciding text fragment created by :first-letter should be looked into.
     bool m_handledFirstLetter { false };

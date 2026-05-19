@@ -24,7 +24,6 @@
  */
 
 #import "config.h"
-#import "CrossOriginDblclickHelpers.h"
 #import "FrameTreeChecks.h"
 #import "Helpers/PlatformUtilities.h"
 #import "Helpers/Utilities.h"
@@ -4328,6 +4327,30 @@ TEST(SiteIsolation, URLSchemeTask)
     });
 }
 
+TEST(SiteIsolation, StorageSiteValidationCustomScheme)
+{
+    HTTPServer server({
+        { "/main"_s, { ""_s } },
+        { "/iframe"_s, { ""_s } }
+    }, HTTPServer::Protocol::HttpsProxy);
+
+    RetainPtr configuration = adoptNS([WKWebViewConfiguration new]);
+    RetainPtr handler = adoptNS([TestURLSchemeHandler new]);
+    handler.get().startURLSchemeTaskHandler = ^(WKWebView *, id<WKURLSchemeTask> task) {
+        if ([task.request.URL.path isEqualToString:@"/main"])
+            respond(task, "<iframe src='customscheme://webkit.org/iframe'></iframe>");
+        else if ([task.request.URL.path isEqualToString:@"/iframe"])
+            respond(task, "<script>sessionStorage.setItem('key', 'value'); alert(sessionStorage.getItem('key'))</script>");
+        else
+            EXPECT_TRUE(false);
+    };
+    [configuration setURLSchemeHandler:handler.get() forURLScheme:@"customscheme"];
+    [[configuration websiteDataStore] _setStorageSiteValidationEnabled:YES];
+    auto [webView, navigationDelegate] = siteIsolatedViewAndDelegate(configuration);
+    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"customscheme://example.com/main"]]];
+    EXPECT_WK_STREQ([webView _test_waitForAlert], "value");
+}
+
 TEST(SiteIsolation, ThemeColor)
 {
     HTTPServer server({
@@ -7433,7 +7456,7 @@ TEST(SiteIsolation, DragImageLocation)
     [webView waitForNextPresentationUpdate];
     [simulator runFrom:CGPointMake(300, 300) to:CGPointMake(350, 350)];
 
-    EXPECT_EQ([simulator initialDragImageLocationInView], NSMakePoint(252, 352));
+    EXPECT_EQ([simulator initialDragImageLocationInView], NSMakePoint(252, 252));
 }
 
 TEST(SiteIsolation, MouseClickAfterIncompleteDragging)
@@ -8673,7 +8696,6 @@ TEST(SiteIsolation, CrossOriginIframeWithoutHorizontalOverflowCanShortCircuitHor
 #endif
 
 #if PLATFORM(IOS_FAMILY)
-
 TEST(SiteIsolation, NoRedundantFocusPolicyCallbackAfterBlurAndRefocusInCrossOriginIframe)
 {
     auto mainHTML = "<iframe src='https://webkit.org/iframe' style='width: 300px; height: 300px;'></iframe>"_s;
@@ -8719,83 +8741,62 @@ TEST(SiteIsolation, NoRedundantFocusPolicyCallbackAfterBlurAndRefocusInCrossOrig
 
     EXPECT_EQ(1, focusPolicyCallCount);
 }
+#endif
 
-#if ENABLE(DBLCLICK_EVENT_REGIONS)
-
-TEST(SiteIsolation, DblclickWithWindowListenerInSimpleIFrameCrossOrigin)
+TEST(SiteIsolation, MultiProcessBFCacheSameSiteCaching)
 {
     HTTPServer server({
-        { "/example"_s, { mainHTMLForCrossOriginDblclick } },
-        { "/iframe"_s, { iframeContentForCrossOriginDblclickWindowListener } }
+        { "/a1"_s, { "page a1"_s } },
+        { "/a2"_s, { "page a2"_s } }
     }, HTTPServer::Protocol::HttpsProxy);
-    auto [webView, navigationDelegate] = siteIsolatedViewAndDelegate(server, CGRectMake(0, 0, 800, 600));
-    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://example.com/example"]]];
+
+    auto *configuration = server.httpsProxyConfiguration();
+    enableFeature(configuration, @"MultiProcessBackForwardCacheEnabled");
+    auto [webView, navigationDelegate] = siteIsolatedViewAndDelegate(configuration);
+
+    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://a.com/a1"]]];
     [navigationDelegate waitForDidFinishNavigation];
-    testDblclickInCrossOriginIFrame(webView.get(), 50, 50, @"50", @"50");
+    [webView objectByEvaluatingJavaScript:@"window.__bfcacheMarker = true"];
+
+    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://a.com/a2"]]];
+    [navigationDelegate waitForDidFinishNavigation];
+    [webView objectByEvaluatingJavaScript:@"window.__bfcacheMarker = true"];
+
+    [webView goBack];
+    [navigationDelegate waitForDidFinishNavigation];
+    EXPECT_WK_STREQ(@"https://a.com/a1", [webView URL].absoluteString);
+    EXPECT_TRUE([[webView objectByEvaluatingJavaScript:@"window.__bfcacheMarker ? true : false"] boolValue]);
+
+    [webView goForward];
+    [navigationDelegate waitForDidFinishNavigation];
+    EXPECT_WK_STREQ(@"https://a.com/a2", [webView URL].absoluteString);
+    EXPECT_TRUE([[webView objectByEvaluatingJavaScript:@"window.__bfcacheMarker ? true : false"] boolValue]);
 }
 
-TEST(SiteIsolation, DblclickWithWindowListenerInRotatedIFrameCrossOrigin)
+TEST(SiteIsolation, MultiProcessBFCacheSameSiteWithCrossSiteIframeBlocked)
 {
     HTTPServer server({
-        { "/example"_s, { mainHTMLForCrossOriginDblclick } },
-        { "/iframe"_s, { iframeContentForCrossOriginDblclickWindowListener } }
+        { "/a1"_s, { "<iframe src='https://b.com/frame'></iframe>"_s } },
+        { "/frame"_s, { "iframe content"_s } },
+        { "/a2"_s, { "page a2"_s } }
     }, HTTPServer::Protocol::HttpsProxy);
-    auto [webView, navigationDelegate] = siteIsolatedViewAndDelegate(server, CGRectMake(0, 0, 800, 600));
-    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://example.com/example"]]];
+
+    auto *configuration = server.httpsProxyConfiguration();
+    enableFeature(configuration, @"MultiProcessBackForwardCacheEnabled");
+    auto [webView, navigationDelegate] = siteIsolatedViewAndDelegate(configuration);
+
+    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://a.com/a1"]]];
+    [navigationDelegate waitForDidFinishNavigationAndLoadInSubframe];
+    [webView objectByEvaluatingJavaScript:@"window.__bfcacheMarker = true"];
+
+    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://a.com/a2"]]];
     [navigationDelegate waitForDidFinishNavigation];
-    testDblclickInCrossOriginIFrame(webView.get(), 10, 10, @"90", @"90", @"frame.style.rotate = \"180deg\";");
-}
 
-TEST(SiteIsolation, DblclickWithWindowListenerInScaledIFrameCrossOrigin)
-{
-    HTTPServer server({
-        { "/example"_s, { mainHTMLForCrossOriginDblclick } },
-        { "/iframe"_s, { iframeContentForCrossOriginDblclickWindowListener } }
-    }, HTTPServer::Protocol::HttpsProxy);
-    auto [webView, navigationDelegate] = siteIsolatedViewAndDelegate(server, CGRectMake(0, 0, 800, 600));
-    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://example.com/example"]]];
+    [webView goBack];
     [navigationDelegate waitForDidFinishNavigation];
-    testDblclickInCrossOriginIFrame(webView.get(), 50, 50, @"25", @"25", @"frame.style.transformOrigin = \"top left\"; frame.style.scale = \"2\";");
+    EXPECT_WK_STREQ(@"https://a.com/a1", [webView URL].absoluteString);
+    // BFCache marker should be gone — page was NOT cached due to cross-site iframe
+    EXPECT_FALSE([[webView objectByEvaluatingJavaScript:@"window.__bfcacheMarker ? true : false"] boolValue]);
 }
-
-TEST(SiteIsolation, DblclickWithDocumentListenerInSimpleIFrameCrossOrigin)
-{
-    HTTPServer server({
-        { "/example"_s, { mainHTMLForCrossOriginDblclick } },
-        { "/iframe"_s, { iframeContentForCrossOriginDblclickDocumentListener } }
-    }, HTTPServer::Protocol::HttpsProxy);
-    auto [webView, navigationDelegate] = siteIsolatedViewAndDelegate(server, CGRectMake(0, 0, 800, 600));
-    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://example.com/example"]]];
-    [navigationDelegate waitForDidFinishNavigation];
-    testDblclickInCrossOriginIFrame(webView.get(), 50, 50, @"50", @"50");
-}
-
-TEST(SiteIsolation, DblclickWithDocumentListenerInRotatedIFrameCrossOrigin)
-{
-    HTTPServer server({
-        { "/example"_s, { mainHTMLForCrossOriginDblclick } },
-        { "/iframe"_s, { iframeContentForCrossOriginDblclickDocumentListener } }
-    }, HTTPServer::Protocol::HttpsProxy);
-    auto [webView, navigationDelegate] = siteIsolatedViewAndDelegate(server, CGRectMake(0, 0, 800, 600));
-    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://example.com/example"]]];
-    [navigationDelegate waitForDidFinishNavigation];
-    testDblclickInCrossOriginIFrame(webView.get(), 10, 10, @"90", @"90", @"frame.style.rotate = \"180deg\";");
-}
-
-TEST(SiteIsolation, DblclickWithDocumentListenerInScaledIFrameCrossOrigin)
-{
-    HTTPServer server({
-        { "/example"_s, { mainHTMLForCrossOriginDblclick } },
-        { "/iframe"_s, { iframeContentForCrossOriginDblclickDocumentListener } }
-    }, HTTPServer::Protocol::HttpsProxy);
-    auto [webView, navigationDelegate] = siteIsolatedViewAndDelegate(server, CGRectMake(0, 0, 800, 600));
-    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://example.com/example"]]];
-    [navigationDelegate waitForDidFinishNavigation];
-    testDblclickInCrossOriginIFrame(webView.get(), 50, 50, @"25", @"25", @"frame.style.transformOrigin = \"top left\"; frame.style.scale = \"2\";");
-}
-
-#endif // ENABLE(DBLCLICK_EVENT_REGIONS)
-
-#endif // PLATFORM(IOS_FAMILY)
 
 }

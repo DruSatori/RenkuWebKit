@@ -36,6 +36,7 @@
 #include "B3PatchpointValue.h"
 #include "B3SlotBaseValue.h"
 #include "B3StackmapGenerationParams.h"
+#include "BaselineJITRegisters.h"
 #include "B3ValueInlines.h"
 #include "ButterflyInlines.h"
 #include "CPUInlines.h"
@@ -65,6 +66,7 @@
 #include "FTLThunks.h"
 #include "FTLWeightedTarget.h"
 #include "HasOwnPropertyCache.h"
+#include "IntlObject.h"
 #include "JITAddGenerator.h"
 #include "JITBitAndGenerator.h"
 #include "JITBitOrGenerator.h"
@@ -1182,6 +1184,12 @@ private:
         case ArraySlice:
             compileArraySlice();
             break;
+        case ArrayConcatArray:
+            compileArrayConcatArray();
+            break;
+        case ArrayConcatAppendOne:
+            compileArrayConcatAppendOne();
+            break;
         case ArraySplice:
             compileArraySplice();
             break;
@@ -1276,6 +1284,18 @@ private:
         case NewButterflyWithSize:
             compileNewButterflyWithSize();
             break;
+        case GetCellButterflySlot:
+            compileGetCellButterflySlot();
+            break;
+        case PutCellButterflySlot:
+            compilePutCellButterflySlot();
+            break;
+        case ArraySortCompact:
+            compileArraySortCompact();
+            break;
+        case ArraySortCommit:
+            compileArraySortCommit();
+            break;
         case NewArrayWithSpecies:
             compileNewArrayWithSpecies();
             break;
@@ -1365,9 +1385,15 @@ private:
         case StringIndexOf:
             compileStringIndexOf();
             break;
+        case StringLastIndexOf:
+            compileStringLastIndexOf();
+            break;
         case StringStartsWith:
         case StringEndsWith:
             compileStringStartsOrEndsWith();
+            break;
+        case StringSplit:
+            compileStringSplit();
             break;
         case GetByOffset:
         case GetGetterSetterByOffset:
@@ -8423,6 +8449,26 @@ IGNORE_CLANG_WARNINGS_END
         setJSValue(arrayResult.array);
     }
 
+    void compileArrayConcatArray()
+    {
+        JSGlobalObject* globalObject = m_graph.globalObjectFor(m_origin.semantic);
+        LValue firstArray = lowCell(m_node->child1());
+        LValue secondArray = lowCell(m_node->child2());
+        LValue result = vmCall(pointerType(), operationArrayConcatArray, weakPointer(globalObject), firstArray, secondArray);
+        speculate(ExoticObjectMode, noValue(), nullptr, m_out.isNull(result));
+        setJSValue(result);
+    }
+
+    void compileArrayConcatAppendOne()
+    {
+        JSGlobalObject* globalObject = m_graph.globalObjectFor(m_origin.semantic);
+        LValue firstArray = lowCell(m_node->child1());
+        LValue second = lowJSValue(m_node->child2());
+        LValue result = vmCall(pointerType(), operationArrayConcatAppendOne, weakPointer(globalObject), firstArray, second);
+        speculate(ExoticObjectMode, noValue(), nullptr, m_out.isNull(result));
+        setJSValue(result);
+    }
+
     void compileArraySplice()
     {
         JSGlobalObject* globalObject = m_graph.globalObjectFor(m_origin.semantic);
@@ -8563,8 +8609,8 @@ IGNORE_CLANG_WARNINGS_END
             LBasicBlock fastCheckElementString = m_out.newBlock();
             LBasicBlock fastPath = m_out.newBlock();
             LBasicBlock slowCheckElementRope = m_out.newBlock();
-            LBasicBlock slowCheckElement8Bit = m_out.newBlock();
             LBasicBlock compareStringLengths = m_out.newBlock();
+            LBasicBlock slowCheckElement8Bit = m_out.newBlock();
             LBasicBlock checkNonEmpty = m_out.newBlock();
             LBasicBlock loadBytes = m_out.newBlock();
             LBasicBlock compareBytesLoop = m_out.newBlock();
@@ -8611,37 +8657,37 @@ IGNORE_CLANG_WARNINGS_END
 
             m_out.appendTo(loopHeader, fastCheckElementEmpty);
             LValue index = m_out.phi(pointerType(), initialStartIndex);
-            m_out.branch(m_out.notEqual(index, length), unsure(fastCheckElementEmpty), unsure(notFound));
+            m_out.branch(m_out.notEqual(index, length), usually(fastCheckElementEmpty), rarely(notFound));
 
             m_out.appendTo(fastCheckElementEmpty, fastCheckElementCell);
             LValue element = m_out.load64(m_out.baseIndex(m_heaps.indexedContiguousProperties, storage, index));
-            m_out.branch(m_out.isZero64(element), unsure(loopNext), unsure(fastCheckElementCell));
+            m_out.branch(m_out.isZero64(element), rarely(loopNext), usually(fastCheckElementCell));
 
             m_out.appendTo(fastCheckElementCell, fastCheckElementString);
-            m_out.branch(isCell(element), unsure(fastCheckElementString), unsure(loopNext));
+            m_out.branch(isCell(element), usually(fastCheckElementString), rarely(loopNext));
 
             m_out.appendTo(fastCheckElementString, fastPath);
-            m_out.branch(isString(element), unsure(fastPath), unsure(loopNext));
+            m_out.branch(isString(element), usually(fastPath), rarely(loopNext));
 
             m_out.appendTo(fastPath, slowCheckElementRope);
             ValueFromBlock foundResult = isArrayIncludes ? m_out.anchor(m_out.constBool(true)) : m_out.anchor(index);
-            m_out.branch(m_out.equal(element, searchElement), unsure(continuation), unsure(slowCheckElementRope));
+            m_out.branch(m_out.equal(element, searchElement), rarely(continuation), usually(slowCheckElementRope));
 
-            m_out.appendTo(slowCheckElementRope, slowCheckElement8Bit);
-            m_out.branch(isRopeString(element), rarely(slowCase), usually(slowCheckElement8Bit));
+            m_out.appendTo(slowCheckElementRope, compareStringLengths);
+            m_out.branch(isRopeString(element), rarely(slowCase), usually(compareStringLengths));
 
-            m_out.appendTo(slowCheckElement8Bit, compareStringLengths);
+            m_out.appendTo(compareStringLengths, slowCheckElement8Bit);
             LValue elementImpl = m_out.loadPtr(element, m_heaps.JSString_value);
-            m_out.branch(m_out.testIsZero32(m_out.load32(elementImpl, m_heaps.StringImpl_hashAndFlags), m_out.constInt32(StringImpl::flagIs8Bit())), unsure(slowCase), unsure(compareStringLengths));
-
-            m_out.appendTo(compareStringLengths, loopNext);
             LValue elementLength = m_out.load32(elementImpl, m_heaps.StringImpl_length);
             m_out.branch(
                 m_out.notEqual(elementLength, m_out.load32(searchElementImpl, m_heaps.StringImpl_length)),
-                unsure(loopNext), unsure(checkNonEmpty));
+                unsure(loopNext), unsure(slowCheckElement8Bit));
+
+            m_out.appendTo(slowCheckElement8Bit, checkNonEmpty);
+            m_out.branch(m_out.testIsZero32(m_out.load32(elementImpl, m_heaps.StringImpl_hashAndFlags), m_out.constInt32(StringImpl::flagIs8Bit())), rarely(slowCase), usually(checkNonEmpty));
 
             m_out.appendTo(checkNonEmpty, loadBytes);
-            m_out.branch(m_out.isZero32(elementLength), unsure(continuation), unsure(loadBytes));
+            m_out.branch(m_out.isZero32(elementLength), rarely(continuation), usually(loadBytes));
 
             m_out.appendTo(loadBytes, compareBytesLoop);
             LValue elementData = m_out.loadPtr(elementImpl, m_heaps.StringImpl_data);
@@ -8726,12 +8772,12 @@ IGNORE_CLANG_WARNINGS_END
                     setInt32(vmCall(Int32, operationArrayIndexOfValueDouble, storage, lowJSValue(searchElementEdge), startIndex));
                 return;
             case Array::Contiguous:
-                // We have to keep base alive since that keeps content of storage alive.
-                ensureStillAliveHere(base);
                 if (isArrayIncludes)
                     setBoolean(vmCall(Int32, operationArrayIncludesValueInt32OrContiguous, weakPointer(globalObject), storage, lowJSValue(searchElementEdge), startIndex));
                 else
                     setInt32(vmCall(Int32, operationArrayIndexOfValueInt32OrContiguous, weakPointer(globalObject), storage, lowJSValue(searchElementEdge), startIndex));
+                // We have to keep base alive since that keeps content of storage alive.
+                ensureStillAliveHere(base);
                 return;
             case Array::Int32:
                 if (isArrayIncludes)
@@ -10465,6 +10511,105 @@ IGNORE_CLANG_WARNINGS_END
         // No mutator fence is needed. Butterflies are only scanned when the GC discovers them in an object not on the stack.
     }
 
+    void compileGetCellButterflySlot()
+    {
+        LValue scratch = lowCell(m_node->child1());
+        LValue index = lowInt32(m_node->child2());
+        setJSValue(m_out.load64(m_out.baseIndex(m_heaps.indexedContiguousProperties, scratch, m_out.zeroExt(index, pointerType()), JSValue(), JSCellButterfly::offsetOfData())));
+    }
+
+    void compilePutCellButterflySlot()
+    {
+        LValue scratch = lowCell(m_node->child1());
+        LValue index = lowInt32(m_node->child2());
+        LValue value = lowJSValue(m_node->child3());
+        m_out.store64(value, m_out.baseIndex(m_heaps.indexedContiguousProperties, scratch, m_out.zeroExt(index, pointerType()), JSValue(), JSCellButterfly::offsetOfData()));
+    }
+
+    void compileArraySortCompact()
+    {
+        LValue array = lowCell(m_node->child1());
+        LValue length = m_out.zeroExt(lowInt32(m_node->child2()), pointerType());
+
+        IndexedAbstractHeap& sourceHeap = m_node->arrayMode().type() == Array::Int32 ? m_heaps.indexedInt32Properties : m_heaps.indexedContiguousProperties;
+
+        LBasicBlock slowCase = m_out.newBlock();
+        LBasicBlock acquired = m_out.newBlock();
+        LBasicBlock loopHeader = m_out.newBlock();
+        LBasicBlock loopBody = m_out.newBlock();
+        LBasicBlock storeSlot = m_out.newBlock();
+        LBasicBlock continuation = m_out.newBlock();
+
+        LValue cached = m_out.loadPtr(m_out.absolute(&vm().m_cachedSortScratch));
+        m_out.storePtr(m_out.intPtrZero, m_out.absolute(&vm().m_cachedSortScratch));
+        ValueFromBlock fastResult = m_out.anchor(cached);
+        m_out.branch(m_out.isNull(cached), rarely(slowCase), usually(acquired));
+
+        LBasicBlock lastNext = m_out.appendTo(slowCase, acquired);
+        ValueFromBlock slowResult = m_out.anchor(vmCall(pointerType(), operationAcquireSortScratch, m_vmValue));
+        m_out.jump(acquired);
+
+        m_out.appendTo(acquired, loopHeader);
+        LValue scratch = m_out.phi(pointerType(), fastResult, slowResult);
+        LValue butterfly = m_out.loadPtr(array, m_heaps.JSObject_butterfly);
+        ValueFromBlock startIndex = m_out.anchor(m_out.intPtrZero);
+        m_out.jump(loopHeader);
+
+        m_out.appendTo(loopHeader, loopBody);
+        LValue index = m_out.phi(pointerType(), startIndex);
+        ValueFromBlock successResult = m_out.anchor(scratch);
+        m_out.branch(m_out.aboveOrEqual(index, length), unsure(continuation), unsure(loopBody));
+
+        m_out.appendTo(loopBody, storeSlot);
+        LValue value = m_out.load64(m_out.baseIndex(sourceHeap, butterfly, index));
+        ValueFromBlock holeResult = m_out.anchor(m_out.constIntPtr(std::bit_cast<void*>(vm().m_sortScratchSentinel.get())));
+        m_out.branch(m_out.isZero64(value), rarely(continuation), usually(storeSlot));
+
+        m_out.appendTo(storeSlot, continuation);
+        m_out.store64(value, m_out.baseIndex(m_heaps.indexedContiguousProperties, scratch, index, JSValue(), JSCellButterfly::offsetOfData()));
+        LValue nextIndex = m_out.add(index, m_out.intPtrOne);
+        m_out.addIncomingToPhi(index, m_out.anchor(nextIndex));
+        m_out.jump(loopHeader);
+
+        m_out.appendTo(continuation, lastNext);
+        setJSValue(m_out.phi(pointerType(), successResult, holeResult));
+    }
+
+    void compileArraySortCommit()
+    {
+        LValue array = lowCell(m_node->child1());
+        LValue scratch = lowCell(m_node->child2());
+        LValue length = m_out.zeroExt(lowInt32(m_node->child3()), pointerType());
+
+        IndexedAbstractHeap& targetHeap = m_node->arrayMode().type() == Array::Int32 ? m_heaps.indexedInt32Properties : m_heaps.indexedContiguousProperties;
+
+        LBasicBlock commitHeader = m_out.newBlock();
+        LBasicBlock commitBody = m_out.newBlock();
+        LBasicBlock continuation = m_out.newBlock();
+
+        LValue butterfly = m_out.loadPtr(array, m_heaps.JSObject_butterfly);
+        LValue currentLength = m_out.zeroExt(m_out.load32NonNegative(butterfly, m_heaps.Butterfly_publicLength), pointerType());
+        speculate(BadIndexingType, noValue(), nullptr, m_out.notEqual(currentLength, length));
+
+        ValueFromBlock startCommit = m_out.anchor(m_out.intPtrZero);
+        m_out.jump(commitHeader);
+
+        LBasicBlock lastNext = m_out.appendTo(commitHeader, commitBody);
+        LValue index = m_out.phi(pointerType(), startCommit);
+        m_out.branch(m_out.aboveOrEqual(index, length), unsure(continuation), unsure(commitBody));
+
+        m_out.appendTo(commitBody, continuation);
+        LValue value = m_out.load64(m_out.baseIndex(m_heaps.indexedContiguousProperties, scratch, index, JSValue(), JSCellButterfly::offsetOfData()));
+        m_out.store64(value, m_out.baseIndex(targetHeap, butterfly, index));
+        LValue nextIndex = m_out.add(index, m_out.intPtrOne);
+        m_out.addIncomingToPhi(index, m_out.anchor(nextIndex));
+        m_out.jump(commitHeader);
+
+        m_out.appendTo(continuation, lastNext);
+        splatWords(m_out.add(scratch, m_out.constIntPtr(JSCellButterfly::offsetOfData())), m_out.int32Zero, m_out.constInt32(sortScratchSlotCount), m_out.int64Zero, m_heaps.indexedContiguousProperties.atAnyIndex());
+        m_out.storePtr(scratch, m_out.absolute(&vm().m_cachedSortScratch));
+    }
+
     void compileNewArrayWithButterfly()
     {
         ASSERT(m_graph.isWatchingHavingABadTimeWatchpoint(m_node));
@@ -10593,12 +10738,15 @@ IGNORE_CLANG_WARNINGS_END
         LValue allocator = allocatorForSize(vm().primitiveGigacageAuxiliarySpace(), byteSize, slowCase);
         LValue storage = allocateHeapCell(allocator, slowCase);
 
-        splatWords(
-            storage,
-            m_out.int32Zero,
-            m_out.castToInt32(m_out.lShr(byteSize, m_out.constIntPtr(3))),
-            m_out.int64Zero,
-            m_heaps.TypedArrayProperties);
+        LValue zeroFillEnd = nullptr;
+        if (m_node->child1()->isInt32Constant()) {
+            int32_t length = m_node->child1()->asInt32();
+            if (length >= 0 && static_cast<size_t>(length) <= JSArrayBufferView::fastSizeLimit)
+                zeroFillEnd = m_out.constInt32(WTF::roundUpToMultipleOf<8>(static_cast<size_t>(length) << logElementSize(typedArrayType)) / sizeof(UCPURegister));
+        }
+        if (!zeroFillEnd)
+            zeroFillEnd = m_out.castToInt32(m_out.lShr(byteSize, m_out.constIntPtr(3)));
+        splatWords(storage, m_out.int32Zero, zeroFillEnd, m_out.int64Zero, m_heaps.TypedArrayProperties);
 
         ValueFromBlock haveStorage = m_out.anchor(storage);
 
@@ -11636,18 +11784,187 @@ IGNORE_CLANG_WARNINGS_END
 
     void compileStringLocaleCompare()
     {
+        // JSString* left = ...
+        // JSString* right = ...
+        //
+        // if (left == right)
+        //     return 0;
+        //
+        // if (left->isRope())
+        //     goto slow_path
+        // if (right->isRope())
+        //     goto slow_path
+        //
+        // StringImpl* leftImpl = left->tryGetValueImpl();
+        // StringImpl* rightImpl = right->tryGetValueImpl();
+        //
+        // if (leftImpl == rightImpl)
+        //     return 0;
+        //
+        // if (!globalObject->canDoASCIIUCADUCETLocaleCompare)
+        //     goto slow_path
+        //
+        // if (!((leftImpl->flags() & rightImpl->flags()) & StringImpl::flagIs8Bit()))
+        //     goto slow_path
+        //
+        // size_t leftLength = leftImpl->length();
+        // size_t rightLength = rightImpl->length();
+        // const uint8_t* leftData = leftImpl->characters8();
+        // const uint8_t* rightData = rightImpl->characters8();
+        // size_t commonLength = std::min(leftLength, rightLength);
+        // size_t index = 0;
+        //
+        // while (index < commonLength) {
+        //     uint8_t leftByte = leftData[index];
+        //     uint8_t rightByte = rightData[index];
+        //     if (leftByte == rightByte) {
+        //         if (leftByte >= 128)
+        //             goto slow_path;
+        //     } else {
+        //         uint8_t leftWeight = ducetLevel1Weights[leftByte];
+        //         uint8_t rightWeight = ducetLevel1Weights[rightByte];
+        //         if ((!leftWeight) | (!rightWeight))
+        //             goto slow_path;
+        //         if (leftWeight != rightWeight)
+        //             return leftWeight > rightWeight ? 1 : -1;
+        //     }
+        //     index++;
+        // }
+        //
+        // if (leftLength == rightLength)
+        //     goto slow_path;
+        //
+        // const uint8_t* longerData = leftLength > rightLength ? leftData : rightData;
+        // size_t shorterLength = std::min(leftLength, rightLength);
+        // if (!ducetLevel1Weights[longerData[shorterLength]])
+        //     goto slow_path;
+        // return leftLength > rightLength ? 1 : -1;
+
         auto* globalObject = m_graph.globalObjectFor(m_origin.semantic);
-        setInt32(vmCall(Int32, operationStringLocaleCompare, weakPointer(globalObject), lowString(m_node->child1()), lowString(m_node->child2())));
+        LValue leftJSString = lowString(m_node->child1());
+        LValue rightJSString = lowString(m_node->child2());
+
+        LBasicBlock checkLeftRope = m_out.newBlock();
+        LBasicBlock checkRightRope = m_out.newBlock();
+        LBasicBlock bothResolved = m_out.newBlock();
+        LBasicBlock checkDUCET = m_out.newBlock();
+        LBasicBlock is8Bit = m_out.newBlock();
+        LBasicBlock loopSetup = m_out.newBlock();
+        LBasicBlock loop = m_out.newBlock();
+        LBasicBlock checkASCII = m_out.newBlock();
+        LBasicBlock checkWeights = m_out.newBlock();
+        LBasicBlock compareWeights = m_out.newBlock();
+        LBasicBlock advance = m_out.newBlock();
+        LBasicBlock loopDone = m_out.newBlock();
+        LBasicBlock lengthsDiffer = m_out.newBlock();
+        LBasicBlock slowCase = m_out.newBlock();
+        LBasicBlock continuation = m_out.newBlock();
+
+        // Pointer-equal JSStrings -> return 0
+        ValueFromBlock sameStringResult = m_out.anchor(m_out.int32Zero);
+        m_out.branch(m_out.equal(leftJSString, rightJSString), unsure(continuation), unsure(checkLeftRope));
+
+        // Check left is not rope
+        LBasicBlock lastNext = m_out.appendTo(checkLeftRope, checkRightRope);
+        m_out.branch(isRopeString(leftJSString, m_node->child1()), rarely(slowCase), usually(checkRightRope));
+
+        // Check right is not rope
+        m_out.appendTo(checkRightRope, bothResolved);
+        m_out.branch(isRopeString(rightJSString, m_node->child2()), rarely(slowCase), usually(bothResolved));
+
+        // Load StringImpl pointers; pointer-equal -> return 0
+        m_out.appendTo(bothResolved, checkDUCET);
+        LValue leftImpl = m_out.loadPtr(leftJSString, m_heaps.JSString_value);
+        LValue rightImpl = m_out.loadPtr(rightJSString, m_heaps.JSString_value);
+        ValueFromBlock sameImplResult = m_out.anchor(m_out.int32Zero);
+        m_out.branch(m_out.equal(leftImpl, rightImpl), unsure(continuation), unsure(checkDUCET));
+
+        // Check JSGlobalObject.m_canDoASCIIUCADUCETLocaleCompare
+        m_out.appendTo(checkDUCET, is8Bit);
+        m_out.branch(
+            m_out.isZero32(m_out.load8ZeroExt32(weakPointer(globalObject), m_heaps.JSGlobalObject_canDoASCIIUCADUCETLocaleCompare)),
+            rarely(slowCase), usually(is8Bit));
+
+        // Check both are 8-bit
+        m_out.appendTo(is8Bit, loopSetup);
+        LValue leftFlag = m_out.load32(leftImpl, m_heaps.StringImpl_hashAndFlags);
+        LValue rightFlag = m_out.load32(rightImpl, m_heaps.StringImpl_hashAndFlags);
+        m_out.branch(
+            m_out.testIsZero32(m_out.bitAnd(leftFlag, rightFlag), m_out.constInt32(StringImpl::flagIs8Bit())),
+            unsure(slowCase), unsure(loopSetup));
+
+        // Load lengths and data pointers
+        m_out.appendTo(loopSetup, loop);
+        LValue leftLength = m_out.zeroExtPtr(m_out.load32(leftImpl, m_heaps.StringImpl_length));
+        LValue rightLength = m_out.zeroExtPtr(m_out.load32(rightImpl, m_heaps.StringImpl_length));
+        LValue leftData = m_out.loadPtr(leftImpl, m_heaps.StringImpl_data);
+        LValue rightData = m_out.loadPtr(rightImpl, m_heaps.StringImpl_data);
+        LValue commonLength = m_out.select(m_out.below(leftLength, rightLength), leftLength, rightLength);
+        LValue tableBase = m_out.constIntPtr(ducetLevel1Weights);
+        ValueFromBlock indexAtStart = m_out.anchor(m_out.intPtrZero);
+        m_out.branch(m_out.isNull(commonLength), unsure(loopDone), unsure(loop));
+
+        // Main loop: load bytes and branch on equality
+        m_out.appendTo(loop, checkASCII);
+        LValue index = m_out.phi(pointerType(), indexAtStart);
+        LValue leftByte = m_out.load8ZeroExt32(m_out.baseIndex(m_heaps.characters8, leftData, index));
+        LValue rightByte = m_out.load8ZeroExt32(m_out.baseIndex(m_heaps.characters8, rightData, index));
+        m_out.branch(m_out.notEqual(leftByte, rightByte), unsure(checkWeights), unsure(checkASCII));
+
+        // Equal bytes: skip weight lookup if ASCII, else bail
+        m_out.appendTo(checkASCII, checkWeights);
+        m_out.branch(m_out.aboveOrEqual(leftByte, m_out.constInt32(128)), rarely(slowCase), usually(advance));
+
+        // Bytes differ: look up DUCET level-1 weights
+        m_out.appendTo(checkWeights, compareWeights);
+        LValue leftWeight = m_out.load8ZeroExt32(TypedPointer(m_heaps.absolute.atAnyAddress(), m_out.add(tableBase, m_out.zeroExtPtr(leftByte))));
+        LValue rightWeight = m_out.load8ZeroExt32(TypedPointer(m_heaps.absolute.atAnyAddress(), m_out.add(tableBase, m_out.zeroExtPtr(rightByte))));
+        m_out.branch(m_out.bitOr(m_out.isZero32(leftWeight), m_out.isZero32(rightWeight)), rarely(slowCase), usually(compareWeights));
+
+        // Compare weights: differ -> return result, equal -> advance (case diff like A/a)
+        m_out.appendTo(compareWeights, advance);
+        LValue differResult = m_out.select(m_out.above(leftWeight, rightWeight), m_out.int32One, m_out.constInt32(-1));
+        ValueFromBlock differResultPhi = m_out.anchor(differResult);
+        m_out.branch(m_out.notEqual(leftWeight, rightWeight), unsure(continuation), unsure(advance));
+
+        // Advance index (reached from checkASCII or compareWeights)
+        m_out.appendTo(advance, loopDone);
+        LValue nextIndex = m_out.add(index, m_out.intPtrOne);
+        ValueFromBlock indexForNext = m_out.anchor(nextIndex);
+        m_out.addIncomingToPhi(index, indexForNext);
+        m_out.branch(m_out.below(nextIndex, commonLength), unsure(loop), unsure(loopDone));
+
+        // Loop done: all common characters matched at level 1
+        m_out.appendTo(loopDone, lengthsDiffer);
+        m_out.branch(m_out.equal(leftLength, rightLength), unsure(slowCase), unsure(lengthsDiffer));
+
+        // Different lengths: check the next char in the longer string has valid DUCET weight
+        m_out.appendTo(lengthsDiffer, slowCase);
+        LValue isLeftLonger = m_out.above(leftLength, rightLength);
+        LValue longerData = m_out.select(isLeftLonger, leftData, rightData);
+        LValue shorterLength = m_out.select(isLeftLonger, rightLength, leftLength);
+        LValue nextChar = m_out.load8ZeroExt32(m_out.baseIndex(m_heaps.characters8, longerData, shorterLength));
+        LValue nextCharWeight = m_out.load8ZeroExt32(TypedPointer(m_heaps.absolute.atAnyAddress(), m_out.add(tableBase, m_out.zeroExtPtr(nextChar))));
+        LValue lengthResult = m_out.select(isLeftLonger, m_out.int32One, m_out.constInt32(-1));
+        ValueFromBlock lengthResultPhi = m_out.anchor(lengthResult);
+        m_out.branch(m_out.isZero32(nextCharWeight), rarely(slowCase), usually(continuation));
+
+        // Slow case: fall back to C++ operation
+        m_out.appendTo(slowCase, continuation);
+        ValueFromBlock slowResult = m_out.anchor(vmCall(Int32, operationStringLocaleCompare, weakPointer(globalObject), leftJSString, rightJSString));
+        m_out.jump(continuation);
+
+        // Merge results
+        m_out.appendTo(continuation, lastNext);
+        setInt32(m_out.phi(Int32, sameStringResult, sameImplResult, differResultPhi, lengthResultPhi, slowResult));
     }
 
     void compileStringIndexOf()
     {
         std::optional<char16_t> character;
         String searchString = m_node->child2()->tryGetString(m_graph);
-        if (!!searchString) {
-            if (searchString.length() == 1)
-                character = searchString.codeUnitAt(0);
-        }
+        if (!!searchString && searchString.length() == 1)
+            character = searchString.codeUnitAt(0);
 
         LValue base = lowString(m_node->child1());
         LValue search = lowString(m_node->child2());
@@ -11664,6 +11981,44 @@ IGNORE_CLANG_WARNINGS_END
             setInt32(vmCall(Int32, operationStringIndexOfWithOneChar, weakPointer(globalObject), base, m_out.constInt32(character.value())));
         else
             setInt32(vmCall(Int32, operationStringIndexOf, weakPointer(globalObject), base, search));
+    }
+
+    void compileStringSplit()
+    {
+        LValue base = lowString(m_node->child1());
+        LValue limit = lowJSValue(m_node->child3());
+        auto* globalObject = m_graph.globalObjectFor(m_origin.semantic);
+        if (m_node->child2().useKind() == RegExpObjectUse) {
+            LValue separator = lowRegExpObject(m_node->child2());
+            setJSValue(vmCall(pointerType(), operationStringSplitRegExp, weakPointer(globalObject), base, separator, limit));
+            return;
+        }
+        LValue separator = lowString(m_node->child2());
+        setJSValue(vmCall(pointerType(), operationStringSplit, weakPointer(globalObject), base, separator, limit));
+    }
+
+    void compileStringLastIndexOf()
+    {
+        std::optional<char16_t> character;
+        String searchString = m_node->child2()->tryGetString(m_graph);
+        if (!!searchString && searchString.length() == 1)
+            character = searchString.codeUnitAt(0);
+
+        LValue base = lowString(m_node->child1());
+        LValue search = lowString(m_node->child2());
+        auto* globalObject = m_graph.globalObjectFor(m_origin.semantic);
+        if (m_node->child3()) {
+            if (character)
+                setInt32(vmCall(Int32, operationStringLastIndexOfWithIndexWithOneChar, weakPointer(globalObject), base, lowInt32(m_node->child3()), m_out.constInt32(character.value())));
+            else
+                setInt32(vmCall(Int32, operationStringLastIndexOfWithIndex, weakPointer(globalObject), base, search, lowInt32(m_node->child3())));
+            return;
+        }
+
+        if (character)
+            setInt32(vmCall(Int32, operationStringLastIndexOfWithOneChar, weakPointer(globalObject), base, m_out.constInt32(character.value())));
+        else
+            setInt32(vmCall(Int32, operationStringLastIndexOf, weakPointer(globalObject), base, search));
     }
 
     void compileStringStartsOrEndsWith()
@@ -13978,9 +14333,9 @@ IGNORE_CLANG_WARNINGS_END
         WebAssemblyFunction* wasmFunction = node->castOperand<WebAssemblyFunction*>();
         JSGlobalObject* globalObject = m_graph.globalObjectFor(m_origin.semantic);
 
-        const auto& signature = Wasm::TypeInformation::getFunctionSignature(wasmFunction->typeIndex());
+        Ref signature = wasmFunction->signature();
         const Wasm::WasmCallingConvention& wasmCC = Wasm::wasmCallingConvention();
-        Wasm::CallInformation wasmCallInfo = wasmCC.callInformationFor(signature);
+        Wasm::CallInformation wasmCallInfo = wasmCC.callInformationFor(signature.get());
 
         RegisterAtOffsetList savedResultRegisters = wasmCallInfo.computeResultsOffsetList();
         unsigned totalFrameSize = wasmCallInfo.headerAndArgumentStackSizeInBytes;
@@ -13990,9 +14345,9 @@ IGNORE_CLANG_WARNINGS_END
         m_proc.requestCallArgAreaSizeInBytes(totalFrameSize);
 
         Vector<ConstrainedValue> arguments;
-        for (unsigned i = signature.argumentCount(); i--;) {
+        for (unsigned i = signature->argumentCount(); i--;) {
             bool isStack = wasmCallInfo.params[i].location.isStackArgument();
-            auto type = signature.argumentType(i);
+            auto type = signature->argumentType(i);
             switch (type.kind) {
             case Wasm::TypeKind::I32:
                 if (isStack)
@@ -14065,10 +14420,10 @@ IGNORE_CLANG_WARNINGS_END
         }
 
         PatchpointValue* patchpoint = nullptr;
-        if (signature.returnsVoid())
+        if (signature->returnsVoid())
             patchpoint = m_out.patchpoint(Void);
         else {
-            switch (signature.returnType(0).kind) {
+            switch (signature->returnType(0).kind) {
             case Wasm::TypeKind::I32: {
                 patchpoint = m_out.patchpoint(Int32);
                 patchpoint->resultConstraints = { ValueRep::reg(wasmCallInfo.results[0].location.jsr().payloadGPR()) };
@@ -14164,10 +14519,10 @@ IGNORE_CLANG_WARNINGS_END
 
             });
 
-        if (signature.returnsVoid())
+        if (signature->returnsVoid())
             setJSValue(m_out.constInt64(JSValue::encode(jsUndefined())));
         else {
-            switch (signature.returnType(0).kind) {
+            switch (signature->returnType(0).kind) {
             case Wasm::TypeKind::I32: {
                 setInt32(patchpoint);
                 break;
@@ -20895,10 +21250,16 @@ IGNORE_CLANG_WARNINGS_END
         LBasicBlock notEmptyCase = m_out.newBlock();
         LBasicBlock leftReadyCase = m_out.newBlock();
         LBasicBlock rightReadyCase = m_out.newBlock();
-        LBasicBlock left8BitCase = m_out.newBlock();
-        LBasicBlock right8BitCase = m_out.newBlock();
-        LBasicBlock loop = m_out.newBlock();
+        LBasicBlock widthMatchedCase = m_out.newBlock();
+        LBasicBlock is16BitCase = m_out.newBlock();
+        LBasicBlock byteLengthReady = m_out.newBlock();
+        LBasicBlock byteLoop = m_out.newBlock();
         LBasicBlock bytesEqual = m_out.newBlock();
+        LBasicBlock wordLoopPreheader = m_out.newBlock();
+        LBasicBlock wordLoop = m_out.newBlock();
+        LBasicBlock wordsEqual = m_out.newBlock();
+        LBasicBlock wordTail = m_out.newBlock();
+        LBasicBlock wordTailCompare = m_out.newBlock();
         LBasicBlock trueCase = m_out.newBlock();
         LBasicBlock falseCase = m_out.newBlock();
         LBasicBlock slowCase = m_out.newBlock();
@@ -20920,46 +21281,78 @@ IGNORE_CLANG_WARNINGS_END
         m_out.appendTo(notTriviallyUnequalCase, notEmptyCase);
         m_out.branch(m_out.isZero32(length), unsure(trueCase), unsure(notEmptyCase));
 
-        m_out.appendTo(notEmptyCase, left8BitCase);
-        m_out.branch(
-            m_out.testIsZero32(
-                m_out.load32(left, m_heaps.StringImpl_hashAndFlags),
-                m_out.constInt32(StringImpl::flagIs8Bit())),
-            unsure(slowCase), unsure(left8BitCase));
+        // Mixed-width pairs bail to the slow path; the runtime helper handles cross-width equality.
+        m_out.appendTo(notEmptyCase, widthMatchedCase);
+        LValue leftIs8Bit = m_out.bitAnd(
+            m_out.load32(left, m_heaps.StringImpl_hashAndFlags),
+            m_out.constInt32(StringImpl::flagIs8Bit()));
+        LValue rightIs8Bit = m_out.bitAnd(
+            m_out.load32(right, m_heaps.StringImpl_hashAndFlags),
+            m_out.constInt32(StringImpl::flagIs8Bit()));
+        m_out.branch(m_out.notEqual(leftIs8Bit, rightIs8Bit), rarely(slowCase), usually(widthMatchedCase));
 
-        m_out.appendTo(left8BitCase, right8BitCase);
-        m_out.branch(
-            m_out.testIsZero32(
-                m_out.load32(right, m_heaps.StringImpl_hashAndFlags),
-                m_out.constInt32(StringImpl::flagIs8Bit())),
-            unsure(slowCase), unsure(right8BitCase));
+        // 8-bit is the common case: fall through with byteLength == length. 16-bit converts char-count
+        // to byte-count via length << 1 so the byte-addressed loops below work unchanged.
+        m_out.appendTo(widthMatchedCase, is16BitCase);
+        ValueFromBlock byteLengthIf8Bit = m_out.anchor(length);
+        m_out.branch(m_out.isZero32(leftIs8Bit), rarely(is16BitCase), usually(byteLengthReady));
 
-        m_out.appendTo(right8BitCase, loop);
+        m_out.appendTo(is16BitCase, byteLengthReady);
+        ValueFromBlock byteLengthIf16Bit = m_out.anchor(m_out.shl(length, m_out.int32One));
+        m_out.jump(byteLengthReady);
+
+        m_out.appendTo(byteLengthReady, byteLoop);
+        LValue byteLength = m_out.phi(Int32, byteLengthIf8Bit, byteLengthIf16Bit);
 
         LValue leftData = m_out.loadPtr(left, m_heaps.StringImpl_data);
         LValue rightData = m_out.loadPtr(right, m_heaps.StringImpl_data);
 
-        ValueFromBlock indexAtStart = m_out.anchor(length);
+        constexpr unsigned wordSize = 8;
+        ValueFromBlock byteIndexAtStart = m_out.anchor(byteLength);
+        // Lay out the byte loop as the fall-through so that short strings only pay for a
+        // not-taken branch; long strings easily amortize the taken-branch cost over the word loop.
+        m_out.branch(m_out.below(byteLength, m_out.constInt32(wordSize)), usually(byteLoop), rarely(wordLoopPreheader));
 
-        m_out.jump(loop);
-
-        m_out.appendTo(loop, bytesEqual);
-
-        LValue indexAtLoopTop = m_out.phi(Int32, indexAtStart);
-        LValue indexInLoop = m_out.sub(indexAtLoopTop, m_out.int32One);
-
+        // length in [1, wordSize): byte-at-a-time loop.
+        m_out.appendTo(byteLoop, bytesEqual);
+        LValue byteIndexAtLoopTop = m_out.phi(Int32, byteIndexAtStart);
+        LValue byteIndexInLoop = m_out.sub(byteIndexAtLoopTop, m_out.int32One);
         LValue leftByte = m_out.load8ZeroExt32(
-            m_out.baseIndex(m_heaps.characters8, leftData, m_out.zeroExtPtr(indexInLoop)));
+            m_out.baseIndex(m_heaps.characters8, leftData, m_out.zeroExtPtr(byteIndexInLoop)));
         LValue rightByte = m_out.load8ZeroExt32(
-            m_out.baseIndex(m_heaps.characters8, rightData, m_out.zeroExtPtr(indexInLoop)));
-
+            m_out.baseIndex(m_heaps.characters8, rightData, m_out.zeroExtPtr(byteIndexInLoop)));
         m_out.branch(m_out.notEqual(leftByte, rightByte), unsure(falseCase), unsure(bytesEqual));
 
-        m_out.appendTo(bytesEqual, trueCase);
+        m_out.appendTo(bytesEqual, wordLoopPreheader);
+        m_out.addIncomingToPhi(byteIndexAtLoopTop, m_out.anchor(byteIndexInLoop));
+        m_out.branch(m_out.notZero32(byteIndexInLoop), unsure(byteLoop), unsure(trueCase));
 
-        ValueFromBlock indexForNextIteration = m_out.anchor(indexInLoop);
-        m_out.addIncomingToPhi(indexAtLoopTop, indexForNextIteration);
-        m_out.branch(m_out.notZero32(indexInLoop), unsure(loop), unsure(trueCase));
+        // byteLength >= wordSize: compare a word at a time, walking backwards.
+        m_out.appendTo(wordLoopPreheader, wordLoop);
+        ValueFromBlock wordIndexAtStart = m_out.anchor(byteLength);
+        m_out.jump(wordLoop);
+
+        m_out.appendTo(wordLoop, wordsEqual);
+        LValue wordIndexAtLoopTop = m_out.phi(Int32, wordIndexAtStart);
+        LValue wordIndexInLoop = m_out.sub(wordIndexAtLoopTop, m_out.constInt32(wordSize));
+        LValue wordOffset = m_out.zeroExtPtr(wordIndexInLoop);
+        LValue leftWord = m_out.load64(TypedPointer(m_heaps.characters8.atAnyIndex(), m_out.add(leftData, wordOffset)));
+        LValue rightWord = m_out.load64(TypedPointer(m_heaps.characters8.atAnyIndex(), m_out.add(rightData, wordOffset)));
+        m_out.branch(m_out.notEqual(leftWord, rightWord), unsure(falseCase), unsure(wordsEqual));
+
+        m_out.appendTo(wordsEqual, wordTail);
+        m_out.addIncomingToPhi(wordIndexAtLoopTop, m_out.anchor(wordIndexInLoop));
+        m_out.branch(m_out.aboveOrEqual(wordIndexInLoop, m_out.constInt32(wordSize)), unsure(wordLoop), unsure(wordTail));
+
+        // 0 <= wordIndexInLoop < wordSize bytes remain at the head. Since the byteLength was
+        // >= wordSize, a single overlapping word load at offset 0 safely covers the remainder.
+        m_out.appendTo(wordTail, wordTailCompare);
+        m_out.branch(m_out.isZero32(wordIndexInLoop), unsure(trueCase), unsure(wordTailCompare));
+
+        m_out.appendTo(wordTailCompare, trueCase);
+        LValue leftTailWord = m_out.load64(TypedPointer(m_heaps.characters8.atAnyIndex(), leftData));
+        LValue rightTailWord = m_out.load64(TypedPointer(m_heaps.characters8.atAnyIndex(), rightData));
+        m_out.branch(m_out.notEqual(leftTailWord, rightTailWord), unsure(falseCase), unsure(trueCase));
 
         m_out.appendTo(trueCase, falseCase);
 

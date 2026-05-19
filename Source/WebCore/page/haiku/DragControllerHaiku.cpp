@@ -25,10 +25,9 @@
  */
 
 #include "config.h"
-
-#include "Document.h"
 #include "DragController.h"
 
+#include "Document.h"
 #include "DragData.h"
 #include "NotImplemented.h"
 #include "Pasteboard.h"

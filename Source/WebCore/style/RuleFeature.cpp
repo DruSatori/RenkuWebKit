@@ -41,8 +41,6 @@
 namespace WebCore {
 namespace Style {
 
-enum class CanBreakScope : bool { No, Yes };
-
 static bool NODELETE isSiblingOrSubject(MatchElement::Relation relation)
 {
     switch (relation) {
@@ -65,23 +63,6 @@ static bool NODELETE isSiblingOrSubject(MatchElement::Relation relation)
     return false;
 }
 
-static bool NODELETE isSiblingOrSubject(MatchElement::HasRelation relation)
-{
-    switch (relation) {
-    case MatchElement::HasRelation::DirectSibling:
-    case MatchElement::HasRelation::IndirectSibling:
-        return true;
-    case MatchElement::HasRelation::Child:
-    case MatchElement::HasRelation::Descendant:
-    case MatchElement::HasRelation::SiblingChild:
-    case MatchElement::HasRelation::SiblingDescendant:
-    case MatchElement::HasRelation::ScopeBreaking:
-        return false;
-    }
-    ASSERT_NOT_REACHED();
-    return false;
-}
-
 RuleAndSelector::RuleAndSelector(const RuleData& ruleData)
     : styleRule(&ruleData.styleRule())
     , selectorIndex(ruleData.selectorIndex())
@@ -96,15 +77,10 @@ const CSSSelector& RuleAndSelector::selector() const
     return styleRule->selectorList().selectorAt(selectorIndex);
 }
 
-RuleFeature::RuleFeature(const RuleData& ruleData, MatchElement matchElement, IsNegation isNegation)
+RuleFeature::RuleFeature(const RuleData& ruleData, MatchElement matchElement, IsNegation isNegation, CSSSelectorList&& invalidationSelector, CSSSelectorList&& scopeSelector)
     : RuleAndSelector(ruleData)
     , matchElement(matchElement)
     , isNegation(isNegation)
-{
-}
-
-RuleFeatureWithInvalidationSelector::RuleFeatureWithInvalidationSelector(const RuleData& data, MatchElement matchElement, IsNegation isNegation, CSSSelectorList&& invalidationSelector, CSSSelectorList&& scopeSelector)
-    : RuleFeature(data, matchElement, isNegation)
     , invalidationSelector(WTF::move(invalidationSelector))
     , scopeSelector(WTF::move(scopeSelector))
 {
@@ -209,19 +185,6 @@ static bool isSiblingCombinator(CSSSelector::Relation relation)
     return relation == CSSSelector::Relation::DirectAdjacent || relation == CSSSelector::Relation::IndirectAdjacent;
 }
 
-// Whether a combinator inside a logical combination (:is()/:not()) within :has()
-// reaches outside the :has() scope.
-static bool isHasScopeBreakingCombinator(CSSSelector::Relation relation, MatchElement::HasRelation hasRelation)
-{
-    if (hasRelation == MatchElement::HasRelation::ScopeBreaking)
-        return false;
-    if (relation == CSSSelector::Relation::DescendantSpace || relation == CSSSelector::Relation::Child)
-        return hasRelation != MatchElement::HasRelation::Child || relation != CSSSelector::Relation::Child;
-    if (isSiblingCombinator(relation))
-        return isSiblingOrSubject(hasRelation);
-    return false;
-}
-
 static MatchElement computeSubSelectorMatchElement(MatchElement matchElement, const CSSSelector& selector, const CSSSelector& childSelector)
 {
     if (selector.match() == CSSSelector::Match::PseudoClass) {
@@ -253,13 +216,43 @@ static MatchElement computeSubSelectorMatchElement(MatchElement matchElement, co
     return matchElement;
 }
 
+// Returns true if a combinator inside :is()/:not() within :has() can match elements outside the
+// :has() scope. We use this to decide if a nested entry can be associated with a scope selector
+// to bound invalidation traversal.
+static bool isHasScopeBreakingCombinator(CSSSelector::Relation relation, MatchElement::HasRelation hasRelation)
+{
+    if (relation == CSSSelector::Relation::DescendantSpace)
+        return true;
+    if (relation == CSSSelector::Relation::Child)
+        return hasRelation != MatchElement::HasRelation::Child;
+    if (isSiblingCombinator(relation)) {
+        switch (hasRelation) {
+        case MatchElement::HasRelation::DirectSibling:
+        case MatchElement::HasRelation::IndirectSibling:
+            return true;
+        case MatchElement::HasRelation::Child:
+        case MatchElement::HasRelation::Descendant:
+        case MatchElement::HasRelation::SiblingChild:
+        case MatchElement::HasRelation::SiblingDescendant:
+            return false;
+        }
+    }
+    return false;
+}
+
 struct RuleFeatureSet::RecursiveCollectionContext {
     MatchElement matchElement { MatchElement::Relation::Subject, { } };
     IsNegation isNegation { IsNegation::No };
-    CanBreakScope canBreakScope { CanBreakScope::No };
-    const CSSSelector* outerCompoundSelector { nullptr };
-    // When walking the direct :has() argument chain. Not set inside nested :is()/:not().
+    Vector<const CSSSelector*> outerCompoundSelectors { };
     const CSSSelector* hasPseudoClass { nullptr };
+    bool isNestedInLogicalCombination { false };
+    bool crossedScopeBreakingCombinator { false };
+    // Set when :has() sits in a non-subject compound of an enclosing :is()/:not() argument,
+    // e.g. `A:is(:has(X) C)`. The has-bearer is then ancestral to the :is() subject rather
+    // than the :is() subject itself, so the has-bearer can be anywhere relative to elements
+    // matching :has() arg simples — invariant "has-bearer is an ancestor of changed element"
+    // does not hold. Treat as scope-breaking.
+    bool hasInNonSubjectCompoundOfLogical { false };
 };
 
 void RuleFeatureSet::collectFeaturesFromSelector(SelectorFeatures& selectorFeatures, const CSSSelector& selector, MatchElement matchElement)
@@ -272,45 +265,82 @@ void RuleFeatureSet::recursivelyCollectFeaturesFromSelector(SelectorFeatures& se
     auto matchElement = context.matchElement;
     const CSSSelector* selector = &firstSelector;
     bool isRightmostCompound = true;
+    bool crossedScopeBreakingCombinator = context.crossedScopeBreakingCombinator;
+    // Tracks whether this walk has crossed any non-Subselector relation. Used at :has() entry
+    // to detect whether :has() sits in the subject compound of an enclosing :is()/:not()
+    // argument (no crossing → subject compound; crossed → non-subject/ancestor compound).
+    bool crossedCombinator = false;
 
-    // When walking a direct :has() argument chain, emit hasPseudoClasses entries for the rightmost
-    // compound and compounds whose combinator to the left is a sibling combinator. Child mutations
-    // can break sibling adjacency, so ChildChangeInvalidation needs entries keyed on these compounds.
+    // Scope selector for :has() features. Inside nested :is()/:not() we can only bound with
+    // outer compound peers if we haven't crossed a combinator that reaches outside the :has()
+    // scope (e.g. descendant inside :is, or sibling inside :is when :has() itself is in
+    // sibling/subject position). Otherwise the matched element may be outside the scope subtree.
+    auto scopeSourcesForHasPseudo = [&] -> Vector<const CSSSelector*> {
+        if (context.hasInNonSubjectCompoundOfLogical)
+            return { };
+        if (context.isNestedInLogicalCombination && crossedScopeBreakingCombinator)
+            return { };
+        auto result = context.outerCompoundSelectors;
+        result.append(context.hasPseudoClass);
+        return result;
+    };
+
+    // Scope selector for non-:has()-pseudo features (class/id/attribute/pseudo-class). Bounds
+    // the ancestor walk performed by Invalidator's Ancestor+Descendant :has() path when such
+    // a feature is toggled on an existing element inside a :has() argument. Emit only when
+    // the has-bearer is guaranteed to be an ancestor of the element matching the feature
+    // (i.e., scope-breaking flags are clear).
+    auto scopeSourcesForFeature = [&] -> Vector<const CSSSelector*> {
+        if (!context.hasPseudoClass)
+            return { };
+        return scopeSourcesForHasPseudo();
+    };
+
+    // When walking a :has() argument chain, emit hasPseudoClasses entries for compounds
+    // at sibling combinator boundaries or containing positional pseudo-classes.
+    // Child mutations can break sibling adjacency and change positional matching,
+    // so ChildChangeInvalidation needs entries keyed on these compounds.
+    // At the direct :has() argument level, also emit for the rightmost compound.
+    // Inside nested :is()/:not(), only emit at sibling/positional boundaries to avoid excessive entries.
     auto collectHasPseudoClassFeatureIfNeeded = [&] {
         if (!context.hasPseudoClass || selector->match() == CSSSelector::Match::HasScope)
             return;
-        if (!isRightmostCompound && !isSiblingCombinator(selector->relation()))
-            return;
-        auto scopeSource = context.outerCompoundSelector ? context.outerCompoundSelector : context.hasPseudoClass;
-        selectorFeatures.hasPseudoClasses.append({ selector, matchElement, context.isNegation, scopeSource });
+        if (!isRightmostCompound || context.isNestedInLogicalCombination) {
+            auto compoundIsAffectedByChildMutation = [&] {
+                if (isSiblingCombinator(selector->relation()))
+                    return true;
+                for (auto* simple = selector; simple; simple = simple->precedingInCompound()) {
+                    if (simple->match() == CSSSelector::Match::PseudoClass && pseudoClassIsRelativeToSiblings(simple->pseudoClass()))
+                        return true;
+                }
+                return false;
+            };
+            if (!compoundIsAffectedByChildMutation())
+                return;
+        }
+        selectorFeatures.hasPseudoClasses.append({ selector, matchElement, context.isNegation, scopeSourcesForHasPseudo() });
     };
 
     while (true) {
-        auto canBreakScope = context.canBreakScope;
-
         if (selector->match() == CSSSelector::Match::Id) {
             idsInRules.add(selector->value());
             if (matchElement.relation == MatchElement::Relation::Parent || matchElement.relation == MatchElement::Relation::Ancestor)
                 idsMatchingAncestorsInRules.add(selector->value());
             else if (matchElement.hasRelation || matchElement.relation == MatchElement::Relation::AnySibling || matchElement.relation == MatchElement::Relation::Host || matchElement.relation == MatchElement::Relation::HostChild)
-                selectorFeatures.ids.append({ selector, matchElement, context.isNegation });
+                selectorFeatures.ids.append({ selector, matchElement, context.isNegation, scopeSourcesForFeature() });
         } else if (selector->match() == CSSSelector::Match::Class)
-            selectorFeatures.classes.append({ selector, matchElement, context.isNegation });
+            selectorFeatures.classes.append({ selector, matchElement, context.isNegation, scopeSourcesForFeature() });
         else if (selector->isAttributeSelector()) {
             attributeLowercaseLocalNamesInRules.add(selector->attribute().localNameLowercase());
             attributeLocalNamesInRules.add(selector->attribute().localName());
-            selectorFeatures.attributes.append({ selector, matchElement, context.isNegation });
+            selectorFeatures.attributes.append({ selector, matchElement, context.isNegation, scopeSourcesForFeature() });
         } else if (selector->match() == CSSSelector::Match::PseudoElement) {
             // Don't put anything here as selectors that differ by pseudo-element only are collected only once.
             // Pseudo-elements are handled in collectPseudoElementFeatures.
         } else if (selector->match() == CSSSelector::Match::PseudoClass) {
             bool isLogicalCombination = isLogicalCombinationPseudoClass(selector->pseudoClass());
             if (!isLogicalCombination)
-                selectorFeatures.pseudoClasses.append({ selector, matchElement, context.isNegation });
-
-            // Check for the :has(:is(foo bar)) case. In this case `foo` can match elements outside the :has() scope.
-            if (isLogicalCombination && matchElement.hasRelation)
-                canBreakScope = CanBreakScope::Yes;
+                selectorFeatures.pseudoClasses.append({ selector, matchElement, context.isNegation, scopeSourcesForFeature() });
         }
 
         collectHasPseudoClassFeatureIfNeeded();
@@ -323,20 +353,29 @@ void RuleFeatureSet::recursivelyCollectFeaturesFromSelector(SelectorFeatures& se
             for (auto& subSelector : *selectorList) {
                 auto subResult = computeSubSelectorMatchElement(matchElement, *selector, subSelector);
 
-                RecursiveCollectionContext subContext { subResult, subSelectorIsNegation, canBreakScope, context.outerCompoundSelector, context.hasPseudoClass };
+                RecursiveCollectionContext subContext { subResult, subSelectorIsNegation, context.outerCompoundSelectors, context.hasPseudoClass, context.isNestedInLogicalCombination, crossedScopeBreakingCombinator, context.hasInNonSubjectCompoundOfLogical };
 
                 // When entering a logical combination (not :has() itself), record the outer compound
-                // so nested :has() can use it for scope selector extraction.
-                // Also clear hasPseudoClass so per-compound entries are only emitted at the
-                // direct :has() argument level, not inside nested :is()/:not().
+                // so nested :has() can use it for scope selector extraction. Only do this for
+                // :is()/:not() appearing outside :has(); :is()/:not() inside a :has() argument
+                // describes descendants of the has-bearer, not ancestors, and must not be merged
+                // into the scope compound.
                 if (selector->match() == CSSSelector::Match::PseudoClass && isLogicalCombinationPseudoClass(selector->pseudoClass()) && selector->pseudoClass() != CSSSelector::PseudoClass::Has) {
-                    if (!subContext.outerCompoundSelector)
-                        subContext.outerCompoundSelector = selector;
-                    subContext.hasPseudoClass = nullptr;
+                    if (subContext.hasPseudoClass)
+                        subContext.isNestedInLogicalCombination = true;
+                    else
+                        subContext.outerCompoundSelectors.append(selector);
                 }
 
-                if (selector->match() == CSSSelector::Match::PseudoClass && selector->pseudoClass() == CSSSelector::PseudoClass::Has)
+                if (selector->match() == CSSSelector::Match::PseudoClass && selector->pseudoClass() == CSSSelector::PseudoClass::Has) {
                     subContext.hasPseudoClass = selector;
+                    // If :has() is inside a :is()/:not() argument and the walk has crossed a
+                    // combinator before reaching :has(), :has() sits in an ancestor compound
+                    // of that argument's subject. The has-bearer is then ancestral to the
+                    // :is() subject and outerCompoundSelectors no longer constrain it.
+                    if (!context.outerCompoundSelectors.isEmpty() && crossedCombinator)
+                        subContext.hasInNonSubjectCompoundOfLogical = true;
+                }
 
                 recursivelyCollectFeaturesFromSelector(selectorFeatures, subSelector, subContext);
             }
@@ -347,13 +386,13 @@ void RuleFeatureSet::recursivelyCollectFeaturesFromSelector(SelectorFeatures& se
 
         auto relation = selector->relation();
         isRightmostCompound = false;
+        if (relation != CSSSelector::Relation::Subselector)
+            crossedCombinator = true;
+
+        if (context.isNestedInLogicalCombination && matchElement.hasRelation && isHasScopeBreakingCombinator(relation, *matchElement.hasRelation))
+            crossedScopeBreakingCombinator = true;
 
         matchElement.relation = computeNextRelation(matchElement.relation, relation);
-
-        if (matchElement.hasRelation && context.canBreakScope == CanBreakScope::Yes && isHasScopeBreakingCombinator(relation, *matchElement.hasRelation)) {
-            matchElement.hasRelation = MatchElement::HasRelation::ScopeBreaking;
-            selectorFeatures.containsScopeBreakingHasPseudoClass = true;
-        }
 
         selector = selector->precedingInComplexSelector();
     };
@@ -443,9 +482,13 @@ void RuleFeatureSet::collectFeatures(CollectionContext& collectionContext, const
         featureVector.append(WTF::move(featureToAdd));
     };
 
+    auto scopeSelectorFromSources = [](const Vector<const CSSSelector*>& scopeSources) {
+        return scopeSources.isEmpty() ? CSSSelectorList { } : CSSSelectorParser::makeHasScopeSelector(scopeSources);
+    };
+
     auto addToMap = [&]<typename HostAffectingNames>(auto& map, auto& entries, HostAffectingNames hostAffectingNames) {
         for (auto& entry : entries) {
-            auto& [selector, matchElement, isNegation] = entry;
+            auto& [selector, matchElement, isNegation, scopeSources] = entry;
             auto& name = selector->value();
 
             auto& featureVector = *map.ensure(name, [] {
@@ -455,7 +498,9 @@ void RuleFeatureSet::collectFeatures(CollectionContext& collectionContext, const
             addToVector(featureVector, RuleFeature {
                 ruleData,
                 matchElement,
-                isNegation
+                isNegation,
+                { },
+                scopeSelectorFromSources(scopeSources)
             });
 
             setUsesRelation(matchElement.relation);
@@ -471,16 +516,17 @@ void RuleFeatureSet::collectFeatures(CollectionContext& collectionContext, const
     addToMap(classRules, selectorFeatures.classes, &classesAffectingHost);
 
     for (auto& entry : selectorFeatures.attributes) {
-        auto& [selector, matchElement, isNegation] = entry;
+        auto& [selector, matchElement, isNegation, scopeSources] = entry;
         auto& featureVector = *attributeRules.ensure(selector->attribute().localNameLowercase(), [] {
-            return makeUnique<Vector<RuleFeatureWithInvalidationSelector>>();
+            return makeUnique<RuleFeatureVector>();
         }).iterator->value;
 
-        addToVector(featureVector, RuleFeatureWithInvalidationSelector {
+        addToVector(featureVector, RuleFeature {
             ruleData,
             matchElement,
             isNegation,
-            CSSSelectorList::makeCopyingSimpleSelector(*selector)
+            CSSSelectorList::makeCopyingSimpleSelector(*selector),
+            scopeSelectorFromSources(scopeSources)
         });
 
         if (matchElement.relation == MatchElement::Relation::Host)
@@ -489,7 +535,7 @@ void RuleFeatureSet::collectFeatures(CollectionContext& collectionContext, const
     }
 
     for (auto& entry : selectorFeatures.pseudoClasses) {
-        auto& [selector, matchElement, isNegation] = entry;
+        auto& [selector, matchElement, isNegation, scopeSources] = entry;
         auto& featureVector = *pseudoClassRules.ensure(makePseudoClassInvalidationKey(selector->pseudoClass(), *selector), [] {
             return makeUnique<Vector<RuleFeature>>();
         }).iterator->value;
@@ -497,7 +543,9 @@ void RuleFeatureSet::collectFeatures(CollectionContext& collectionContext, const
         addToVector(featureVector, RuleFeature {
             ruleData,
             matchElement,
-            isNegation
+            isNegation,
+            { },
+            scopeSelectorFromSources(scopeSources)
         });
 
         if (matchElement.relation == MatchElement::Relation::Host)
@@ -508,26 +556,23 @@ void RuleFeatureSet::collectFeatures(CollectionContext& collectionContext, const
     }
 
     for (auto& entry : selectorFeatures.hasPseudoClasses) {
-        auto& [selector, matchElement, isNegation, hasPseudoClass] = entry;
+        auto& [selector, matchElement, isNegation, scopeSources] = entry;
         // The selector argument points to a selector inside :has() selector list instead of :has() itself.
         auto& featureVector = *hasPseudoClassRules.ensure(makePseudoClassInvalidationKey(CSSSelector::PseudoClass::Has, *selector), [] {
-            return makeUnique<Vector<RuleFeatureWithInvalidationSelector>>();
+            return makeUnique<RuleFeatureVector>();
         }).iterator->value;
 
-        addToVector(featureVector, RuleFeatureWithInvalidationSelector {
+        addToVector(featureVector, RuleFeature {
             ruleData,
             matchElement,
             isNegation,
             CSSSelectorList::makeCopyingComplexSelector(*selector),
-            CSSSelectorParser::makeHasScopeSelector(*hasPseudoClass)
+            scopeSources.isEmpty() ? CSSSelectorList { } : CSSSelectorParser::makeHasScopeSelector(scopeSources)
         });
 
         setUsesRelation(matchElement.relation);
         usesHasPseudoClass = true;
     }
-
-    if (selectorFeatures.containsScopeBreakingHasPseudoClass)
-        scopeBreakingHasPseudoClassRules.append({ ruleData });
 }
 
 void RuleFeatureSet::collectPseudoElementFeatures(const RuleData& ruleData)
@@ -580,7 +625,6 @@ void RuleFeatureSet::add(const RuleFeatureSet& other)
     pseudoClasses.addAll(other.pseudoClasses);
 
     addMap(hasPseudoClassRules, other.hasPseudoClassRules);
-    scopeBreakingHasPseudoClassRules.appendVector(other.scopeBreakingHasPseudoClassRules);
 
     for (size_t i = 0; i < usedRelations.size(); ++i)
         usedRelations[i] = usedRelations[i] || other.usedRelations[i];
@@ -608,7 +652,6 @@ void RuleFeatureSet::clear()
     idRules.clear();
     classRules.clear();
     hasPseudoClassRules.clear();
-    scopeBreakingHasPseudoClassRules.clear();
     classesAffectingHost.clear();
     attributeRules.clear();
     attributesAffectingHost.clear();
@@ -622,7 +665,6 @@ void RuleFeatureSet::clear()
 
 void RuleFeatureSet::shrinkToFit()
 {
-    scopeBreakingHasPseudoClassRules.shrinkToFit();
     for (auto& rules : idRules.values())
         rules->shrinkToFit();
     for (auto& rules : classRules.values())

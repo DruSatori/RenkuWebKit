@@ -45,6 +45,7 @@ if (NOT HAS_RUN_WEBKIT_COMMON)
     set(ALL_PORTS
         GTK
         Haiku
+        IOS
         JSCOnly
         Mac
         PlayStation
@@ -56,7 +57,7 @@ if (NOT HAS_RUN_WEBKIT_COMMON)
     list(FIND ALL_PORTS ${PORT} RET)
     if (${RET} EQUAL -1)
         if (APPLE)
-            set(PORT "Mac")
+            set(PORT "Mac" CACHE STRING "choose which WebKit port to build (one of ${ALL_PORTS})" FORCE)
         else ()
             message(FATAL_ERROR "Please choose which WebKit port to build (one of ${ALL_PORTS})")
         endif ()
@@ -100,13 +101,17 @@ if (NOT HAS_RUN_WEBKIT_COMMON)
     else ()
         string(TOLOWER ${CMAKE_SYSTEM_PROCESSOR} LOWERCASE_CMAKE_SYSTEM_PROCESSOR)
     endif ()
-    if (FORCE_32BIT OR (
-            LOWERCASE_CMAKE_SYSTEM_PROCESSOR MATCHES "^(arm|aarch32|cortex-(a(5|7|8|9|1[2-7]|32)|m[0-9]|r[0-9]([^0-9]|$)))"
-            AND NOT LOWERCASE_CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)"))
+    if (LOWERCASE_CMAKE_SYSTEM_PROCESSOR MATCHES "^(arm|aarch32|cortex-(a(5|7|8|9|1[2-7]|32)|m[0-9]|r[0-9]([^0-9]|$)))"
+            AND NOT LOWERCASE_CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)")
         set(WTF_CPU_ARM 1)
         set(CMAKE_SYSTEM_PROCESSOR "armv7l" CACHE INTERNAL "" FORCE)
     elseif (LOWERCASE_CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|cortex-(a|x|c))")
-        set(WTF_CPU_ARM64 1)
+        if (FORCE_32BIT)
+            set(WTF_CPU_ARM 1)
+            set(CMAKE_SYSTEM_PROCESSOR "armv7l" CACHE INTERNAL "" FORCE)
+        else ()
+            set(WTF_CPU_ARM64 1)
+        endif ()
     elseif (LOWERCASE_CMAKE_SYSTEM_PROCESSOR MATCHES "^mips64")
         set(WTF_CPU_MIPS64 1)
     elseif (LOWERCASE_CMAKE_SYSTEM_PROCESSOR MATCHES "^mips")
@@ -244,6 +249,7 @@ if (NOT HAS_RUN_WEBKIT_COMMON)
     include(ProcessorCount)
 
     include(WebKitPackaging)
+    include(WebKitHeaderMap)
     include(WebKitMacros)
     include(WebKitFS)
     include(WebKitCCache)
@@ -400,15 +406,20 @@ if (NOT HAS_RUN_WEBKIT_COMMON)
             VERBATIM
         )
         # compile_commands.json
-        add_custom_target(UpdateCompileCommandsSymlink
-            ALL
+        set(_compile_commands_symlink_stamp ${CMAKE_BINARY_DIR}/DeveloperTools/compile_commands_symlink.stamp)
+        add_custom_command(
+            OUTPUT ${_compile_commands_symlink_stamp}
             DEPENDS ${CMAKE_BINARY_DIR}/DeveloperTools/compile_commands.json
                     ${CMAKE_SOURCE_DIR}/update-compile-commands-symlink.conf
             COMMAND ${Python_EXECUTABLE}
                     ${TOOLS_DIR}/clangd/update-compile-commands-symlink
                     ${CMAKE_SOURCE_DIR}/compile_commands.json
                     ${CMAKE_SOURCE_DIR}/update-compile-commands-symlink.conf
+            COMMAND ${CMAKE_COMMAND} -E touch ${_compile_commands_symlink_stamp}
             VERBATIM
+        )
+        add_custom_target(UpdateCompileCommandsSymlink ALL
+            DEPENDS ${_compile_commands_symlink_stamp}
         )
         # .clangd
         add_custom_command(
