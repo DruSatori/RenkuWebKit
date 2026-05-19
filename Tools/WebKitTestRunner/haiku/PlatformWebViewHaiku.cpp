@@ -21,7 +21,6 @@
 #include "config.h"
 #include "PlatformWebView.h"
 
-#include "NotImplemented.h"
 #include <WebView.h>
 #include <Window.h>
 
@@ -29,26 +28,14 @@ using namespace WebKit;
 
 namespace WTR {
 
-PlatformWebView::PlatformWebView(WKContextRef context, WKPageGroupRef pageGroup,
-    WKPageRef /* relatedPage */, WKDictionaryRef options)
+PlatformWebView::PlatformWebView(WKPageConfigurationRef configuration, const WTR::TestOptions& options)
+    : m_options(options)
 {
-    WKRetainPtr<WKStringRef> useFixedLayoutKey(AdoptWK,
-        WKStringCreateWithUTF8CString("UseFixedLayout"));
-    m_usingFixedLayout = options ? WKBooleanGetValue(static_cast<WKBooleanRef>(
-        WKDictionaryGetItemForKey(options, useFixedLayoutKey.get()))) : false;
-
     m_window = new BWindow(BRect(0, 0, 800, 600), "WebKitTestRunner",
         B_DOCUMENT_WINDOW, 0);
 
     // TODO create m_view
-    m_view = new BWebView(context, pageGroup);
-    WKPageSetUseFixedLayout(WKViewGetPage(m_view->GetWKView()),
-        m_usingFixedLayout);
-
-    m_window->AddChild(m_view);
-
-    if (m_usingFixedLayout)
-        resizeTo(800, 600);
+    m_view = new BWebView(BRect(0, 0, 800, 600), m_window);
 
     m_windowIsKey = false;
 }
@@ -58,19 +45,16 @@ PlatformWebView::~PlatformWebView()
     delete m_window; // The window owns the view
 }
 
-void PlatformWebView::resizeTo(unsigned width, unsigned height)
+void PlatformWebView::resizeTo(unsigned width, unsigned height, WebViewSizingMode)
 {
-    m_view->ResizeTo(width, height);
 }
 
 WKPageRef PlatformWebView::page()
 {
-    return WKViewGetPage(m_view->GetWKView());
 }
 
 void PlatformWebView::focus()
 {
-    notImplemented();
 }
 
 WKRect PlatformWebView::windowFrame()
@@ -79,10 +63,14 @@ WKRect PlatformWebView::windowFrame()
     return WKRectMake(r.left, r.top, r.Width(), r.Height());
 }
 
-void PlatformWebView::setWindowFrame(WKRect frame)
+void PlatformWebView::setWindowFrame(WKRect frame, WebViewSizingMode)
 {
     m_window->MoveTo(frame.origin.x, frame.origin.y);
     m_window->ResizeTo(frame.size.width, frame.size.height);
+}
+
+void PlatformWebView::didInitializeClients()
+{
 }
 
 void PlatformWebView::addChromeInputField()
@@ -93,6 +81,29 @@ void PlatformWebView::removeChromeInputField()
 {
 }
 
+void PlatformWebView::setTextInChromeInputField(const String&)
+{
+}
+
+void PlatformWebView::selectChromeInputField()
+{
+}
+
+String PlatformWebView::getSelectedTextInChromeInputField()
+{
+    return { };
+}
+
+void PlatformWebView::addToWindow()
+{
+}
+
+
+void PlatformWebView::setWindowIsKey(bool windowIsKey)
+{
+    m_windowIsKey = windowIsKey;
+}
+
 void PlatformWebView::makeWebViewFirstResponder()
 {
 }
@@ -101,8 +112,30 @@ void PlatformWebView::changeWindowScaleIfNeeded(float)
 {
 }
 
-void PlatformWebView::didInitializeClients()
+void PlatformWebView::setNavigationGesturesEnabled(bool)
 {
+}
+
+void PlatformWebView::forceWindowFramesChanged()
+{
+}
+
+bool PlatformWebView::drawsBackground() const
+{
+    return false;
+}
+
+void PlatformWebView::setDrawsBackground(bool)
+{
+}
+
+void PlatformWebView::setEditable(bool)
+{
+}
+
+bool PlatformWebView::isSecureEventInputEnabled() const
+{
+    return false;
 }
 
 }

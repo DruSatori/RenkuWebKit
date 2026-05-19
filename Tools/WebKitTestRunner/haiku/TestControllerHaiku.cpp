@@ -21,7 +21,6 @@
 #include "TestController.h"
 
 #include <Application.h>
-#include "NotImplemented.h"
 #include "PlatformWebView.h"
 #include "WebView.h"
 
@@ -29,10 +28,9 @@ namespace WTR {
 
 void TestController::notifyDone()
 {
-    notImplemented();
 }
 
-void TestController::platformInitialize()
+void TestController::platformInitialize(const WTR::Options&)
 {
     const char* isDebugging = getenv("WEB_PROCESS_CMD_PREFIX");
     if (isDebugging && *isDebugging) {
@@ -48,20 +46,9 @@ void TestController::platformDestroy()
     delete be_app;
 }
 
-void TestController::platformWillRunTest(const TestInvocation&)
-{
-}
-
-unsigned TestController::imageCountInGeneralPasteboard() const
-{
-	// FIXME implement (scan BClipboard?)
-	return 0;
-}
-
-void TestController::platformRunUntil(bool& condition, double timeout)
+void TestController::platformRunUntil(bool& condition, WTF::Seconds timeout)
 {
     // FIXME condition (?), timeout (via BMessageRunnner)
-    notImplemented();
 
     be_app->Run();
 }
@@ -101,11 +88,6 @@ void TestController::setHidden(bool hidden)
         fprintf(stderr, "ERROR: view is null.\n");
         return;
     }
-
-    if (hidden)
-        view->Hide();
-    else
-        view->Show();
 }
 
 void TestController::runModal(PlatformWebView*)
@@ -113,9 +95,31 @@ void TestController::runModal(PlatformWebView*)
     // FIXME: Need to implement this to test showModalDialog.
 }
 
+void TestController::abortModal()
+{
+}
+
 const char* TestController::platformLibraryPathForTesting()
 {
-    return 0;
+    return nullptr;
+}
+
+void TestController::platformConfigureViewForTest(const TestInvocation&)
+{
+    WKRetainPtr<WKStringRef> appName = adoptWK(WKStringCreateWithUTF8CString("WebKitTestRunnerWPE"));
+    WKPageSetApplicationNameForUserAgent(mainWebView()->page(), appName.get());
+}
+
+bool TestController::platformResetStateToConsistentValues(const TestOptions&)
+{
+    return true;
+}
+
+TestFeatures TestController::platformSpecificFeatureDefaultsForTest(const TestCommand&) const
+{
+    TestFeatures features;
+    features.boolWebPreferenceFeatures.insert({ "AsyncOverflowScrollingEnabled", true });
+    return features;
 }
 
 }

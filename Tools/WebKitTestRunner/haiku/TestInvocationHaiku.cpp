@@ -30,40 +30,13 @@
 #include "TestInvocation.h"
 
 #include <Bitmap.h>
-#include "NotImplemented.h"
 #include "PixelDumpSupport.h"
 #include "PlatformWebView.h"
 #include "TestController.h"
-#include <WebKit/WKImageCairo.h>
 #include <cstdio>
 #include <wtf/Assertions.h>
-#include <wtf/MD5.h>
-#include <wtf/StringExtras.h>
 
 namespace WTR {
-
-void computeMD5HashStringForCairoSurface(BBitmap* surface, char hashString[33])
-{
-    ASSERT(surface->ColorSpace() == B_RGB32); // ImageDiff assumes 32 bit RGBA, we must as well.
-
-    BRect r = surface->Bounds();
-    size_t pixelsHigh = r.Height();
-    size_t pixelsWide = r.Width();
-    size_t bytesPerRow = surface->BytesPerRow();
-
-    MD5 md5Context;
-    unsigned char* bitmapData = static_cast<unsigned char*>(surface->Bits());
-    for (size_t row = 0; row < pixelsHigh; ++row) {
-        md5Context.addBytes(bitmapData, 4 * pixelsWide);
-        bitmapData += bytesPerRow;
-    }
-    MD5::Digest hash;
-    md5Context.checksum(hash);
-
-    snprintf(hashString, 33, "%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x",
-        hash[0], hash[1], hash[2], hash[3], hash[4], hash[5], hash[6], hash[7],
-        hash[8], hash[9], hash[10], hash[11], hash[12], hash[13], hash[14], hash[15]);
-}
 
 #if 0
 static status_t writeFunction(void* closure, const unsigned char* data, unsigned length)
@@ -76,7 +49,6 @@ static status_t writeFunction(void* closure, const unsigned char* data, unsigned
 
 static void dumpBitmap(BBitmap* surface, const char* checksum)
 {
-    notImplemented();
 #if 0
     Vector<unsigned char> pixelData;
     cairo_surface_write_to_png_stream(surface, writeFunction, &pixelData);
@@ -87,9 +59,8 @@ static void dumpBitmap(BBitmap* surface, const char* checksum)
 #endif
 }
 
-void TestInvocation::dumpPixelsAndCompareWithExpected(WKImageRef wkImage, WKArrayRef repaintRects)
+void TestInvocation::dumpPixelsAndCompareWithExpected(SnapshotResultType, WKArrayRef repainRects, WKImageRef wkImage)
 {
-    notImplemented();
 #if 0
 #if PLATFORM(EFL) || PLATFORM(GTK)
     UNUSED_PARAM(wkImage);

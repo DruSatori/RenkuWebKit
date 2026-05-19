@@ -39,6 +39,8 @@
 #include "win/AccessibilityUIElementWin.h"
 #elif PLATFORM(PLAYSTATION)
 #include "playstation/AccessibilityUIElementPlayStation.h"
+#elif PLATFORM(HAIKU)
+#include "haiku/AccessibilityUIElementHaiku.h"
 #endif
 
 namespace WTR {
@@ -60,6 +62,8 @@ Ref<AccessibilityUIElement> AccessibilityUIElement::create(PlatformUIElement uiE
     return AccessibilityUIElementWin::create(uiElement);
 #elif PLATFORM(PLAYSTATION)
     return AccessibilityUIElementPlayStation::create(uiElement);
+#elif PLATFORM(HAIKU)
+    return AccessibilityUIElementHaiku::create(uiElement);
 #else
     return adoptRef(*new AccessibilityUIElement(uiElement));
 #endif
@@ -77,6 +81,8 @@ Ref<AccessibilityUIElement> AccessibilityUIElement::create(const AccessibilityUI
     return AccessibilityUIElementWin::create(static_cast<const AccessibilityUIElementWin&>(uiElement));
 #elif PLATFORM(PLAYSTATION)
     return AccessibilityUIElementPlayStation::create(static_cast<const AccessibilityUIElementPlayStation&>(uiElement));
+#elif PLATFORM(HAIKU)
+    return AccessibilityUIElementHaiku::create(static_cast<const AccessibilityUIElementHaiku&>(uiElement));
 #else
     return adoptRef(*new AccessibilityUIElement(uiElement));
 #endif

@@ -25,9 +25,6 @@
 #include "config.h"
 #include "FontManagement.h"
 
-#include "NotImplemented.h"
-
 void addFontsToEnvironment()
 {
-    notImplemented();
 }

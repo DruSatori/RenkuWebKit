@@ -187,5 +187,9 @@ set(WebKit_FORWARDING_HEADERS_DIRECTORIES
 )
 
 list(APPEND WebKit_SERIALIZATION_IN_FILES
-	Shared/haiku/WebCoreFontHaiku.serialization.in
+    Shared/haiku/WebCoreFontHaiku.serialization.in
+)
+
+list(APPEND WebKit_PUBLIC_FRAMEWORK_HEADERS
+    UIProcess/API/C/haiku/WKView.h
 )

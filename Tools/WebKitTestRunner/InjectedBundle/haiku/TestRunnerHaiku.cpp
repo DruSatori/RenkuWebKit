@@ -22,7 +22,6 @@
 
 #include <JavaScriptCore/OpaqueJSString.h>
 #include <MessageRunner.h>
-#include "NotImplemented.h"
 #include <wtf/text/CString.h>
 #include <wtf/text/WTFString.h>
 
@@ -30,27 +29,11 @@ namespace WTR {
 
 void TestRunner::platformInitialize()
 {
-    m_waitToDumpWatchdogTimer = 0;
-}
-
-void TestRunner::invalidateWaitToDumpWatchdogTimer()
-{
-    if (!m_waitToDumpWatchdogTimer)
-        return;
-
-    delete m_waitToDumpWatchdogTimer;
-}
-
-void TestRunner::initializeWaitToDumpWatchdogTimerIfNeeded()
-{
-    if (m_waitToDumpWatchdogTimer)
-        return;
-
-    notImplemented();
 }
 
 JSRetainPtr<JSStringRef> TestRunner::pathToLocalResource(JSStringRef url)
 {
+#if 0
     String requestedUrl(url->characters(), url->length());
     String resourceRoot;
     String requestedRoot;
@@ -73,14 +56,16 @@ JSRetainPtr<JSStringRef> TestRunner::pathToLocalResource(JSStringRef url)
     String fullPathToUrl = "file://" + resourceRoot + requestedUrl.substring(indexOfSeparatorAfterRoot);
 
     return JSStringCreateWithUTF8CString(fullPathToUrl.utf8().data());
+#endif
+    return JSStringCreateWithUTF8CString("");
 }
 
 JSRetainPtr<JSStringRef> TestRunner::inspectorTestStubURL()
 {
     StringBuilder builder;
-    builder.append("file://");
-    builder.append(WebCore::inspectorResourcePath());
-    builder.appendLiteral("/TestStub.html");
+    //builder.appendLiteral("file://");
+    //builder.append(WebCore::inspectorResourcePath());
+    //builder.appendLiteral("/TestStub.html");
 
     return JSStringCreateWithUTF8CString(builder.toString().utf8().data());
 }

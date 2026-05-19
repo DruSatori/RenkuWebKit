@@ -26,7 +26,6 @@ namespace WTR {
 
 void InjectedBundle::platformInitialize(WKTypeRef)
 {
-    WTFInstallReportBacktraceOnCrashHook();
 }
 
 } // namespace WTR

@@ -25,8 +25,6 @@
 
 int main(int argc, char** argv)
 {
-    WTFInstallReportBacktraceOnCrashHook();
-
     WTR::TestController controller(argc, const_cast<const char**>(argv));
 
     return 0;

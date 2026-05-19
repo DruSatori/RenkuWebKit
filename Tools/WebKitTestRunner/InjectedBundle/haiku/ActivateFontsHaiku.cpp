@@ -29,5 +29,13 @@ void activateFonts()
     addFontsToEnvironment();
 }
 
+void installFakeHelvetica(WKStringRef)
+{
+}
+
+void uninstallFakeHelvetica()
+{
+}
+
 } // namespace WTR
 

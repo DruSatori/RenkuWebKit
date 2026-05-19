@@ -4,11 +4,12 @@ add_custom_target(forwarding-headersHaikuForWebKitTestRunner
 set(ForwardingHeadersForWebKitTestRunner_NAME forwarding-headersHaikuForWebKitTestRunner)
 
 list(APPEND WebKitTestRunner_SOURCES
-    ${WEBKIT_TESTRUNNER_DIR}/haiku/EventSenderProxyHaiku.cpp
-    ${WEBKIT_TESTRUNNER_DIR}/haiku/PlatformWebViewHaiku.cpp
-    ${WEBKIT_TESTRUNNER_DIR}/haiku/TestControllerHaiku.cpp
-    ${WEBKIT_TESTRUNNER_DIR}/haiku/TestInvocationHaiku.cpp
-    ${WEBKIT_TESTRUNNER_DIR}/haiku/main.cpp
+    haiku/EventSenderProxyHaiku.cpp
+    haiku/PlatformWebViewHaiku.cpp
+    haiku/TestControllerHaiku.cpp
+    haiku/TestInvocationHaiku.cpp
+    haiku/UIScriptControllerHaiku.cpp
+    haiku/main.cpp
 )
 
 list(APPEND WebKitTestRunner_INCLUDE_DIRECTORIES
@@ -21,9 +22,11 @@ list(APPEND WebKitTestRunner_INCLUDE_DIRECTORIES
     ${WEBKIT2_DIR}/UIProcess/API/C/haiku
 )
 
-list(APPEND WebKitTestRunnerInjectedBundle_SOURCES
-    ${WEBKIT_TESTRUNNER_INJECTEDBUNDLE_DIR}/haiku/ActivateFontsHaiku.cpp
-    ${WEBKIT_TESTRUNNER_INJECTEDBUNDLE_DIR}/haiku/FontManagement.cpp
-    ${WEBKIT_TESTRUNNER_INJECTEDBUNDLE_DIR}/haiku/InjectedBundleHaiku.cpp
-    ${WEBKIT_TESTRUNNER_INJECTEDBUNDLE_DIR}/haiku/TestRunnerHaiku.cpp
+list(APPEND TestRunnerInjectedBundle_SOURCES
+	InjectedBundle/haiku/AccessibilityControllerHaiku.cpp
+    InjectedBundle/haiku/AccessibilityUIElementHaiku.cpp
+    InjectedBundle/haiku/ActivateFontsHaiku.cpp
+    InjectedBundle/haiku/FontManagement.cpp
+    InjectedBundle/haiku/InjectedBundleHaiku.cpp
+    InjectedBundle/haiku/TestRunnerHaiku.cpp
 )
