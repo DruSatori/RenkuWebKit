@@ -58,7 +58,7 @@ public:
 
     bool isMovedPermanently() const { return httpStatusCode() == httpStatus301MovedPermanently; };
     bool isFound() const { return httpStatusCode() == httpStatus302Found; }
-    //bool isNotModified() const { return httpStatusCode() == 304; }
+    bool isNotModified() const { return httpStatusCode() == 304; }
     bool isSeeOther() const { return httpStatusCode() == httpStatus303SeeOther; }
     bool isUnauthorized() const { return httpStatusCode() == httpStatus401Unauthorized; }
     bool isProxyAuthenticationRequired() const { return httpStatusCode() == httpStatus407ProxyAuthenticationRequired; }

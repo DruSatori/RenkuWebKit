@@ -45,6 +45,7 @@
 #include "PlatformStrategiesHaiku.h"
 #include "ProgressTrackerHaiku.h"
 #include "pal/text/UnencodableHandling.h"
+#include "pal/text/TextEncoding.h"
 
 #include "WebCore/BackForwardController.h"
 #include "WebCore/CacheStorageProvider.h"
@@ -295,7 +296,7 @@ BWebPage::BWebPage(BWebView* webView, BPrivate::Network::BUrlContext* context)
     auto storageProvider = PageStorageSessionProvider::create();
 
     PageConfiguration pageClients(
-        WebCore::PageIdentifier::generate(),
+        WebCore::PageIdentifier::generate(), std::nullopt,
         PAL::SessionID::defaultSessionID(),
         makeUniqueRef<EditorClientHaiku>(this),
         LegacySocketProvider::create(),

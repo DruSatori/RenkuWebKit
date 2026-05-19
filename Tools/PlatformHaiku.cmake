@@ -1,4 +1,1 @@
-add_subdirectory(TestRunnerShared)
-add_subdirectory(DumpRenderTree)
 add_subdirectory(HaikuLauncher)
-add_subdirectory(ImageDiff)
