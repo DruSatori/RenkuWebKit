@@ -36,6 +36,7 @@
 #include "PlatformDisplay.h"
 
 WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_BEGIN
+#include <skia/core/SkCanvas.h>
 #include <skia/gpu/ganesh/SkImageGanesh.h>
 #include <skia/gpu/ganesh/SkSurfaceGanesh.h>
 #include <skia/gpu/ganesh/gl/GrGLBackendSurface.h>
@@ -58,7 +59,8 @@ GrBackendTexture createBackendTexture(const BitmapTexture& texture)
     GrGLTextureInfo externalTexture;
     externalTexture.fTarget = GL_TEXTURE_2D;
     externalTexture.fID = texture.id();
-    externalTexture.fFormat = GL_RGBA8;
+    // EXT_texture_format_BGRA8888 (unsized form, matches BitmapTexture::textureFormat).
+    externalTexture.fFormat = texture.flags().contains(BitmapTexture::Flags::UseBGRALayout) ? GL_BGRA : GL_RGBA8;
     return GrBackendTextures::MakeGL(texture.size().width(), texture.size().height(), skgpu::Mipmapped::kNo, externalTexture);
 }
 
@@ -76,11 +78,6 @@ sk_sp<SkImage> rewrapImageForContext(GrDirectContext* grContext, const SkImage& 
     if (!SkImages::GetBackendTextureFromImage(&image, &backendTexture, false))
         return nullptr;
     return SkImages::BorrowTextureFrom(grContext, backendTexture, kTopLeft_GrSurfaceOrigin, image.colorType(), image.alphaType(), image.refColorSpace());
-}
-
-sk_sp<SkImage> borrowBackendTextureAsImage(GrDirectContext* grContext, const GrBackendTexture& backendTexture)
-{
-    return SkImages::BorrowTextureFrom(grContext, backendTexture, kTopLeft_GrSurfaceOrigin, kRGBA_8888_SkColorType, kPremul_SkAlphaType, sRGBColorSpaceSingleton());
 }
 
 std::optional<unsigned> retrieveGLTextureID(const SkImage& image)
@@ -126,6 +123,15 @@ std::unique_ptr<GLFence> flushAndSubmitWithFence(GrDirectContext* grContext)
 {
     grContext->flush();
     return createFenceAfterFlush(grContext);
+}
+
+void paintImageRectToSurface(sk_sp<SkSurface>& surface, const sk_sp<SkImage>& image, const FloatRect& rect)
+{
+    ASSERT(surface && surface->getCanvas());
+    SkPaint paint;
+    paint.setBlendMode(SkBlendMode::kSrc);
+    surface->getCanvas()->drawImageRect(image, SkRect::MakeWH(rect.width(), rect.height()), SkRect(rect),
+        SkSamplingOptions(SkFilterMode::kNearest, SkMipmapMode::kNone), &paint, SkCanvas::kFast_SrcRectConstraint);
 }
 
 SkBlendMode toSkiaBlendMode(BlendMode blendMode, std::optional<CompositeOperator> operation)

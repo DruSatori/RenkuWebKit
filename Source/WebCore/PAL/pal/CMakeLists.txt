@@ -84,6 +84,11 @@ set(PAL_INTERFACE_DEPENDENCIES PAL_CopyHeaders)
 WEBKIT_FRAMEWORK_DECLARE(PAL)
 WEBKIT_INCLUDE_CONFIG_FILES_IF_EXISTS()
 
+WEBKIT_COPY_FILES(PAL_CopyHeaders
+    DESTINATION ${PAL_FRAMEWORK_HEADERS_DIR}/pal
+    FILES ${PAL_PUBLIC_HEADERS}
+)
+
 if (SWIFT_REQUIRED AND NOT (PORT STREQUAL GTK OR PORT STREQUAL WPE))
     target_sources(PAL PRIVATE
         ${PAL_DIR}/pal/pal.swift
@@ -134,29 +139,15 @@ if (SWIFT_REQUIRED AND NOT (PORT STREQUAL GTK OR PORT STREQUAL WPE))
     )
 endif ()
 
-if (PORT STREQUAL GTK OR PORT STREQUAL WPE)
+if (ENABLE_UNSAFE_BUFFER_USAGE_WARNING)
     WEBKIT_ADD_TARGET_CXX_FLAGS(PAL
         -Wunsafe-buffer-usage
         -Wunsafe-buffer-usage-in-libc-call
-        -fsafe-buffer-usage-suggestions
     )
 endif ()
 
-WEBKIT_COPY_FILES(PAL_CopyHeaders
-    DESTINATION ${PAL_FRAMEWORK_HEADERS_DIR}/pal
-    FILES ${PAL_PUBLIC_HEADERS}
-)
-
 WEBKIT_FRAMEWORK(PAL)
-WEBKIT_ADD_PREFIX_HEADER(PAL PALPrefix.h)
+WEBKIT_ADD_PREFIX_HEADER(PAL PALPrefix.h PREFIX_LANGUAGES CXX OBJCXX)
 
 # Must come after WEBKIT_FRAMEWORK() which adds -warnings-as-errors.
 target_compile_options(PAL PRIVATE "$<$<COMPILE_LANGUAGE:Swift>:SHELL:-Xfrontend -no-warnings-as-errors>")
-
-# PAL's Swift sources need the module.modulemap and headers to be installed
-# before compilation (they import the underlying pal module). The CopyHeaders
-# target is an interface dependency for downstream targets, but PAL itself
-# also needs it.
-if (SWIFT_REQUIRED AND NOT (PORT STREQUAL GTK OR PORT STREQUAL WPE))
-    add_dependencies(PAL PAL_CopyHeaders WTF_CopyHeaders bmalloc_CopyHeaders)
-endif ()

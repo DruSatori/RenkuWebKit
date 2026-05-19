@@ -23,6 +23,8 @@
  * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
+#include "JavaScriptCorePrefix.h"
+
 #ifdef __cplusplus
 #undef new
 #undef delete

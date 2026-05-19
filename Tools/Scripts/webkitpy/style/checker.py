@@ -46,6 +46,7 @@ from webkitpy.style.checkers.contributors import ContributorsChecker
 from webkitpy.style.checkers.changelog import ChangeLogChecker
 from webkitpy.style.checkers.cpp import CppChecker
 from webkitpy.style.checkers.cmake import CMakeChecker
+from webkitpy.style.checkers.deprecated_js_test_includes import categories as DeprecatedJSTestIncludesCategories
 from webkitpy.style.checkers.featuredefines import FeatureDefinesChecker
 from webkitpy.style.checkers.js import JSChecker
 from webkitpy.style.checkers.jsonchecker import JSONChecker
@@ -238,7 +239,8 @@ _PATH_RULES_SPECIFIER = [
       "-security/printf",
       "-runtime/lock_guard",
       "-runtime/wtf_make_unique",
-      "-runtime/wtf_move"]),
+      "-runtime/wtf_move",
+      "-runtime/wtf_to_array"]),
 
     ([
       # To use GStreamer GL without conflicts of GL symbols,
@@ -421,6 +423,12 @@ _PATH_RULES_SPECIFIER = [
      ["-readability/naming/underscores",
       "-whitespace/tab"]),
 
+    ([  # WebKit Container SDK wrapper code passes Linux kernel mount-propagation
+        # ABI names to podman; those identifiers are dictated by the kernel and
+        # cannot be renamed.
+     os.path.join('Tools', 'Scripts', 'webkitpy', 'port', 'linux_container_sdk_utils.py')],
+     ["-non-inclusive-term"]),
+
     ([  # The GTK/WPE MiniBrowser uses public API and GLib-style conventions and indentation.
      os.path.join('Tools', 'MiniBrowser', 'gtk'),
      os.path.join('Tools', 'MiniBrowser', 'wpe')],
@@ -431,7 +439,8 @@ _PATH_RULES_SPECIFIER = [
     ([  # MiniBrowser doesn't use WTF, but only public WebKit API.
      os.path.join('Tools', 'MiniBrowser')],
      ["-runtime/wtf_make_unique",
-      "-runtime/wtf_move"]),
+      "-runtime/wtf_move",
+      "-runtime/wtf_to_array"]),
 
     ([  # Ignore formatting and whitespace issues in gmock.
      os.path.join('Source', 'ThirdParty', 'gmock')],
@@ -442,6 +451,7 @@ _PATH_RULES_SPECIFIER = [
       "-readability",
       "-runtime/unsigned",
       "-runtime/wtf_move",
+      "-runtime/wtf_to_array",
       "-whitespace"]),
 
     ([  # Ignore whitespace issues in third party library esprima.js
@@ -651,6 +661,7 @@ def _all_categories():
     # Take the union across all checkers.
     categories = CommonCategories.union(CppChecker.categories)
     categories = categories.union(CMakeChecker.categories)
+    categories = categories.union(DeprecatedJSTestIncludesCategories)
     categories = categories.union(JSChecker.categories)
     categories = categories.union(JSONChecker.categories)
     categories = categories.union(JSTestChecker.categories)

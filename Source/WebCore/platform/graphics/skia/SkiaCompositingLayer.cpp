@@ -30,6 +30,7 @@
 #include "CoordinatedAnimatedBackingStoreClient.h"
 #include "CoordinatedImageBackingStore.h"
 #include "CoordinatedPlatformLayerBuffer.h"
+#include "CoordinatedPlatformLayerBufferHolePunch.h"
 #include "CoordinatedTileBuffer.h"
 #include "FilterOperations.h"
 #include "FontCache.h"
@@ -247,14 +248,14 @@ void SkiaCompositingLayer::addDamage(Damage&& damage)
 
 void SkiaCompositingLayer::addPreviousRectToSharedFrameDamage()
 {
-    if (!m_previousLayerRectInFrameCoordinates)
+    if (m_previousLayerRectInFrameCoordinates.isEmpty())
         return;
 
     // In many cases, damaging the whole layer in the "new" state is not enough.
     // When e.g. changing size, transform, etc. the layer (or its parts) effectively disappears from one place
     // and re-appears in another. Therefore the damaging of a layer in the "old" state is required as well.
     ASSERT(m_sharedFrameDamage);
-    m_sharedFrameDamage->add(*m_previousLayerRectInFrameCoordinates);
+    m_sharedFrameDamage->add(std::exchange(m_previousLayerRectInFrameCoordinates, { }));
 }
 
 void SkiaCompositingLayer::recursiveAddPreviousRectToSharedFrameDamage(Ref<SkiaCompositingLayer> layer)
@@ -439,7 +440,6 @@ bool SkiaCompositingLayer::paint(SkCanvas& canvas, std::optional<Damage>& damage
 void SkiaCompositingLayer::paintSelf(SkCanvas& canvas, PaintContext& context)
 {
 #if ENABLE(DAMAGE_TRACKING)
-    m_previousLayerRectInFrameCoordinates = std::nullopt;
     auto cleanup = WTF::makeScopeExit([&] {
         m_layerDamage = std::nullopt;
     });
@@ -480,40 +480,44 @@ void SkiaCompositingLayer::paintSelf(SkCanvas& canvas, PaintContext& context)
                 canvas.clipRect(SkRect(m_contentsClippingRect.rect()));
         }
 
-        if (m_contentsBuffer)
-            m_contentsBuffer->paintToCanvas(canvas, m_contentsRect, paint);
-        else if (auto* buffer = m_imageBackingStore->buffer()) {
-            if (m_contentsTiling.size.isEmpty())
-                buffer->paintToCanvas(canvas, m_contentsRect, paint);
-            else {
-                SkAutoCanvasRestore autoRestore(&canvas, true);
-                canvas.clipRect(SkRect(m_contentsRect));
+        sk_sp<SkImage> image;
 
-                float startX = m_contentsRect.x() + m_contentsTiling.phase.width();
-                float startY = m_contentsRect.y() + m_contentsTiling.phase.height();
-
-                // Adjust start position to cover the contentsRect from the beginning.
-                while (startX > m_contentsRect.x())
-                    startX -= m_contentsTiling.size.width();
-                while (startY > m_contentsRect.y())
-                    startY -= m_contentsTiling.size.height();
-
-                for (float y = startY; y < m_contentsRect.maxY(); y += m_contentsTiling.size.height()) {
-                    for (float x = startX; x < m_contentsRect.maxX(); x += m_contentsTiling.size.width()) {
-                        FloatRect tileRect(x, y, m_contentsTiling.size.width(), m_contentsTiling.size.height());
-                        buffer->paintToCanvas(canvas, tileRect, paint);
-                    }
-                }
+        if (m_contentsBuffer) {
+            if (is<CoordinatedPlatformLayerBufferHolePunch>(*m_contentsBuffer)) {
+#if USE(GSTREAMER)
+                TransformationMatrix matrix = canvas.getLocalToDevice();
+                downcast<CoordinatedPlatformLayerBufferHolePunch>(*m_contentsBuffer).setHolePunchVideoRectangle(enclosingIntRect(matrix.mapRect(m_contentsRect)));
+#endif
+                paint.setColor(SK_ColorTRANSPARENT);
+                canvas.drawRect(SkRect(m_contentsRect), paint);
+            } else
+                image = m_contentsBuffer->skiaImage();
+        } else if (auto* buffer = m_imageBackingStore->buffer()) {
+            image = buffer->skiaImage();
+            if (!m_contentsTiling.size.isEmpty()) {
+                sk_sp<SkImage> tileImage = std::exchange(image, nullptr);
+                SkMatrix matrix;
+                matrix.setScale(m_contentsTiling.size.width() / tileImage->width(), m_contentsTiling.size.height() / tileImage->height());
+                matrix.postTranslate(-m_contentsTiling.phase.width(), -m_contentsTiling.phase.height());
+                paint.setShader(tileImage->makeShader(SkTileMode::kRepeat, SkTileMode::kRepeat, SkSamplingOptions(SkFilterMode::kLinear, SkMipmapMode::kNone), matrix));
+                canvas.drawRect(m_contentsRect, paint);
             }
+        }
+
+        if (image) {
+            canvas.drawImageRect(image, SkRect::MakeSize(SkSize::Make(image->dimensions())), SkRect(m_contentsRect),
+                SkSamplingOptions(SkFilterMode::kLinear, SkMipmapMode::kNone), &paint, SkCanvas::kFast_SrcRectConstraint);
         }
     }
 
 #if ENABLE(DAMAGE_TRACKING)
     if (frameDamagePropagationEnabled() && context.frameDamage) {
-        m_previousLayerRectInFrameCoordinates = transform.mapRect(effectiveLayerRect());
+        auto frameDamage = transform.mapRect(effectiveLayerRect());
         auto clipBounds = FloatRect(this->clipBounds(canvas, context));
         if (!clipBounds.isEmpty())
-            m_previousLayerRectInFrameCoordinates->intersect(clipBounds);
+            frameDamage.intersect(clipBounds);
+
+        m_previousLayerRectInFrameCoordinates.unite(frameDamage);
 
         if (m_layerDamage) {
             for (const auto& rect : *m_layerDamage) {
@@ -523,7 +527,7 @@ void SkiaCompositingLayer::paintSelf(SkCanvas& canvas, PaintContext& context)
                 context.frameDamage->add(damageRect);
             }
         } else if ((m_contentsSolidColor.isValid() && m_contentsSolidColor.isVisible()) || m_contentsBuffer || m_imageBackingStore)
-            context.frameDamage->add(*m_previousLayerRectInFrameCoordinates);
+            context.frameDamage->add(frameDamage);
     }
 #endif
 
@@ -555,7 +559,6 @@ void SkiaCompositingLayer::paintSelf(SkCanvas& canvas, PaintContext& context)
     if (m_repaintCount) {
         constexpr float pointSize = 14;
         constexpr float padding = 3;
-        auto counterString = String::number(*m_repaintCount).ascii();
 
         static SkFont font = [] {
             auto typeface = FontCache::forCurrentThread().fontManager().matchFamilyStyle("monospace", SkFontStyle::Bold());
@@ -565,10 +568,15 @@ void SkiaCompositingLayer::paintSelf(SkCanvas& canvas, PaintContext& context)
             return f;
         }();
 
-        SkRect textBounds;
-        font.measureText(counterString.data(), counterString.length(), SkTextEncoding::kUTF8, &textBounds);
-        float textWidth = textBounds.width() + padding * 2;
-        float textHeight = textBounds.height() + padding * 2;
+        if (m_repaintCountOverlay.count != m_repaintCount) {
+            m_repaintCountOverlay.count = m_repaintCount;
+            m_repaintCountOverlay.string = String::number(*m_repaintCount).ascii();
+            SkRect textBounds;
+            font.measureText(m_repaintCountOverlay.string.data(), m_repaintCountOverlay.string.length(), SkTextEncoding::kUTF8, &textBounds);
+            m_repaintCountOverlay.backgroundWidth = textBounds.width() + padding * 2;
+            m_repaintCountOverlay.backgroundHeight = textBounds.height() + padding * 2;
+            m_repaintCountOverlay.baselineOffset = -textBounds.fTop + padding;
+        }
 
         SkAutoCanvasRestore autoRestore(&canvas, true);
         canvas.resetMatrix();
@@ -576,12 +584,12 @@ void SkiaCompositingLayer::paintSelf(SkCanvas& canvas, PaintContext& context)
         SkPaint backgroundPaint;
         backgroundPaint.setColor(m_debugBorder ? SkColor(m_debugBorder->color) : SK_ColorBLACK);
         backgroundPaint.setStyle(SkPaint::kFill_Style);
-        canvas.drawRect(SkRect::MakeXYWH(deviceOrigin.x(), deviceOrigin.y(), textWidth, textHeight), backgroundPaint);
+        canvas.drawRect(SkRect::MakeXYWH(deviceOrigin.x(), deviceOrigin.y(), m_repaintCountOverlay.backgroundWidth, m_repaintCountOverlay.backgroundHeight), backgroundPaint);
 
         SkPaint textPaint;
         textPaint.setColor(SK_ColorWHITE);
         textPaint.setAntiAlias(true);
-        canvas.drawString(counterString.data(), deviceOrigin.x() + padding, deviceOrigin.y() - textBounds.fTop + padding, font, textPaint);
+        canvas.drawString(m_repaintCountOverlay.string.data(), deviceOrigin.x() + padding, deviceOrigin.y() + m_repaintCountOverlay.baselineOffset, font, textPaint);
     }
 }
 

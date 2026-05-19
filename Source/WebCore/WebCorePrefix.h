@@ -18,6 +18,8 @@
  *
  */
 
+#pragma once
+
 /* This prefix file should contain only:
  *    1) files to precompile for faster builds
  *    2) in one case at least: OS-X-specific performance bug workarounds
@@ -170,6 +172,7 @@
 #include <JavaScriptCore/OptionsList.h>
 #include <JavaScriptCore/SourceID.h>
 #include <JavaScriptCore/Weak.h>
+#include <JavaScriptCore/WeakInlinesLight.h>
 #include <set>
 #include <unicode/uscript.h>
 #include <wtf/AbstractRefCountedAndCanMakeWeakPtr.h>

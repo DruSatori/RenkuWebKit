@@ -1467,7 +1467,6 @@ http/tests/webgpu/webgpu/shader/execution/expression/call/builtin/refract.html [
 
 # test output is out of order
 http/tests/webgpu/webgpu/shader/validation/decl/context_dependent_resolution.html [ Skip ]
-http/tests/webgpu/webgpu/shader/validation/expression/binary/add_sub_mul.html [ Skip ]
 http/tests/webgpu/webgpu/shader/validation/expression/binary/bitwise_shift.html [ Skip ]
 http/tests/webgpu/webgpu/shader/validation/expression/call/builtin/dot.html [ Skip ]
 http/tests/webgpu/webgpu/shader/validation/expression/call/builtin/extractBits.html [ Skip ]
@@ -2099,7 +2098,6 @@ webkit.org/b/302172 [ Debug ] imported/w3c/web-platform-tests/css/css-view-trans
 
 # webkit.org/b/302674 fast/webgpu/nocrash/fuzz-279542.html appears to cause other tests to timeout
 [ Tahoe Debug arm64 ] fast/webgpu/nocrash/ [ Skip ]
-[ Tahoe Debug arm64 ] fast/selectors/is-backtracking.html [ Skip ]
 
 webkit.org/b/302935 [ Sonoma ] media/media-source/media-source-allowed-codecs.html [ Failure ]
 
@@ -2146,8 +2144,6 @@ webkit.org/b/312919 http/wpt/webauthn/public-key-credential-create-failure-local
 webkit.org/b/312919 http/wpt/webauthn/public-key-credential-create-success-local.https.html [ Crash Failure ]
 webkit.org/b/312919 http/wpt/webauthn/public-key-credential-get-success-local.https.html [ Crash Failure ]
 webkit.org/b/312919 http/wpt/webauthn/public-key-credential-get-failure-local.https.html [ Crash Failure ]
-
-webkit.org/b/305508 http/tests/resourceLoadStatistics/log-cross-site-load-with-link-decoration.html [ Pass Failure ]
 
 webkit.org/b/305581 http/tests/workers/service/shownotification-allowed.html [ Pass Failure ]
 
@@ -2246,11 +2242,27 @@ webkit.org/b/310302 imported/w3c/web-platform-tests/uievents/mouse/mouse_boundar
 http/tests/site-isolation/inspector/debugger/scriptParsed-frame-target.html [ Skip ]
 http/tests/site-isolation/inspector/debugger/pause-in-cross-origin-iframe.html [ Skip ]
 http/tests/site-isolation/inspector/debugger/setBreakpoint-cross-origin-iframe.html [ Skip ]
-http/tests/site-isolation/inspector/runtime/evaluate-in-cross-origin-iframe.html [ Failure Crash ]
-http/tests/site-isolation/inspector/runtime/execution-context-from-frame-target.html [ Failure ]
 http/tests/site-isolation/inspector/runtime/executionContextCreated-frame-target.html [ Failure ]
 http/tests/site-isolation/inspector/page/override-setting-cross-origin-iframe.html [ Pass Failure ]
 webkit.org/b/311836 http/tests/site-isolation/inspector/page/set-emulated-media-cross-origin-iframe.html [ Pass Failure ]
+
+webkit.org/b/314356 imported/w3c/web-platform-tests/websockets/constructor/013.html?default [ Pass Failure ]
+
+webkit.org/b/314746 [ Release ] fast/images/decode-render-animated-image.html [ Pass ImageOnlyFailure ]
+
+# Site Isolation Inspector: Network proxying (webkit.org/b/310163)
+# Tests that require the full ProxyingNetworkAgent + event routing stack.
+# Expectations will be narrowed as the stack lands incrementally.
+webkit.org/b/310163 http/tests/site-isolation/inspector/console/message-from-iframe.html [ Pass Failure ]
+webkit.org/b/310163 http/tests/site-isolation/inspector/console/message-from-worker.html [ Pass Failure ]
+webkit.org/b/310163 http/tests/site-isolation/inspector/network/cross-origin-iframe-network-events-have-correct-frame-id.html [ Pass Failure ]
+webkit.org/b/310163 http/tests/site-isolation/inspector/network/cross-origin-iframe-network-loading-finished.html [ Pass Failure ]
+webkit.org/b/310163 http/tests/site-isolation/inspector/network/cross-origin-iframe-resource-appears-in-network-domain.html [ Pass Failure ]
+webkit.org/b/310163 http/tests/site-isolation/inspector/page/override-user-agent-cross-origin-iframe.html [ Pass Failure ]
+webkit.org/b/310163 http/tests/site-isolation/inspector/target/target-cross-origin-page-navigation.html [ Pass Failure ]
+webkit.org/b/310163 http/tests/site-isolation/inspector/target/target.html [ Pass Failure ]
+webkit.org/b/310163 http/tests/site-isolation/inspector/unit-tests/target-manager.html [ Pass Failure ]
+webkit.org/b/310163 http/tests/site-isolation/inspector/worker/worker-in-cross-origin-iframe.html [ Pass Failure ]
 
 webkit.org/b/308165 [ Debug ] scrollingcoordinator/mac/latching/simple-page-rubberbands.html [ Pass Failure ]
 
@@ -2277,9 +2289,11 @@ webkit.org/b/308856 [ Debug ] http/tests/websocket/tests/hybi/handshake-ok-with-
 
 webkit.org/b/309850 [ Debug ] imported/w3c/web-platform-tests/uievents/mouse/mouse_boundary_events_after_removing_last_over_element.html [ Pass Failure ]
 
+webkit.org/b/314668 webrtc/getUserMedia-webaudio-autoplay.html [ Pass Failure ]
+
 webkit.org/b/314136 accessibility/mac/client/div-bounds.html [ Pass Failure ]
 
-webkit.org/b/314560 http/tests/site-isolation/compositing/iframes/resize-from-zero-size.html [ Pass Failure ]
+webkit.org/b/314851 http/tests/site-isolation/inspector/debugger/provisional-frame-target-pausing.html [ Failure ]
 
 webkit.org/b/308334 [ Debug ] http/tests/webgpu/webgpu/api/validation/gpu_external_texture_expiration.html [ Skip ]
 
