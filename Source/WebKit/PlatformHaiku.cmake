@@ -54,11 +54,11 @@ list(APPEND WebKit_SOURCES
 
 if (USE_COORDINATED_GRAPHICS)
     list(APPEND WebKit_SOURCES
-        WebProcess/WebPage/CoordinatedGraphics/AcceleratedSurfacePlayStation.cpp
+        WebProcess/WebPage/CoordinatedGraphics/AcceleratedSurfaceHaiku.cpp
         WebProcess/WebPage/CoordinatedGraphics/CompositingRunLoop.cpp
         WebProcess/WebPage/CoordinatedGraphics/CoordinatedSceneState.cpp
         WebProcess/WebPage/CoordinatedGraphics/LayerTreeHostPlayStation.cpp
-        WebProcess/WebPage/CoordinatedGraphics/ThreadedCompositorPlayStation.cpp
+        WebProcess/WebPage/CoordinatedGraphics/ThreadedCompositorHaiku.cpp
         WebProcess/WebPage/CoordinatedGraphics/ThreadedDisplayRefreshMonitorPlayStation.cpp
     )
 endif ()

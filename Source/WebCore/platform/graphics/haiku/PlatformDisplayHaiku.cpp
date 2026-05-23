@@ -27,12 +27,15 @@
 #include "PlatformDisplayHaiku.h"
 
 #include "GLContext.h"
+#include "GLDisplay.h"
 
 namespace WebCore {
 
 std::unique_ptr<PlatformDisplayHaiku> PlatformDisplayHaiku::create()
 {
-    RefPtr<GLDisplay> glDisplay;
+    // Create a dummy GLDisplay to prevent crashes in PlatformDisplay::sharedDisplay()
+    auto glDisplay = GLDisplay::create(static_cast<EGLDisplay>(0));
+
     return std::unique_ptr<PlatformDisplayHaiku>(new PlatformDisplayHaiku(glDisplay.releaseNonNull()));
 }
 
