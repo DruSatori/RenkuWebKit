@@ -57,7 +57,7 @@ if (USE_COORDINATED_GRAPHICS)
         WebProcess/WebPage/CoordinatedGraphics/AcceleratedSurfaceHaiku.cpp
         WebProcess/WebPage/CoordinatedGraphics/CompositingRunLoop.cpp
         WebProcess/WebPage/CoordinatedGraphics/CoordinatedSceneState.cpp
-        WebProcess/WebPage/CoordinatedGraphics/LayerTreeHostPlayStation.cpp
+        WebProcess/WebPage/CoordinatedGraphics/LayerTreeHostHaiku.cpp
         WebProcess/WebPage/CoordinatedGraphics/ThreadedCompositorHaiku.cpp
         WebProcess/WebPage/CoordinatedGraphics/ThreadedDisplayRefreshMonitorPlayStation.cpp
     )
