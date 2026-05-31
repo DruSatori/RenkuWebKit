@@ -276,6 +276,14 @@ to be added or debugged. It is possible to build the MiniBrowser test browser, b
 communications are not working, and so, it is not possible to even start loading a page at the
 moment. There is some ongoing work to restore this to a working state.
 
+### Release ###
+
+To Create a smaller source package for the release a premade list of files is used.
+You can run the script to build the tar archive (for example) like this:
+```
+ Tools/Scripts/make-dist Tools/haiku/manifest.txt.in -t haikuwebkit -p haiku
+```
+
 ### Logging ###
 
 To facilitate debugging with multiple processes, logging is done using the DevConsole tool. This
