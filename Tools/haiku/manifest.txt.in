@@ -79,6 +79,11 @@ file Tools/Scripts/VCSUtils.pm
 directory Tools/clangd/
 directory Tools/Scripts/webkitperl/
 
+# needed by ENABLE_LAYOUT_TESTS which we have on
+directory Tools/TestRunnerShared
+directory Tools/ImageDiff
+directory Tools/DumpRenderTree
+
 file Tools/Scripts/rewrite-compile-commands
 file Tools/Scripts/swift/swiftc-wrapper.sh
 
@@ -86,4 +91,7 @@ file Tools/Scripts/swift/swiftc-wrapper.sh
 # ninja: error: '/boot/home/proj/test/haikuwebkit/Configurations/Version.xcconfig', needed by 'WebKitLegacy/DerivedSources/WebKitVersion.h', missing and no known rule to
 file Configurations/Version.xcconfig
 
-directory Source/WebInspectorUI/Localizations
+file Source/WebInspectorUI/Localizations/en.lproj/localizedStrings.js
+
+# Not sure what this is about, but cmake wants it
+file Source/WTF/wtf/ios/WebCoreThread.h
