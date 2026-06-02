@@ -364,6 +364,10 @@ static void buildMediaEnginesVector() WTF_REQUIRES_LOCK(mediaEngineVectorLock)
     }
 #endif
 
+#if PLATFORM(HAIKU)
+    MediaPlayerPrivate::registerMediaEngine(addMediaEngine);
+#endif
+
 #if USE(MEDIA_FOUNDATION)
     MediaPlayerPrivateMediaFoundation::registerMediaEngine(addMediaEngine);
 #endif
