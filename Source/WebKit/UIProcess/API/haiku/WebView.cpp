@@ -126,7 +126,7 @@ void BWebView::goBackward()
 
 void BWebView::stop()
 {
-    fWebViewBase->page()->close();
+    fWebViewBase->page()->stopLoading();
 }
 
 double BWebView::progress()
