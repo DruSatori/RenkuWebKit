@@ -54,6 +54,7 @@ public:
     }
     WebPageProxy* page() const { return fPage.get(); }
     const char* currentURL() const;
+    void close();
 
     virtual void MessageReceived(BMessage*);
 	void MouseDown(BPoint where) override;

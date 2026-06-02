@@ -188,3 +188,25 @@ BSize WebViewBase::PreferredSize()
     return BLayoutUtils::ComposeSize(ExplicitPreferredSize(), BSize(640, 480));
 }
 
+void WebViewBase::close()
+{
+    if (!fPage)
+        return;
+
+    // Kill WebProcesses
+    auto& pool = fPage->legacyMainFrameProcess().processPool();
+    for (auto& process : pool.processes()) {
+        pid_t pid = process->processID();
+        if (pid)
+            kill(pid, SIGKILL);
+    }
+
+    // Kill NetworkProcess
+    auto* networkProcess = fPage->websiteDataStore().networkProcessIfExists();
+    if (networkProcess) {
+        pid_t pid = networkProcess->processID();
+        if (pid)
+            kill(pid, SIGKILL);
+    }
+}
+

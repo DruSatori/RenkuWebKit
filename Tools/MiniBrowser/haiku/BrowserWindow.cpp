@@ -97,11 +97,14 @@ bool BrowserWindow::QuitRequested()
         return false;
 
     if (fWebView) {
-        BView* renderView = fWebView->getRenderView();
-        if (renderView && renderView->Parent())
-            // Detach from BWindow hierarchy without destroying it, so BWindow's
-            // destructor won't delete it from the wrong thread.
-            renderView->RemoveSelf();
+        WebKit::WebViewBase* renderView = fWebView->getRenderView();
+        if (renderView) {
+            renderView->close();
+            if (renderView->Parent())
+                // Detach from BWindow hierarchy without destroying it, so BWindow's
+                // destructor won't delete it from the wrong thread.
+                renderView->RemoveSelf();
+        }
     }
     return true;
 }
