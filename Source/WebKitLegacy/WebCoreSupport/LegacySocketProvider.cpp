@@ -25,7 +25,7 @@
 
 #import "LegacySocketProvider.h"
 
-#ifdef BUILDING_WITH_CMAKE
+#if defined(BUILDING_WITH_CMAKE) && !OS(HAIKU)
 // WebSocketChannel.cpp (in Sources.txt, not loaded by CMake) depends on SocketStreamHandle.
 // Stub out -- WK2 NetworkProcess handles WebSockets.
 #import <WebCore/ThreadableWebSocketChannel.h>
