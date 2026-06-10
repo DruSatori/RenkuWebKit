@@ -78,7 +78,12 @@ void WebViewBase::MouseDown(BPoint where)
 
 const char* WebViewBase::currentURL() const
 {
-    return page()->pageLoadState().activeURL().string().utf8().data();
+    return fCachedURL.String();
+}
+
+void WebViewBase::setCurrentURL(const char* url)
+{
+    fCachedURL = url;
 }
 
 void WebViewBase::FrameResized(float newWidth, float newHeight)
@@ -143,13 +148,21 @@ void WebViewBase::Draw(BRect update)
 {
 #if USE(COORDINATED_GRAPHICS) || USE(TEXTURE_MAPPER)
     auto drawingArea = static_cast<DrawingAreaProxyCoordinatedGraphics*>(page()->drawingArea());
-    if (!drawingArea)
+    if (!drawingArea) {
+        // No DrawingArea yet: paint solid white so we don't show stale screen content. 
+        PushState();
+        SetHighColor(255, 255, 255);
+        FillRect(update);
+        PopState();
         return;
+    }
 
     IntRect updateArea(update);
 
     callOnMainRunLoop([this, drawingArea, updateArea](){
-        LockLooper();
+        // Guard against the view being detached while a paint was in flight.
+        if (!LockLooper())
+            return;
         WebCore::Region unpainted;
 
         // TODO: Is it possible to make this not require being called from the
@@ -201,7 +214,14 @@ void WebViewBase::close()
             kill(pid, SIGKILL);
     }
 
-    // Kill NetworkProcess
+	// NetworkProcess is shared — do NOT kill it here
+}
+
+void WebViewBase::closeNetworkProcess()
+{
+    if (!fPage)
+        return;
+
     auto* networkProcess = fPage->websiteDataStore().networkProcessIfExists();
     if (networkProcess) {
         pid_t pid = networkProcess->processID();
@@ -209,4 +229,3 @@ void WebViewBase::close()
             kill(pid, SIGKILL);
     }
 }
-

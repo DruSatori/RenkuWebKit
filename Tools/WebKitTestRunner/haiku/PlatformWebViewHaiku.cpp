@@ -35,7 +35,7 @@ PlatformWebView::PlatformWebView(WKPageConfigurationRef configuration, const WTR
         B_DOCUMENT_WINDOW, 0);
 
     // TODO create m_view
-    m_view = new BWebView(BRect(0, 0, 800, 600), m_window);
+    m_view = new BWebView(m_window);
 
     m_windowIsKey = false;
 }

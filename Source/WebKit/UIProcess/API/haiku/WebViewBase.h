@@ -27,6 +27,7 @@
 #include "APIObject.h"
 
 #include <Rect.h>
+#include <String.h>
 #include <View.h>
 
 class BWindow;
@@ -54,7 +55,9 @@ public:
     }
     WebPageProxy* page() const { return fPage.get(); }
     const char* currentURL() const;
+    void setCurrentURL(const char* url);
     void close();
+    void closeNetworkProcess();
 
     virtual void MessageReceived(BMessage*);
 	void MouseDown(BPoint where) override;
@@ -74,6 +77,7 @@ private:
 
     RefPtr<WebPageProxy> fPage;
     std::unique_ptr<PageClientImpl> fPageClient;
+    BString fCachedURL;
 };
 
 }

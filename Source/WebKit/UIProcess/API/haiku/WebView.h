@@ -40,7 +40,7 @@ class WebViewBase;
 
 class BWebView {
 public:
-    BWebView(BRect, BWindow*);
+    BWebView(BWindow*);
     void loadURIRequest(const char*); // use this in app to load a url
     void loadURI(BMessage*);
     void goForward();
@@ -50,6 +50,7 @@ public:
     WebKit::WebViewBase* getRenderView();
     const char* getCurrentURL();
     BLooper* getAppLooper() { return fAppLooper; }
+    void detach();
 
     void navigationCallbacks();
     double progress();

@@ -8,6 +8,8 @@
 #include <Window.h>
 #include <View.h>
 
+#include <wtf/RunLoop.h>
+
 #include "BrowserApp.h"
 #include "BrowserWindow.h"
 #include "WebViewConstants.h"
@@ -19,27 +21,60 @@ BrowserApp::BrowserApp(void)
 	fHomeURL(DEFAULT_URL)
 {
 	fWindow = new BrowserWindow();
-	webView = new BWebView(BRect(100, 100, 800, 800), fWindow);
+}
+
+BWebView* BrowserApp::CreateWebView()
+{
+	// Initial frame size is irrelevant: WebViewBase::FrameResized() will
+	// set the correct size once the view is attached to the layout.
+	BWebView* webView = new BWebView(fWindow);
+	webView->navigationCallbacks();
+	return webView;
 }
 
 void BrowserApp::MessageReceived(BMessage *message)
 {
 	switch(message->what)
 	{
-		case READY_TO_PAINT:
-			webView->paintContent();
-			break;
 		case URL_LOAD_HANDLE:
-			webView->loadURI(message);
+		{
+			BWebView* webView = fWindow->ActiveWebView();
+			if (webView)
+				webView->loadURI(message);
 			break;
+		}
 		case GO_BACK:
-			webView->goBackward();
+		{
+			BWebView* webView = fWindow->ActiveWebView();
+			if (webView)
+				webView->goBackward();
 			break;
+		}
 		case GO_FORWARD:
-			webView->goForward();
+		{
+			BWebView* webView = fWindow->ActiveWebView();
+			if (webView)
+				webView->goForward();
 			break;
+		}
 		case STOP:
-			webView->stop();
+		{
+			BWebView* webView = fWindow->ActiveWebView();
+			if (webView)
+				webView->stop();
+			break;
+		}
+		case NEW_TAB:
+		{
+			BWebView* newWebView = CreateWebView();
+			BMessage addTabMsg(NEW_TAB);
+			addTabMsg.AddPointer("webview", newWebView);
+			fWindow->PostMessage(&addTabMsg);
+			break;
+		}
+		case DID_CHANGE_TITLE:
+		case DID_CHANGE_PROGRESS:
+			fWindow->PostMessage(message);
 			break;
 		default:
 			BApplication::MessageReceived(message);
@@ -48,15 +83,19 @@ void BrowserApp::MessageReceived(BMessage *message)
 
 void BrowserApp::ReadyToRun()
 {
-	webView->navigationCallbacks();
+	BWebView* webView = CreateWebView();
 	fWindow->Construct(webView);
 	fWindow->Show();
 
 	BMessage urlChangeMsg(URL_CHANGE);
 	urlChangeMsg.AddString("url", fHomeURL.String());
+	urlChangeMsg.AddPointer("webview", webView);
 	fWindow->PostMessage(&urlChangeMsg);
 
 	fWindow->PostMessage(GOTO_URL);
+
+	// Run WebKit's main loop on the BApplication thread
+	WTF::RunLoop::run();
 }
 
 void BrowserApp::SetHomeURL(const char* url)
@@ -79,4 +118,3 @@ int main (void)
 	delete app;
 	return 0;
 }
-

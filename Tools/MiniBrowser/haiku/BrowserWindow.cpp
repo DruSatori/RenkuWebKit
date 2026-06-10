@@ -18,18 +18,35 @@
 #include <SpaceLayoutItem.h>
 #include <StatusBar.h>
 #include <StringView.h>
+#include <TabView.h>
 #include <TextControl.h>
 
 #include "WebViewConstants.h"
 #include "WebView.h"
 #include "WebViewBase.h"
 
+// BrowserTabView
+
+BrowserTabView::BrowserTabView(const char* name)
+	: BTabView(name)
+{
+}
+
+void BrowserTabView::Select(int32 index)
+{
+	BTabView::Select(index);
+	if (Window())
+		Window()->PostMessage(new BMessage(TAB_CHANGED));
+}
+
+// BrowserWindow
+
 BrowserWindow::BrowserWindow()
 	: BWindow(BRect(100,100,800,800),"MiniBrowser",
 		B_DOCUMENT_WINDOW_LOOK,B_NORMAL_WINDOW_FEEL,
 		B_AUTO_UPDATE_SIZE_LIMITS | B_ASYNCHRONOUS_CONTROLS
 		| B_QUIT_ON_WINDOW_CLOSE ),
-	fWebView(NULL)
+	fTabView(NULL)
 {
 	SetLayout(new BGroupLayout(B_HORIZONTAL));
 
@@ -37,14 +54,22 @@ BrowserWindow::BrowserWindow()
 	BMenu* menu = new BMenu("Window");
 	BMessage* newWindowMessage = new BMessage(NEW_WINDOW);
 	newWindowMessage->AddString("url", "");
-	BMenuItem* newItem = new BMenuItem("New", newWindowMessage, 'N');
+	BMenuItem* newItem = new BMenuItem("New window", newWindowMessage, 'N');
 	menu->AddItem(newItem);
 	newItem->SetTarget(be_app);
+
+	BMenuItem* newTabItem = new BMenuItem("New tab", new BMessage(NEW_TAB), 'T');
+	menu->AddItem(newTabItem);
+	newTabItem->SetTarget(be_app);
+
+	BMenuItem* closeTabItem = new BMenuItem("Close tab", new BMessage(CLOSE_TAB), 'W');
+	menu->AddItem(closeTabItem);
+
+	menu->AddSeparatorItem();
 	menu->AddItem(new BMenuItem("Open location", new BMessage(OPEN_LOCATION), 'L'));
 	menu->AddItem(new BMenuItem("Inspect page", new BMessage(OPEN_INSPECTOR), 'I'));
 	menu->AddItem(new BMenuItem("Save page", new BMessage(SAVE_PAGE), 'S'));
 	menu->AddSeparatorItem();
-	menu->AddItem(new BMenuItem("Close", new BMessage(B_QUIT_REQUESTED), 'W', B_SHIFT_KEY));
 	BMenuItem* quitItem = new BMenuItem("Quit", new BMessage(B_QUIT_REQUESTED), 'Q');
 	menu->AddItem(quitItem);
 	quitItem->SetTarget(be_app);
@@ -91,27 +116,82 @@ BrowserWindow::~BrowserWindow()
 {
 }
 
+void BrowserWindow::FrameResized(float width, float height)
+{
+	BWindow::FrameResized(width, height);
+	UpdateTabWidths();
+}
+
+void BrowserWindow::UpdateTabWidths()
+{
+	if (!fTabView || fWebViews.empty())
+		return;
+
+	int32 tabCount = fTabView->CountTabs();
+	if (tabCount == 0)
+		return;
+
+	float availableWidth = fTabView->Bounds().Width();
+	float tabPadding = 30;
+	float maxLabelWidth = (availableWidth / tabCount) - tabPadding;
+	if (maxLabelWidth < 30)
+		maxLabelWidth = 30;
+
+	BFont font;
+	fTabView->GetFont(&font);
+
+	for (int32 i = 0; i < tabCount && i < (int32)fWebViews.size(); i++) {
+		BTab* tab = fTabView->TabAt(i);
+		if (!tab)
+			continue;
+
+		const char* fullTitle = fWebViews[i]->title();
+		if (!fullTitle || strlen(fullTitle) == 0)
+			fullTitle = "New Tab";
+
+		BString label(fullTitle);
+		font.TruncateString(&label, B_TRUNCATE_END, maxLabelWidth);
+		tab->SetLabel(label.String());
+	}
+
+	fTabView->Invalidate();
+}
+
 bool BrowserWindow::QuitRequested()
 {
     if (!BWindow::QuitRequested())
         return false;
 
-    if (fWebView) {
-        WebKit::WebViewBase* renderView = fWebView->getRenderView();
-        if (renderView) {
-            renderView->close();
-            if (renderView->Parent())
-                // Detach from BWindow hierarchy without destroying it, so BWindow's
-                // destructor won't delete it from the wrong thread.
-                renderView->RemoveSelf();
-        }
+    // Kill NetworkProcess once on app exit — it is shared across all tabs
+    // so it must not be killed per-tab but only here on full shutdown.
+    if (!fWebViews.empty()) {
+        WebKit::WebViewBase* renderView = fWebViews.front()->getRenderView();
+        if (renderView)
+            renderView->closeNetworkProcess();
     }
+
+	// Remove tabs first
+    while (fTabView->CountTabs() > 0)
+        fTabView->RemoveTab(0);
+
+	// Detach all views and close their WebProcesses.
+	for (auto* webView : fWebViews)
+		webView->detach();
+
+    fWebViews.clear();
     return true;
 }
 
 void BrowserWindow::Construct(BWebView* webView)
 {
-	fWebView = webView;
+	fTabView = new BrowserTabView("tabs");
+	fTabView->SetBorder(B_NO_BORDER);
+
+	fWebViews.push_back(webView);
+	fTabView->AddTab(webView->getRenderView());
+	BTab* tab = fTabView->TabAt(0);
+	if (tab)
+		tab->SetLabel("New Tab");
 
 	const float kInsetSpacing = 5;
 	const float kElementSpacing = 7;
@@ -126,8 +206,7 @@ void BrowserWindow::Construct(BWebView* webView)
 			.SetInsets(kInsetSpacing, kInsetSpacing, kInsetSpacing, kInsetSpacing)
 		)
 		.Add(new BSeparatorView(B_HORIZONTAL, B_PLAIN_BORDER))
-		.Add(new BSeparatorView(B_HORIZONTAL, B_PLAIN_BORDER))
-		.Add(fWebView->getRenderView())//this is the view be it mail or anywhere can be added
+		.Add(fTabView)
 		.Add(BGroupLayoutBuilder(B_HORIZONTAL, kElementSpacing)
 			.Add(m_statusText)
 			.Add(m_loadingProgressBar, 0.2)
@@ -136,13 +215,95 @@ void BrowserWindow::Construct(BWebView* webView)
 		)
 	);
 }
+
+void BrowserWindow::AddTab(BWebView* webView)
+{
+	fWebViews.push_back(webView);
+	fTabView->AddTab(webView->getRenderView());
+
+	int32 newIndex = fTabView->CountTabs() - 1;
+	BTab* tab = fTabView->TabAt(newIndex);
+	if (tab)
+		tab->SetLabel("New Tab");
+
+	fTabView->Select(newIndex);
+	UpdateTabWidths();
+
+	m_url->MakeFocus(true);
+	m_url->SetText("");
+}
+
+void BrowserWindow::CloseTab(int32 index)
+{
+	if (index < 0 || index >= (int32)fWebViews.size())
+		return;
+
+	if (fWebViews.size() <= 1) {
+		PostMessage(B_QUIT_REQUESTED);
+		return;
+	}
+
+	BWebView* webView = fWebViews[index];
+
+	// Detach the tab without deleting it
+	webView->detach();
+	fTabView->RemoveTab(index);
+	fWebViews.erase(fWebViews.begin() + index);
+
+	UpdateUIForActiveTab();
+	UpdateTabWidths();
+}
+
+BWebView* BrowserWindow::ActiveWebView()
+{
+	if (fTabView == NULL || fWebViews.empty())
+		return NULL;
+
+	int32 index = fTabView->Selection();
+	if (index < 0 || index >= (int32)fWebViews.size())
+		return NULL;
+
+	return fWebViews[index];
+}
+
+int32 BrowserWindow::TabIndexForWebView(BWebView* webView)
+{
+	for (int32 i = 0; i < (int32)fWebViews.size(); i++) {
+		if (fWebViews[i] == webView)
+			return i;
+	}
+	return -1;
+}
+
+void BrowserWindow::UpdateUIForActiveTab()
+{
+	BWebView* webView = ActiveWebView();
+	if (!webView)
+		return;
+
+	const char* url = webView->getCurrentURL();
+	if (url)
+		ChangeUrl(url);
+
+	const char* title = webView->title();
+	if (title && strlen(title) > 0)
+		ChangeTitle(title);
+	else
+		SetTitle("MiniBrowser");
+}
+
 void BrowserWindow::MessageReceived(BMessage* message)
 {
 	switch(message->what) {
 		case GOTO_URL:
-			SetStatus(m_url->Text());
-			fWebView->loadURIRequest(m_url->Text());
+		{
+			BWebView* webView = ActiveWebView();
+			if (webView) {
+				SetStatus(m_url->Text());
+				webView->loadURIRequest(m_url->Text());
+			}
 			break;
+		}
 
 		case GO_BACK:
 			// Must be dispatched to main thread (BApplication looper)
@@ -155,36 +316,91 @@ void BrowserWindow::MessageReceived(BMessage* message)
 			break;
 
 		case DID_COMMIT_NAVIGATION:
-			SetStatus("loading");
+		{
+			BWebView* source;
+			if (message->FindPointer("webview", (void**)&source) == B_OK
+				&& source == ActiveWebView()) {
+				SetStatus("loading");
+			}
 			break;
+		}
 
 		case DID_FINISH_NAVIGATION:
-			SetStatus("finished");
-			LoadingProgress(1);
+		{
+			BWebView* source;
+			if (message->FindPointer("webview", (void**)&source) == B_OK
+				&& source == ActiveWebView()) {
+				SetStatus("finished");
+				LoadingProgress(1);
+			}
 			break;
+		}
 
 		case URL_CHANGE:
+		{
 			const char* url;
-			message->FindString("url",&url);
-			ChangeUrl(url);
+			BWebView* source;
+			message->FindString("url", &url);
+			if (message->FindPointer("webview", (void**)&source) == B_OK
+				&& source == ActiveWebView()) {
+				ChangeUrl(url);
+			}
 			break;
+		}
 
 		case DID_CHANGE_PROGRESS:
+		{
 			double progress;
+			BWebView* source;
 			message->FindDouble("progress", &progress);
-			LoadingProgress(progress);
+			if (message->FindPointer("webview", (void**)&source) == B_OK
+				&& source == ActiveWebView()) {
+				LoadingProgress(progress);
+			}
 			break;
+		}
 
 		case DID_CHANGE_TITLE:
-			const char* title;
-			message->FindString("title", &title);
-			ChangeTitle(title);
+		{
+			BWebView* source;
+			if (message->FindPointer("webview", (void**)&source) == B_OK) {
+				UpdateTabWidths();
+				if (source == ActiveWebView()) {
+					const char* title;
+					message->FindString("title", &title);
+					ChangeTitle(title);
+				}
+			}
+			break;
+		}
+
+		case TAB_CHANGED:
+			UpdateUIForActiveTab();
 			break;
 
-		case STOP:
-			SetStatus("cancelling");
-			be_app->PostMessage(new BMessage(STOP));
+		case NEW_TAB:
+		{
+			BWebView* newWebView;
+			if (message->FindPointer("webview", (void**)&newWebView) == B_OK)
+				AddTab(newWebView);
 			break;
+		}
+
+		case CLOSE_TAB:
+		{
+			int32 index = fTabView->Selection();
+			CloseTab(index);
+			break;
+		}
+
+		case STOP:
+		{
+		    SetStatus("cancelling");
+		    BWebView* webView = ActiveWebView();
+		    if (webView)
+		        webView->stop();
+		    break;
+		}
 
 		default:
 			BWindow::MessageReceived(message);

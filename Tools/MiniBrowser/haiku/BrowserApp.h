@@ -6,11 +6,10 @@
 #define APP_H
 
 #include <Application.h>
-#include <map>
 #include <MessageQueue.h>
+#include <String.h>
 
 #include "WebView.h"
-using namespace std;
 
 class BrowserWindow;
 
@@ -24,8 +23,8 @@ public:
 	void SetHomeURL(const char* url);
 
 private:
-	BWebView* webView;
-	status_t result;
+	BWebView* CreateWebView();
+
 	BrowserWindow* fWindow;
 	BString fHomeURL;
 };

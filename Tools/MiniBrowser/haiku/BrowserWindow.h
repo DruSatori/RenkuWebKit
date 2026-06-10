@@ -9,7 +9,9 @@
 #include <View.h>
 #include <Button.h>
 #include <String.h>
+#include <TabView.h>
 #include <TextControl.h>
+#include <vector>
 
 class BButton;
 class BCheckBox;
@@ -37,23 +39,42 @@ enum {
 	NEW_WINDOW = 'nwnd',
 	WINDOW_OPENED = 'wndo',
 	WINDOW_CLOSED = 'wndc',
+
+	NEW_TAB = 'ntab',
+	CLOSE_TAB = 'ctab',
+	TAB_CHANGED = 'tchg',
 };
 
-class BrowserWindow:public BWindow
+class BrowserTabView : public BTabView {
+public:
+	BrowserTabView(const char* name);
+	void Select(int32 index) override;
+};
+
+class BrowserWindow : public BWindow
 {
 public:
 	BrowserWindow();
 	~BrowserWindow();
 	bool QuitRequested() override;
+	void FrameResized(float width, float height) override;
 	void MessageReceived(BMessage*);
 	void Construct(BWebView*);
+	void AddTab(BWebView*);
+	void CloseTab(int32 index);
+	BWebView* ActiveWebView();
+	int32 TabIndexForWebView(BWebView*);
+
 private:
 	void SetStatus(const char*);
 	void ChangeUrl(const char*);
 	void LoadingProgress(double value);
 	void ChangeTitle(const char* title);
+	void UpdateUIForActiveTab();
+	void UpdateTabWidths();
 
-	BWebView* fWebView;
+	std::vector<BWebView*> fWebViews;
+	BrowserTabView* fTabView;
 
 	BMenuBar* m_menuBar;
 	BButton* m_BackButton;

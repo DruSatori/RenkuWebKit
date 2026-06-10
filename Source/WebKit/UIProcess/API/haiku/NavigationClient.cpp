@@ -28,8 +28,10 @@
 
 #include "APINavigation.h"
 #include "APIObject.h"
+#include "PageLoadState.h"
 #include "WebPageProxy.h"
 #include "WebView.h"
+#include "WebViewBase.h"
 #include "WebViewConstants.h"
 
 #include <Looper.h>
@@ -40,11 +42,17 @@ using namespace WebKit;
 
 void NavigationClient::didCommitNavigation(WebPageProxy& page, API::Navigation* navigation, API::Object* userData)
 {
+    // Update the cached URL before posting messages
+    m_webView->getRenderView()->setCurrentURL(
+        page.pageLoadState().activeURL().string().utf8().data());
+
     BMessage message(DID_COMMIT_NAVIGATION);
+    message.AddPointer("webview", m_webView);
     m_webView->getAppLooper()->PostMessage(&message);
 
     BMessage urlMessage(URL_CHANGE);
     urlMessage.AddString("url", BString(m_webView->getCurrentURL()));
+    urlMessage.AddPointer("webview", m_webView);
     m_webView->getAppLooper()->PostMessage(&urlMessage);
 }
 
@@ -52,11 +60,13 @@ void NavigationClient::didReceiveServerRedirectForProvisionalNavigation(WebPageP
 {
     BMessage message(URL_CHANGE);
     message.AddString("url", BString(m_webView->getCurrentURL()));
+    message.AddPointer("webview", m_webView);
     m_webView->getAppLooper()->PostMessage(&message);
 }
 
 void NavigationClient::didFinishNavigation(WebPageProxy& page, API::Navigation* navigation, API::Object* userData)
 {
     BMessage message(DID_FINISH_NAVIGATION);
+    message.AddPointer("webview", m_webView);
     m_webView->getAppLooper()->PostMessage(&message);
 }

@@ -50,6 +50,7 @@ public:
     {
         BMessage message(DID_CHANGE_TITLE);
         message.AddString("title", webView->title());
+        message.AddPointer("webview", webView);
         be_app->PostMessage(&message);
     }
 
@@ -64,6 +65,7 @@ public:
     {
         BMessage message(DID_CHANGE_PROGRESS);
         message.AddDouble("progress", webView->progress());
+        message.AddPointer("webview", webView);
         be_app->PostMessage(&message);
     }
 

@@ -48,7 +48,7 @@
 
 using namespace WebKit;
 
-BWebView::BWebView(BRect frame, BWindow* myWindow)
+BWebView::BWebView(BWindow* myWindow)
     : fAppLooper(myWindow->Looper())
 {
     RefPtr<API::PageConfiguration> config = API::PageConfiguration::create();
@@ -62,11 +62,10 @@ BWebView::BWebView(BRect frame, BWindow* myWindow)
     RefPtr<WebProcessPool> processPool = WebProcessPool::create(*apiConfiguration.get());
     config->setProcessPool(std::move(processPool));
 
-    fWebViewBase = WebViewBase::create("Webkit", frame, myWindow, *config.get());
+    fWebViewBase = WebViewBase::create("Webkit", BRect(0, 0, 0, 0), myWindow, *config.get());
 
-    // TODO: Can we run WebKit's main thread on its own thread instead of on
-    // BApplication's main thread?
-    WTF::RunLoop::run();
+    // WTF::RunLoop::run() is called once by App::ReadyToRun()
+    // after all views are initialized.
 }
 
 void BWebView::navigationCallbacks()
@@ -111,17 +110,11 @@ void BWebView::loadURI(BMessage* message)
 void BWebView::goForward()
 {
     fWebViewBase->page()->goForward();
-    BMessage message(URL_CHANGE);
-    message.AddString("url", BString(getCurrentURL()));
-    fAppLooper->PostMessage(&message);
 }
 
 void BWebView::goBackward()
 {
     fWebViewBase->page()->goBack();
-    BMessage message(URL_CHANGE);
-    message.AddString("url", BString(getCurrentURL()));
-    fAppLooper->PostMessage(&message);
 }
 
 void BWebView::stop()
@@ -138,3 +131,18 @@ const char* BWebView::title()
 {
     return fWebViewBase->page()->pageLoadState().title().utf8().data();
 }
+
+void BWebView::detach()
+{
+    WebViewBase* renderView = getRenderView();
+    if (!renderView)
+        return;
+
+    // Detach from view hierarchy before destruction:
+    if (renderView->Parent())
+        renderView->RemoveSelf();
+
+    renderView->close();
+}
+
+
