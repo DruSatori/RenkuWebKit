@@ -30,6 +30,7 @@
 #include "CSSImageValue.h"
 #include "CSSValuePair.h"
 #include "CachedImage.h"
+#include "DeprecatedCSSOMValue.h"
 #include "FloatSize.h"
 #include "RenderElement.h"
 #include "StyleBuilderState.h"
@@ -87,13 +88,18 @@ bool CursorImage::equalInputImages(const CursorImage& other) const
     return arePointingToEqualData(m_image, other.m_image);
 }
 
-Ref<CSSValue> CursorImage::computedStyleValue(const RenderStyle& style) const
+Ref<CSSValue> CursorImage::computedStyleValue(const Style::ComputedStyle& style) const
 {
     return CSSCursorImageValue::create(
         m_image->computedStyleValue(style),
         toCSS(m_hotSpot, style),
         toCSS(m_originalURL, style)
     );
+}
+
+Ref<DeprecatedCSSOMValue> CursorImage::computedStyleDeprecatedCSSOMValue(CSSValuePool&, const Style::ComputedStyle& style, CSSStyleDeclaration& owner) const
+{
+    return computedStyleValue(style)->createDeprecatedCSSOMWrapper(owner);
 }
 
 ImageWithScale CursorImage::selectBestFitImage(const Document& document)

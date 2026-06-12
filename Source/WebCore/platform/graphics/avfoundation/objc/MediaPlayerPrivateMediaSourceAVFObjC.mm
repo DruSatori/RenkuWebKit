@@ -130,6 +130,13 @@ MediaPlayerPrivateMediaSourceAVFObjC::~MediaPlayerPrivateMediaSourceAVFObjC()
 {
     ALWAYS_LOG(LOGIDENTIFIER);
 
+    // Prevent re-entrant callbacks during member destruction. Without this,
+    // KVO notifications fired during m_mediaSourcePrivate's destruction can
+    // call back into this partially-destroyed object via WeakPtr-guarded
+    // callbacks (such as the error callback calling setNetworkState(),
+    // which accesses the already-destroyed m_logger).
+    weakPtrFactory().revokeAll();
+
     cancelPendingSeek();
     m_seekTimer.stop();
     dispatchToRendererQueue([](auto& renderer) {
@@ -610,6 +617,11 @@ void MediaPlayerPrivateMediaSourceAVFObjC::reenqueueMediaForTimeAndFinishSeek(co
     assertIsMainThread();
     ALWAYS_LOG(LOGIDENTIFIER, seekTime);
 
+    // Refresh the renderer's stall cap before finishSeek, since finishSeek
+    // may resume playback on the GPU side. The cap programmed for the
+    // pre-seek playhead may be stale.
+    resetStallForTime(seekTime);
+
     GenericPromise::all({
         protect(m_mediaSourcePrivate)->reenqueueMediaForTime(seekTime),
         invokeAsync(MediaSourcePrivateAVFObjC::queueSingleton(), [renderer = m_renderer, seekTime] -> Ref<GenericPromise> {
@@ -656,6 +668,9 @@ void MediaPlayerPrivateMediaSourceAVFObjC::completeSeek(const MediaTime& seekedT
 
     if (hasVideo())
         setHasAvailableVideoFrame(true);
+
+    // Apply any state transition deferred by updateStateFromReadyState() while seeking.
+    updateStateFromReadyState();
 }
 
 bool MediaPlayerPrivateMediaSourceAVFObjC::seeking() const
@@ -738,33 +753,17 @@ const PlatformTimeRanges& MediaPlayerPrivateMediaSourceAVFObjC::buffered() const
 
 void MediaPlayerPrivateMediaSourceAVFObjC::bufferedChanged()
 {
+    resetStallForTime(currentTime());
+}
+
+void MediaPlayerPrivateMediaSourceAVFObjC::resetStallForTime(const MediaTime& time)
+{
     assertIsMainThread();
     m_renderer->cancelTimeReachedAction();
 
-    auto ranges = protect(m_mediaSourcePrivate)->buffered();
-    auto currentTime = this->currentTime();
-    if (!protect(m_mediaSourcePrivate)->hasFutureTime(currentTime) && shouldBePlaying()) {
-        ALWAYS_LOG(LOGIDENTIFIER, "Not having data to play at currentTime: ", currentTime, " stalling");
-        stall();
-    }
-
-    auto stallAtTime = duration();
-    size_t index = ranges.find(currentTime);
-    if (index != notFound) {
-        // Find the next gap (or end of media)
-        for (; index < ranges.length(); index++) {
-            if ((index < ranges.length() - 1 && ranges.start(index + 1) - ranges.end(index) > m_mediaSourcePrivate->timeFudgeFactor())
-                || (index == ranges.length() - 1 && ranges.end(index) > currentTime)) {
-                stallAtTime = ranges.end(index);
-                break;
-            }
-        }
-    }
-
-    ALWAYS_LOG(LOGIDENTIFIER, "will stall playback at time: ", stallAtTime);
     auto logSiteIdentifier = LOGIDENTIFIER;
     UNUSED_PARAM(logSiteIdentifier);
-    m_renderer->notifyTimeReachedAndStall(stallAtTime, [weakThis = WeakPtr { *this }, logSiteIdentifier](const MediaTime& stallTime) {
+    auto stallReachedCallback = [weakThis = WeakPtr { *this }, logSiteIdentifier](const MediaTime& stallTime) {
         ensureOnMainThread([weakThis, logSiteIdentifier, stallTime] {
             RefPtr protectedThis = weakThis.get();
             if (!protectedThis)
@@ -785,7 +784,37 @@ void MediaPlayerPrivateMediaSourceAVFObjC::bufferedChanged()
                 protectedThis->pause();
             protectedThis->timeChanged();
         });
-    });
+    };
+
+    if (time >= duration()) {
+        ALWAYS_LOG(LOGIDENTIFIER, "playhead ", time, " is at or past duration ", duration(), "; stalling");
+        if (shouldBePlaying())
+            stall();
+        stallReachedCallback(time);
+        return;
+    }
+
+    auto ranges = protect(m_mediaSourcePrivate)->buffered();
+    if (!protect(m_mediaSourcePrivate)->hasFutureTime(time) && shouldBePlaying()) {
+        ALWAYS_LOG(LOGIDENTIFIER, "Not having data to play at time: ", time, " stalling");
+        stall();
+    }
+
+    auto stallAtTime = duration();
+    size_t index = ranges.find(time);
+    if (index != notFound) {
+        // Find the next gap (or end of media)
+        for (; index < ranges.length(); index++) {
+            if ((index < ranges.length() - 1 && ranges.start(index + 1) - ranges.end(index) > m_mediaSourcePrivate->timeFudgeFactor())
+                || (index == ranges.length() - 1 && ranges.end(index) > time)) {
+                stallAtTime = ranges.end(index);
+                break;
+            }
+        }
+    }
+
+    ALWAYS_LOG(LOGIDENTIFIER, "will stall playback at time: ", stallAtTime);
+    m_renderer->notifyTimeReachedAndStall(stallAtTime, WTF::move(stallReachedCallback));
 }
 
 void MediaPlayerPrivateMediaSourceAVFObjC::setLayerRequiresFlush()
@@ -1030,7 +1059,7 @@ void MediaPlayerPrivateMediaSourceAVFObjC::durationChanged()
             player->durationChanged();
     }
     m_duration = duration;
-    bufferedChanged();
+    resetStallForTime(currentTime());
 }
 
 void MediaPlayerPrivateMediaSourceAVFObjC::effectiveRateChanged()
@@ -1047,7 +1076,7 @@ void MediaPlayerPrivateMediaSourceAVFObjC::notifyEndOfMediaIfNeeded()
     assertIsMainThread();
     // Observed: in some runs, playback drains at end of media (the renderer
     // stops producing frames) without the boundary observer programmed in
-    // bufferedChanged() firing. The effective rate still transitions to 0
+    // resetStallForTime() firing. The effective rate still transitions to 0
     // in that case, which gives us a reliable signal: if MediaSource has
     // transitioned to 'ended' and there is no future data past the current
     // time, route a timeChanged() through so HTMLMediaElement's
@@ -1171,6 +1200,9 @@ void MediaPlayerPrivateMediaSourceAVFObjC::setReadyState(MediaPlayer::ReadyState
 void MediaPlayerPrivateMediaSourceAVFObjC::updateStateFromReadyState()
 {
     assertIsMainThread();
+    // Seek owns renderer rate and event sequencing from prepareToSeek through completeSeek.
+    if (seeking())
+        return;
     if (shouldBePlaying()) {
         dispatchToRendererQueue([](auto& renderer) {
             renderer.play();

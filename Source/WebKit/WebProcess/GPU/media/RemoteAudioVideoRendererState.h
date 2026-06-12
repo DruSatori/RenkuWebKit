@@ -26,19 +26,17 @@
 #pragma once
 
 #include <WebCore/FloatSize.h>
-#include <WebCore/MediaTimeUpdateData.h>
 #include <wtf/MediaTime.h>
 #include <wtf/Seconds.h>
 
 namespace WebKit {
 
-// Cadence of GPU-side time observer that pushes RemoteAudioVideoRendererState
-// updates to the WebContent process. The client-side TimeProgressEstimator
-// caps its between-update extrapolation to this same interval.
+// Cadence at which the GPU-side proxy refreshes the SharedTimebase anchor
+// during steady-state playback. Also caps SharedTimebaseReader's
+// between-anchor extrapolation to this interval.
 constexpr Seconds remoteAudioVideoRendererUpdateInterval = 250_ms;
 
 struct RemoteAudioVideoRendererState {
-    WebCore::MediaTimeUpdateData timeUpdateData { };
     bool paused { false };
 };
 

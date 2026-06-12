@@ -93,7 +93,7 @@ public:
         Unified = 1 << 0,
         UseForCompositing = 1 << 1
     };
-    void setDamagePropagationFlags(std::optional<OptionSet<DamagePropagationFlags>>);
+    void setDamagePropagationSettings(std::optional<OptionSet<DamagePropagationFlags>>, unsigned rectangleThreshold);
     void enableFrameDamageNotificationForTesting();
 #endif
 
@@ -121,6 +121,9 @@ private:
     void initializeFPSCounter();
     void updateFPSCounter();
     void drawFPSCounter(SkCanvas&);
+#if ENABLE(DAMAGE_TRACKING)
+    void drawSkiaDamage(SkCanvas&, const std::optional<WebCore::Damage>&);
+#endif
 
     const Ref<WorkQueue> m_workQueue;
     CheckedPtr<LayerTreeHost> m_layerTreeHost;
@@ -180,7 +183,12 @@ private:
 #if ENABLE(DAMAGE_TRACKING)
     struct {
         std::optional<OptionSet<DamagePropagationFlags>> flags;
+        unsigned rectangleThreshold { 4 };
         std::unique_ptr<WebCore::TextureMapperDamageVisualizer> visualizer;
+
+        bool showSkiaDamage { false };
+        unsigned skiaDamageMargin { 0 };
+
         std::atomic<bool> shouldNotifyFrameDamageForTesting { false };
     } m_damage;
 #endif

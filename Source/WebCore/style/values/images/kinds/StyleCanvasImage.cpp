@@ -29,6 +29,7 @@
 #include "StyleCanvasImage.h"
 
 #include "CSSCanvasValue.h"
+#include "DeprecatedCSSOMValue.h"
 #include "HTMLCanvasElement.h"
 #include "InspectorInstrumentation.h"
 #include "RenderElement.h"
@@ -62,9 +63,14 @@ bool CanvasImage::equals(const CanvasImage& other) const
     return m_name == other.m_name;
 }
 
-Ref<CSSValue> CanvasImage::computedStyleValue(const RenderStyle& style) const
+Ref<CSSValue> CanvasImage::computedStyleValue(const Style::ComputedStyle& style) const
 {
     return CSSCanvasValue::create(toCSS(m_name, style));
+}
+
+Ref<DeprecatedCSSOMValue> CanvasImage::computedStyleDeprecatedCSSOMValue(CSSValuePool&, const Style::ComputedStyle& style, CSSStyleDeclaration& owner) const
+{
+    return computedStyleValue(style)->createDeprecatedCSSOMWrapper(owner);
 }
 
 bool CanvasImage::isPending() const

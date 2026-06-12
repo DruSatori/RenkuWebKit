@@ -15,6 +15,7 @@
 
 #include <TargetConditionals.h>
 
+#include "common/mathutil.h"
 #include "libANGLE/ErrorStrings.h"
 #include "libANGLE/renderer/metal/BufferMtl.h"
 #include "libANGLE/renderer/metal/ContextMtl.h"
@@ -44,7 +45,8 @@ angle::Result StreamVertexData(ContextMtl *contextMtl,
     ANGLE_CHECK(contextMtl, vertexLoadFunction, gl::err::kInternalError, GL_INVALID_OPERATION);
     angle::Span<uint8_t> newBufferData;
     mtl::BufferSlice newBuffer;
-    ANGLE_TRY(dynamicBuffer->allocate(contextMtl, bytesToAllocate, &newBufferData, &newBuffer));
+    ANGLE_TRY(
+        dynamicBuffer->allocateAndMap(contextMtl, bytesToAllocate, &newBufferData, &newBuffer));
     vertexLoadFunction(sourceData, stride, vertexCount, newBufferData.subspan(destOffset).data());
 
     ANGLE_TRY(dynamicBuffer->commit(contextMtl));
@@ -105,20 +107,21 @@ size_t GetVertexCount(BufferMtl *srcBuffer,
                       const gl::VertexBinding &binding,
                       uint32_t srcFormatSize)
 {
-    // Bytes usable for vertex data.
-    GLint64 bytes = srcBuffer->size() - binding.getOffset();
-    if (bytes < srcFormatSize)
+    GLintptr bindingOffset = binding.getOffset();
+    if (bindingOffset < 0)
         return 0;
 
+    // Bytes usable for vertex data.
+    angle::CheckedNumeric<size_t> bytes = srcBuffer->size();
+    bytes -= static_cast<size_t>(bindingOffset);
     // Count the last vertex.  It may occupy less than a full stride.
-    size_t numVertices = 1;
     bytes -= srcFormatSize;
+    if (!bytes.IsValid())
+        return 0;
 
     // Count how many strides fit remaining space.
-    if (bytes > 0)
-        numVertices += static_cast<size_t>(bytes) / binding.getStride();
-
-    return numVertices;
+    size_t effectiveStride = binding.getStride() > 0 ? binding.getStride() : srcFormatSize;
+    return 1 + static_cast<size_t>(bytes.ValueOrDie()) / effectiveStride;
 }
 
 size_t GetVertexCountWithConversion(BufferMtl *srcBuffer,
@@ -126,28 +129,24 @@ size_t GetVertexCountWithConversion(BufferMtl *srcBuffer,
                                     const gl::VertexBinding &binding,
                                     uint32_t srcFormatSize)
 {
+    // Use the smaller of the conversion buffer offset and the binding offset.
+    GLintptr bindingOffset = binding.getOffset();
+    if (bindingOffset < 0)
+        return 0;
+    size_t effectiveOffset =
+        std::min(conversionBuffer->offset, static_cast<size_t>(bindingOffset));
+
     // Bytes usable for vertex data.
-    GLint64 bytes = srcBuffer->size() -
-                    MIN(static_cast<GLintptr>(conversionBuffer->offset), binding.getOffset());
-    if (bytes < srcFormatSize)
+    angle::CheckedNumeric<size_t> bytes = srcBuffer->size();
+    bytes -= effectiveOffset;
+    // Count the last vertex.  It may occupy less than a full stride.
+    bytes -= srcFormatSize;
+    if (!bytes.IsValid())
         return 0;
 
-    // Count the last vertex.  It may occupy less than a full stride.
-    size_t numVertices = 1;
-    bytes -= srcFormatSize;
-
     // Count how many strides fit remaining space.
-    if (bytes > 0)
-        numVertices += static_cast<size_t>(bytes) / binding.getStride();
-
-    return numVertices;
-}
-
-inline void SetDefaultVertexBufferLayout(mtl::VertexBufferLayoutDesc *layout)
-{
-    layout->stepFunction = mtl::kVertexStepFunctionInvalid;
-    layout->stepRate     = 0;
-    layout->stride       = 0;
+    size_t effectiveStride = binding.getStride() > 0 ? binding.getStride() : srcFormatSize;
+    return 1 + static_cast<size_t>(bytes.ValueOrDie()) / effectiveStride;
 }
 
 inline MTLVertexFormat GetCurrentAttribFormat(GLenum type)
@@ -334,9 +333,9 @@ angle::Result VertexArrayMtl::setupDraw(const gl::Context *glContext,
         desc.numBufferLayouts = mtl::kMaxVertexAttribs;
 
         // Initialize the buffer layouts with constant step rate
-        for (uint32_t b = 0; b < mtl::kMaxVertexAttribs; ++b)
+        for (mtl::VertexBufferLayoutDesc &layout : desc.layouts)
         {
-            SetDefaultVertexBufferLayout(&desc.layouts[b]);
+            layout = {0, 0, mtl::kVertexStepFunctionInvalid};
         }
 
         // Cache vertex shader input types
@@ -358,9 +357,7 @@ angle::Result VertexArrayMtl::setupDraw(const gl::Context *glContext,
         {
             if (!programActiveAttribsMask.test(v))
             {
-                desc.attributes[v].format      = MTLVertexFormatInvalid;
-                desc.attributes[v].bufferIndex = 0;
-                desc.attributes[v].offset      = 0;
+                desc.attributes[v] = {MTLVertexFormatInvalid, 0, 0};
                 continue;
             }
 
@@ -389,31 +386,24 @@ angle::Result VertexArrayMtl::setupDraw(const gl::Context *glContext,
             if (!attribEnabled)
             {
                 // Use default attribute
-                desc.attributes[v].bufferIndex = mtl::kDefaultAttribsBindingIndex;
-                desc.attributes[v].offset      = v * mtl::kDefaultAttributeSize;
-                desc.attributes[v].format      = currentAttribFormat;
+                desc.attributes[v] = {currentAttribFormat,
+                                      /*offset*/ v * mtl::kDefaultAttributeSize,
+                                      /*bufferIndex*/ mtl::kDefaultAttribsBindingIndex};
             }
             else
             {
                 uint32_t bufferIdx    = mtl::kVboBindingIndexStart + v;
-                uint32_t bufferOffset = static_cast<uint32_t>(mCurrentArrayBufferOffsets[v]);
-
-                desc.attributes[v].format = mCurrentArrayBufferFormats[v]->metalFormat;
-
-                desc.attributes[v].bufferIndex = bufferIdx;
-                desc.attributes[v].offset      = 0;
-                ASSERT((bufferOffset % mtl::kVertexAttribBufferStrideAlignment) == 0);
-
                 ASSERT(bufferIdx < mtl::kMaxVertexAttribs);
-                if (binding.getDivisor() == 0)
+                uint32_t bufferOffset = static_cast<uint32_t>(mCurrentArrayBufferOffsets[v]);
+                ASSERT((bufferOffset % mtl::kVertexAttribBufferStrideAlignment) == 0);
+                desc.attributes[v]                 = {mCurrentArrayBufferFormats[v]->metalFormat,
+                                                      /*offset*/ 0, bufferIdx};
+                MTLVertexStepFunction stepFunction = MTLVertexStepFunctionPerVertex;
+                uint32_t stepRate                  = 1;
+                if (binding.getDivisor() != 0)
                 {
-                    desc.layouts[bufferIdx].stepFunction = MTLVertexStepFunctionPerVertex;
-                    desc.layouts[bufferIdx].stepRate     = 1;
-                }
-                else
-                {
-                    desc.layouts[bufferIdx].stepFunction = MTLVertexStepFunctionPerInstance;
-                    desc.layouts[bufferIdx].stepRate     = binding.getDivisor();
+                    stepFunction = MTLVertexStepFunctionPerInstance;
+                    stepRate     = binding.getDivisor();
                 }
 
                 // Metal does not allow the sum of the buffer binding
@@ -433,7 +423,7 @@ angle::Result VertexArrayMtl::setupDraw(const gl::Context *glContext,
                         ASSERT(stride % mtl::kVertexAttribBufferStrideAlignment == 0);
                     }
                 }
-                desc.layouts[bufferIdx].stride = stride;
+                desc.layouts[bufferIdx] = {stepRate, stride, stepFunction};
             }
         }  // for (v)
     }
@@ -630,17 +620,27 @@ angle::Result VertexArrayMtl::syncDirtyAttrib(const gl::Context *glContext,
                 (binding.getStride() < format.actualAngleFormat().pixelBytes) ||
                 (binding.getStride() % mtl::kVertexAttribBufferStrideAlignment) != 0;
 
-            if (needConversion)
+            unsigned srcFormatSize = format.actualAngleFormat().pixelBytes;
+            size_t numVertices = GetVertexCount(bufferMtl, binding, srcFormatSize);
+            if (numVertices == 0)
+            {
+                // Out of bound buffer access, can return any values.
+                // See KHR_robust_buffer_access_behavior.
+                mCurrentArrayBuffers[attribIndex]       = bufferMtl;
+                mCurrentArrayBufferFormats[attribIndex] = &format;
+                mCurrentArrayBufferOffsets[attribIndex] = 0;
+                mCurrentArrayBufferStrides[attribIndex] = 16;
+            }
+            else if (needConversion)
             {
                 ANGLE_TRY(convertVertexBuffer(glContext, bufferMtl, binding, attribIndex, format));
             }
             else
             {
                 mCurrentArrayBuffers[attribIndex]       = bufferMtl;
+                mCurrentArrayBufferFormats[attribIndex] = &format;
                 mCurrentArrayBufferOffsets[attribIndex] = binding.getOffset();
                 mCurrentArrayBufferStrides[attribIndex] = binding.getStride();
-
-                mCurrentArrayBufferFormats[attribIndex] = &format;
             }
         }
         else
@@ -704,59 +704,137 @@ angle::Result VertexArrayMtl::getIndexBuffer(const gl::Context *context,
 std::vector<DrawCommandRange> VertexArrayMtl::getDrawIndices(const gl::Context *glContext,
                                                              gl::DrawElementsType originalIndexType,
                                                              gl::DrawElementsType indexType,
-                                                             gl::PrimitiveMode primitiveMode,
+                                                             gl::PrimitiveMode originalMode,
+                                                             gl::PrimitiveMode mode,
                                                              mtl::BufferRef clientBuffer,
                                                              uint32_t indexCount,
-                                                             size_t offset)
+                                                             const void *originalOffsetOrClientPtr,
+                                                             size_t offsetInBytes)
 {
     ContextMtl *contextMtl = mtl::GetImpl(glContext);
     std::vector<DrawCommandRange> drawCommands;
     // The indexed draw needs to be split to separate draw commands in case primitive restart is
     // enabled and the drawn primitive supports primitive restart. Otherwise the whole indexed draw
     // can be sent as one draw command.
-    bool isSimpleType = primitiveMode == gl::PrimitiveMode::Points ||
-                        primitiveMode == gl::PrimitiveMode::Lines ||
-                        primitiveMode == gl::PrimitiveMode::Triangles;
-    if (!isSimpleType || !glContext->getState().isPrimitiveRestartEnabled())
+    bool isSimpleType = mode == gl::PrimitiveMode::Points || mode == gl::PrimitiveMode::Lines ||
+                        mode == gl::PrimitiveMode::Triangles;
+    bool indicesRewritten = (originalMode != mode);
+    if ((!isSimpleType && !indicesRewritten) || !glContext->getState().isPrimitiveRestartEnabled())
     {
-        drawCommands.push_back({indexCount, offset});
+        drawCommands.push_back({indexCount, offsetInBytes});
         return drawCommands;
     }
+
     const std::vector<IndexRange> *restartIndices;
     std::vector<IndexRange> clientIndexRange;
     const gl::Buffer *glElementArrayBuffer = getElementArrayBuffer();
+    size_t startIndex;
     if (glElementArrayBuffer)
     {
         BufferMtl *idxBuffer = mtl::GetImpl(glElementArrayBuffer);
         restartIndices       = &idxBuffer->getRestartIndices(contextMtl, originalIndexType);
+        // restartIndices is relative to the original element buffer, hence we use the original
+        // offset to calculate startIndex.
+        size_t originalOffsetInBytes = reinterpret_cast<size_t>(originalOffsetOrClientPtr);
+        startIndex = originalOffsetInBytes / gl::GetDrawElementsTypeSize(originalIndexType);
     }
     else
     {
         clientIndexRange =
             BufferMtl::getRestartIndicesFromClientData(contextMtl, indexType, clientBuffer);
         restartIndices = &clientIndexRange;
+        // For client indices, restartIndices is relative to the clientBuffer, we use offsetInBytes
+        // to calculate startIndex.
+        startIndex = offsetInBytes / gl::GetDrawElementsTypeSize(indexType);
     }
-    // Reminder, offset is in bytes, not elements.
-    // Slice draw commands based off of indices.
+
     uint32_t nIndicesPerPrimitive;
-    switch (primitiveMode)
+    // If the indices were rewritten to fix the provoking vertex convention, the index buffer
+    // might have been expanded (e.g. from TriangleStrip to Triangles). The restart indices
+    // we found earlier are based on the original unexpanded buffer. We must transform the slices
+    // we find to match the layout of the expanded rewritten buffer.
+    uint32_t factor       = 1;
+    uint32_t stripExclude = 0;
+
+    if (indicesRewritten)
     {
-        case gl::PrimitiveMode::Points:
-            nIndicesPerPrimitive = 1;
-            break;
-        case gl::PrimitiveMode::Lines:
-            nIndicesPerPrimitive = 2;
-            break;
-        case gl::PrimitiveMode::Triangles:
-            nIndicesPerPrimitive = 3;
-            break;
-        default:
-            UNREACHABLE();
-            return drawCommands;
+        switch (mode)
+        {
+            case gl::PrimitiveMode::Lines:
+                if (originalMode == gl::PrimitiveMode::LineStrip ||
+                    originalMode == gl::PrimitiveMode::LineLoop)
+                {
+                    nIndicesPerPrimitive = 1;
+                    // LineStrip/LineLoop to Lines expansion:
+                    // N indices produce max(N-1, 0) lines.
+                    // Rewritten buffer contains max(N-1, 0) * 2 indices.
+                    factor       = 2;
+                    stripExclude = 1;
+                }
+                else
+                {
+                    UNREACHABLE();
+                    return drawCommands;
+                }
+                break;
+            case gl::PrimitiveMode::Triangles:
+                if (originalMode == gl::PrimitiveMode::TriangleStrip ||
+                    originalMode == gl::PrimitiveMode::TriangleFan)
+                {
+                    nIndicesPerPrimitive = 1;
+                    // TriangleStrip/TriangleFan to Triangles expansion:
+                    // N indices produce max(N-2, 0) triangles.
+                    // Rewritten buffer contains max(N-2, 0) * 3 indices.
+                    factor       = 3;
+                    stripExclude = 2;
+                }
+                else
+                {
+                    UNREACHABLE();
+                    return drawCommands;
+                }
+                break;
+            default:
+                UNREACHABLE();
+                return drawCommands;
+        }
     }
+    else
+    {
+        ASSERT(originalMode == mode);
+        switch (mode)
+        {
+            case gl::PrimitiveMode::Points:
+                nIndicesPerPrimitive = 1;
+                break;
+            case gl::PrimitiveMode::Lines:
+                nIndicesPerPrimitive = 2;
+                break;
+            case gl::PrimitiveMode::Triangles:
+                nIndicesPerPrimitive = 3;
+                break;
+            default:
+                UNREACHABLE();
+                return drawCommands;
+        }
+    }
+
     const GLuint indexTypeBytes = gl::GetDrawElementsTypeSize(indexType);
     uint32_t indicesLeft        = indexCount;
-    size_t currentIndexOffset   = offset / indexTypeBytes;
+    size_t currentIndexOffset   = startIndex;
+
+    auto addDrawCommand = [&](uint32_t count, size_t elementOffset) {
+        // Skip slices that don't contain enough indices to form a single primitive.
+        if (count > stripExclude)
+        {
+            // Scale the count to account for the expansion factor and stripped indices.
+            uint32_t transformedCount = (count - stripExclude) * factor;
+            // Scale the offset to account for the expansion factor.
+            size_t transformedOffset =
+                offsetInBytes + (elementOffset - startIndex) * (size_t)factor * indexTypeBytes;
+            drawCommands.push_back({transformedCount, transformedOffset});
+        }
+    };
 
     for (auto &range : *restartIndices)
     {
@@ -769,8 +847,7 @@ std::vector<DrawCommandRange> VertexArrayMtl::getDrawIndices(const gl::Context *
             size_t restartSize = (range.restartEnd - range.restartBegin) + 1;
             if (nIndicesInSlice >= nIndicesPerPrimitive)
             {
-                drawCommands.push_back(
-                    {(uint32_t)nIndicesInSlice, currentIndexOffset * indexTypeBytes});
+                addDrawCommand((uint32_t)nIndicesInSlice, currentIndexOffset);
             }
             // Account for dropped indices due to incomplete primitives.
             size_t indicesUsed = ((range.restartBegin + restartSize) - currentIndexOffset);
@@ -801,7 +878,10 @@ std::vector<DrawCommandRange> VertexArrayMtl::getDrawIndices(const gl::Context *
         }
     }
     if (indicesLeft >= nIndicesPerPrimitive)
-        drawCommands.push_back({indicesLeft, currentIndexOffset * indexTypeBytes});
+    {
+        addDrawCommand(indicesLeft, currentIndexOffset);
+    }
+
     return drawCommands;
 }
 
@@ -849,8 +929,8 @@ angle::Result VertexArrayMtl::convertIndexBuffer(const gl::Context *glContext,
          contextMtl->getRenderCommandEncoder()))
     {
         angle::Span<uint8_t> destination;
-        ANGLE_TRY(conversion->bufferPool.allocate(contextMtl, convertedIndexSize, &destination,
-                                                  &converted));
+        ANGLE_TRY(conversion->bufferPool.allocateAndMap(contextMtl, convertedIndexSize,
+                                                        &destination, &converted));
 
         // We shouldn't use GPU to convert when we are in a middle of a render pass.
         angle::Span<const uint8_t> source =
@@ -868,7 +948,7 @@ angle::Result VertexArrayMtl::convertIndexBuffer(const gl::Context *glContext,
             glState.isPrimitiveRestartEnabled()));
     }
     ANGLE_TRY(conversion->bufferPool.commit(contextMtl));
-    conversion->dirty = false;
+    conversion->dirty  = false;
     conversion->buffer = std::move(converted);
     // Calculate ranges for prim restart simple types.
     *outIdxBuffer = conversion->buffer.subslice(alignedOffset);
@@ -893,7 +973,8 @@ angle::Result VertexArrayMtl::streamIndexBufferFromClient(const gl::Context *con
     mDynamicIndexData.releaseInFlightBuffers(contextMtl);
     mtl::BufferSlice converted;
     angle::Span<uint8_t> dstData;
-    ANGLE_TRY(mDynamicIndexData.allocate(contextMtl, convertedIndexSize, &dstData, &converted));
+    ANGLE_TRY(
+        mDynamicIndexData.allocateAndMap(contextMtl, convertedIndexSize, &dstData, &converted));
     StreamIndexData(contextMtl, indexType, indexCount, source, dstData,
                     context->getState().isPrimitiveRestartEnabled());
     ANGLE_TRY(mDynamicIndexData.commit(contextMtl));
@@ -908,18 +989,6 @@ angle::Result VertexArrayMtl::convertVertexBuffer(const gl::Context *glContext,
                                                   const mtl::VertexFormat &srcVertexFormat)
 {
     unsigned srcFormatSize = srcVertexFormat.intendedAngleFormat().pixelBytes;
-
-    size_t numVertices = GetVertexCount(srcBuffer, binding, srcFormatSize);
-    if (numVertices == 0)
-    {
-        // Out of bound buffer access, can return any values.
-        // See KHR_robust_buffer_access_behavior
-        mCurrentArrayBuffers[attribIndex]       = srcBuffer;
-        mCurrentArrayBufferFormats[attribIndex] = &srcVertexFormat;
-        mCurrentArrayBufferOffsets[attribIndex] = 0;
-        mCurrentArrayBufferStrides[attribIndex] = 16;
-        return angle::Result::Continue;
-    }
 
     ContextMtl *contextMtl = mtl::GetImpl(glContext);
 
@@ -947,7 +1016,7 @@ angle::Result VertexArrayMtl::convertVertexBuffer(const gl::Context *glContext,
         mCurrentArrayBufferStrides[attribIndex] = stride;
         return angle::Result::Continue;
     }
-    numVertices = GetVertexCountWithConversion(
+    size_t numVertices = GetVertexCountWithConversion(
         srcBuffer, static_cast<VertexConversionBufferMtl *>(conversion), binding, srcFormatSize);
 
     const angle::Format &convertedAngleFormat = convertedFormat.actualAngleFormat();

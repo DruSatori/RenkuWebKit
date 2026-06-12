@@ -265,6 +265,7 @@ public:
     bool isSecureContext() const;
 
     bool NODELETE crossOriginIsolated() const;
+    bool NODELETE originAgentCluster() const;
 
     // Events
     // EventTarget API
@@ -456,7 +457,7 @@ private:
     bool m_contextMenuTriggered { false };
 
     // Workaround for https://webkit.org/b/301443 causing very old timestamps to be produced:
-    Seconds m_lastInputEventStartTime;
+    ReducedResolutionSeconds m_lastInputEventStartTime;
 
     struct PendingKeyDownState {
         PerformanceEventTimingCandidate keyDown;

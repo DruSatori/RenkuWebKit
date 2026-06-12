@@ -296,6 +296,7 @@ bool safeToExecute(AbstractStateType& state, Graph& graph, Node* node, bool igno
     case GetFromArguments:
     case GetArgument:
     case StringFromCharCode:
+    case StringFromCodePoint:
     case ExtractOSREntryLocal:
     case ExtractCatchLocal:
     case AssertInBounds:
@@ -336,6 +337,7 @@ bool safeToExecute(AbstractStateType& state, Graph& graph, Node* node, bool igno
     case MapIteratorNext:
     case MapIteratorKey:
     case MapIteratorValue:
+    case StringIteratorNext:
     case ExtractValueFromWeakMapGet:
     case WeakMapGet:
     case AtomicsIsLockFree:
@@ -366,7 +368,8 @@ bool safeToExecute(AbstractStateType& state, Graph& graph, Node* node, bool igno
     case ArrayConcatArray:
     case ArrayConcatAppendOne:
     case ArrayIncludes:
-    case ArrayIndexOf: {
+    case ArrayIndexOf:
+    case ArrayJoin: {
         // You could plausibly move this code around as long as you proved the
         // incoming array base structure is an original array at the hoisted location.
         // Instead of doing that extra work, we just conservatively return false.
@@ -420,6 +423,7 @@ bool safeToExecute(AbstractStateType& state, Graph& graph, Node* node, bool igno
     case GetTypedArrayLengthAsInt52:
     case GetVectorLength:
     case ArrayPop:
+    case ArrayShift:
     case StringAt:
     case StringCharAt:
     case StringCharCodeAt:
@@ -432,6 +436,7 @@ bool safeToExecute(AbstractStateType& state, Graph& graph, Node* node, bool igno
         return false;
 
     case ArrayPush:
+    case ArrayUnshift:
         return node->arrayMode().alreadyChecked(graph, node, state.forNode(graph.varArgChild(node, 1)));
 
     case DataViewGetByteLength:
@@ -643,6 +648,7 @@ bool safeToExecute(AbstractStateType& state, Graph& graph, Node* node, bool igno
     case RegExpMatchFastGlobal:
     case RegExpSearch:
     case StringMatch:
+    case StringSearch:
     case Call:
     case DirectCall:
     case TailCallInlinedCaller:
@@ -681,6 +687,8 @@ bool safeToExecute(AbstractStateType& state, Graph& graph, Node* node, bool igno
     case NewRegExp:
     case NewMap:
     case NewSet:
+    case NewWeakMap:
+    case NewWeakSet:
     case NewSymbol:
     case ProfileType:
     case ProfileControlFlow:
@@ -815,6 +823,7 @@ bool safeToExecute(AbstractStateType& state, Graph& graph, Node* node, bool igno
     case StringReplaceAll:
     case StringReplaceRegExp:
     case ArithRandom:
+    case DateNow:
     case ArithIMul:
     case TryGetById:
     case StringLocaleCompare:

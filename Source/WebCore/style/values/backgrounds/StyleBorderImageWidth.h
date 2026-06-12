@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2025 Samuel Weinig <sam@webkit.org>
+ * Copyright (C) 2025-2026 Samuel Weinig <sam@webkit.org>
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions
@@ -28,9 +28,14 @@
 #include <WebCore/StyleLengthWrapper.h>
 
 namespace WebCore {
+
+namespace CSS {
+struct BorderImageWidth;
+}
+
 namespace Style {
 
-struct BorderImageWidthValueLength : LengthWrapperBase<LengthPercentage<CSS::Nonnegative>> {
+struct BorderImageWidthValueLength : LengthWrapperBase<LengthPercentage<CSS::Nonnegative, float>> {
     using Base::Base;
 };
 
@@ -167,8 +172,11 @@ DEFINE_TYPE_WRAPPER_GET(BorderImageWidth, values);
 
 // MARK: - Conversion
 
+template<> struct ToCSS<BorderImageWidth> { auto operator()(const BorderImageWidth&, const Style::ComputedStyle&) -> CSS::BorderImageWidth; };
+template<> struct ToStyle<CSS::BorderImageWidth> { auto operator()(const CSS::BorderImageWidth&, const BuilderState&) -> BorderImageWidth; };
+
 template<> struct CSSValueConversion<BorderImageWidth> { auto operator()(BuilderState&, const CSSValue&) -> BorderImageWidth; };
-template<> struct CSSValueCreation<BorderImageWidth> { auto operator()(CSSValuePool&, const RenderStyle&, const BorderImageWidth&) -> Ref<CSSValue>; };
+template<> struct CSSValueCreation<BorderImageWidth> { auto operator()(CSSValuePool&, const Style::ComputedStyle&, const BorderImageWidth&) -> Ref<CSSValue>; };
 
 // MARK: - Blending
 

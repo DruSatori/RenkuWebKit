@@ -2176,7 +2176,7 @@ std::optional<VisiblePosition> AccessibilityObject::previousLineStartPositionInt
 bool AccessibilityObject::isVisited() const
 {
     if (!isLink()) {
-        // Note that this isLink() check is necessary in addition to the RenderStyle::isLink() check below, as multiple
+        // Note that this isLink() check is necessary in addition to the Style::ComputedStyle::isLink() check below, as multiple
         // renderers can share the same style, e.g. RenderTexts within a link take their parent's (the link) style.
         return false;
     }
@@ -3157,7 +3157,7 @@ CheckedPtr<RenderObject> AccessibilityObject::rendererOrNearestAncestor() const
     return node ? nearestRendererFromNode(*node) : nullptr;
 }
 
-const RenderStyle* AccessibilityObject::style() const
+const Style::ComputedStyle* AccessibilityObject::style() const
 {
     if (auto* renderer = this->renderer()) {
         if (auto* renderText = dynamicDowncast<RenderText>(*renderer)) {
@@ -4107,7 +4107,8 @@ bool AccessibilityObject::isARIAHidden() const
     // https://github.com/w3c/aria/pull/1880
     // To prevent authors from hiding all content from assistive technology users, do not respect
     // aria-hidden on html, body, or document-root svg elements.
-    if (tag == bodyTag || tag == htmlTag || (tag == SVGNames::svgTag && !element->parentNode()))
+    // FIXME: Should these be hasTagName() checks to also enforce the namespace?
+    if (bodyTag->hasLocalName(tag) || htmlTag->hasLocalName(tag) || (SVGNames::svgTag->hasLocalName(tag) && !element->parentNode()))
         return false;
 
     if (RefPtr assignedSlot = node ? node->assignedSlot() : nullptr) {

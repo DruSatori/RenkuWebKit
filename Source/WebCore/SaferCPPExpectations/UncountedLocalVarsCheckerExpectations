@@ -104,7 +104,6 @@ rendering/RenderCounter.cpp
 [ iOS ] rendering/RenderImage.cpp
 rendering/RenderLayer.cpp
 [ iOS ] rendering/RenderLayerCompositor.cpp
-[ iOS ] rendering/RenderSelectFallbackButton.cpp
 rendering/RenderTreeAsText.cpp
 rendering/cocoa/RenderThemeCocoa.mm
 [ iOS ] rendering/ios/RenderThemeIOS.mm
@@ -117,6 +116,7 @@ style/RuleSetBuilder.cpp
 style/StyleBuilder.cpp
 style/StyleBuilderCustom.h
 style/StyleDifference.cpp
+style/StyleDocumentScope.cpp
 style/StyleExtractorCustom.h
 style/StyleInvalidationFunctions.h
 style/StyleRelations.cpp

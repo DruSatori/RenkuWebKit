@@ -40,8 +40,8 @@ list(APPEND WebKit_SOURCES
     NetworkProcess/mac/NetworkConnectionToWebProcessMac.mm
 
     UIProcess/PDF/WKPDFHUDView.mm
-    ${WEBKIT_DIR}/UIProcess/PDF/WKPDFHUDView.swift
     ${WEBKIT_DIR}/Platform/cocoa/WKMaterialHostingSupport.swift
+    ${WEBKIT_DIR}/UIProcess/PDF/WKPDFHUDView.swift
 
     WebProcess/InjectedBundle/API/c/mac/WKBundlePageMac.mm
 )
@@ -69,62 +69,45 @@ set(GPUProcess_SOURCES Shared/EntryPointUtilities/Cocoa/AuxiliaryProcessMain.cpp
 set(WebProcess_INCLUDE_DIRECTORIES ${CMAKE_BINARY_DIR})
 set(NetworkProcess_INCLUDE_DIRECTORIES ${CMAKE_BINARY_DIR})
 
-# Stripped-down module map for Swift — full map's C++ submodules fail in CMake's explicit module context.
-set(WebKit_CMAKE_MODULEMAP_DIR "${CMAKE_BINARY_DIR}/WebKit/SwiftModules")
-file(MAKE_DIRECTORY "${WebKit_CMAKE_MODULEMAP_DIR}")
-file(WRITE "${WebKit_CMAKE_MODULEMAP_DIR}/module.modulemap"
-"module WebKit_Internal [system] {
-    module WKPDFHUDView {
-        requires objc
-        header \"${WEBKIT_DIR}/UIProcess/PDF/WKPDFHUDView.h\"
-        export *
-    }
+# WebBackForwardList.swift and friends need the full C++ WebKit_Internal module
+# (WebPageProxy, SessionState, WebBackForwardListSwiftUtilities, ...) so use the
+# source-tree map directly. The earlier ObjC-only stripped map is insufficient
+# once ENABLE_BACK_FORWARD_LIST_SWIFT pulls in C++ interop.
+set(WebKit_SWIFT_INTEROP_MODULE_PATH "${WEBKIT_DIR}/Modules/Internal")
 
-    module WKWebView {
-        requires objc
-        header \"${WebKit_FRAMEWORK_HEADERS_DIR}/WebKit/WKWebView.h\"
-        export *
-    }
-
-    module WKMaterialHostingSupport {
-        requires objc
-        header \"${WEBKIT_DIR}/Platform/cocoa/WKMaterialHostingSupport.h\"
-        export *
-    }
-
-    module _WKTextExtractionInternal {
-        requires objc
-        header \"${WEBKIT_DIR}/UIProcess/API/Cocoa/_WKTextExtractionInternal.h\"
-        export *
-    }
-}
-")
-set(WebKit_SWIFT_INTEROP_MODULE_PATH "${WebKit_CMAKE_MODULEMAP_DIR}")
-
-# Mirror flags to target_compile_options so native Swift compilation matches typecheck.
 # Xcode does not set SWIFT_TREAT_WARNINGS_AS_ERRORS; override CMake's -warnings-as-errors.
 # Must go in WebKit_COMPILE_OPTIONS (applied after -warnings-as-errors in _WEBKIT_TARGET_SETUP).
 list(APPEND WebKit_COMPILE_OPTIONS "$<$<COMPILE_LANGUAGE:Swift>:-no-warnings-as-errors>")
-target_compile_options(WebKit PRIVATE
-    "$<$<COMPILE_LANGUAGE:Swift>:-DHAVE_MATERIAL_HOSTING>"
-    "$<$<COMPILE_LANGUAGE:Swift>:-I${WEBKIT_DIR}/Platform/spi/Cocoa>"
-    "$<$<COMPILE_LANGUAGE:Swift>:-I${WEBKIT_DIR}/Platform/spi/Cocoa/Modules>"
-    "$<$<COMPILE_LANGUAGE:Swift>:-I${WEBKIT_DIR}/Platform/spi/ios>"
-    "$<$<COMPILE_LANGUAGE:Swift>:SHELL:-Xcc -I${WebKit_FRAMEWORK_HEADERS_DIR}>"
-    "$<$<COMPILE_LANGUAGE:Swift>:SHELL:-Xcc -I${WTF_FRAMEWORK_HEADERS_DIR}>"
-    "$<$<COMPILE_LANGUAGE:Swift>:SHELL:-Xcc -I${bmalloc_FRAMEWORK_HEADERS_DIR}>"
-    "$<$<COMPILE_LANGUAGE:Swift>:SHELL:-Xcc -I${PAL_FRAMEWORK_HEADERS_DIR}>"
-    "$<$<COMPILE_LANGUAGE:Swift>:SHELL:-Xcc -I${ICU_INCLUDE_DIRS}>"
+
+# The full WebKit_Internal C++ module pulls in WebPageProxy.h and friends, which
+# quote-include across the entire WebKit/WebCore/JSC private header set. Mirror
+# the C++ target's include directories to swiftc's Clang importer so those
+# resolve. cmakeconfig.h is force-included because the headers assume the
+# project's prefix header has already defined ENABLE()/HAVE() values.
+set(WebKit_SWIFT_CLANG_INCLUDE_DIRS
+    ${CMAKE_BINARY_DIR}
+    ${WebKit_FRAMEWORK_HEADERS_DIR}
+    ${WebKit_DERIVED_SOURCES_DIR}
+    ${WebCore_PRIVATE_FRAMEWORK_HEADERS_DIR}
+    ${JavaScriptCore_FRAMEWORK_HEADERS_DIR}
+    ${JavaScriptCore_PRIVATE_FRAMEWORK_HEADERS_DIR}
+    ${WTF_FRAMEWORK_HEADERS_DIR}
+    ${bmalloc_FRAMEWORK_HEADERS_DIR}
+    ${PAL_FRAMEWORK_HEADERS_DIR}
+    ${ICU_INCLUDE_DIRS}
+    ${WebCore_Private_SWIFT_MODULEMAP_DIR}
+    ${WebKit_PRIVATE_INCLUDE_DIRECTORIES}
 )
 
-set(WebKit_SWIFT_EXTRA_OPTIONS
-    -DHAVE_MATERIAL_HOSTING
-    -Xcc -I${WebKit_FRAMEWORK_HEADERS_DIR}
-    -Xcc -I${WTF_FRAMEWORK_HEADERS_DIR}
-    -Xcc -I${bmalloc_FRAMEWORK_HEADERS_DIR}
-    -Xcc -I${PAL_FRAMEWORK_HEADERS_DIR}
-    -Xcc -I${ICU_INCLUDE_DIRS}
-)
+# -Xcc -D/-f flags shared with PAL/WebGPU come from
+# _WEBKIT_COMPUTE_SWIFT_SHARED_CLANG_FLAGS so all three targets land in the
+# same SwiftModuleCache hash dir. Only -I (not hashed) remains per-target.
+foreach (_dir IN LISTS WebKit_SWIFT_CLANG_INCLUDE_DIRS)
+    target_compile_options(WebKit PRIVATE "$<$<COMPILE_LANGUAGE:Swift>:SHELL:-Xcc -I${_dir}>")
+endforeach ()
+foreach (_dir IN LISTS WebKit_SWIFT_INCLUDE_DIRECTORIES)
+    target_compile_options(WebKit PRIVATE "$<$<COMPILE_LANGUAGE:Swift>:-I${_dir}>")
+endforeach ()
 
 add_custom_command(
     OUTPUT ${_log_messages_generated}
@@ -634,9 +617,11 @@ add_dependencies(WebKit WebInspectorUIFramework)
 # WebKitLegacy is intentionally absent from WebKit_PRIVATE_LIBRARIES above: ld64
 # resolves a dylib's load-command type by its last reference on the link line,
 # and a plain target_link_libraries entry would override this LC_REEXPORT_DYLIB
-# with LC_LOAD_DYLIB. Link it solely via -reexport_library here; the explicit
-# add_dependencies preserves build ordering.
-add_dependencies(WebKit WebKitLegacy)
+# with LC_LOAD_DYLIB. Link it solely via -reexport_library here. LINK_DEPENDS
+# orders WebKit's link behind the WebKitLegacy binary without the target-level
+# add_dependencies that would also serialize WebKit's PCH/object compiles.
+add_dependencies(WebKit WebKitLegacy_CopyHeaders)
+set_property(TARGET WebKit APPEND PROPERTY LINK_DEPENDS $<TARGET_LINKER_FILE:WebKitLegacy>)
 target_link_options(WebKit PRIVATE
     "-Wl,-reexport_library,$<TARGET_LINKER_FILE:WebKitLegacy>"
     "-Wl,-reexport-lobjc"

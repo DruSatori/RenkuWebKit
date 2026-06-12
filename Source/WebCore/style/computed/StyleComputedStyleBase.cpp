@@ -30,14 +30,14 @@
 #include "FontCascadeInlines.h"
 #include "FontSelector.h"
 #include "Logging.h"
-#include "RenderStyle.h"
-#include "RenderStyle+GettersInlines.h"
+#include "StyleComputedStyle+GettersInlines.h"
 #include "StyleComputedStyle+DifferenceLogging.h"
 #include "StyleCustomProperty.h"
 #include "StyleKeyword+Logging.h"
 #include "StylePrimitiveNumericTypes+Evaluation.h"
 #include "StyleTextDecorationLine.h"
 #include "StyleTextTransform.h"
+#include "StyleZoom.h"
 #include <algorithm>
 #include <wtf/MathExtras.h>
 #include <wtf/StdLibExtras.h>
@@ -97,12 +97,12 @@ std::optional<PseudoElementIdentifier> ComputedStyleBase::pseudoElementIdentifie
     return PseudoElementIdentifier { *pseudoElementType(), pseudoElementNameArgument() };
 }
 
-RenderStyle* ComputedStyleBase::getCachedPseudoStyle(const PseudoElementIdentifier& pseudoElementIdentifier) const
+Style::ComputedStyle* ComputedStyleBase::pseudoElementStyle(const PseudoElementIdentifier& pseudoElementIdentifier) const
 {
-    return m_cachedPseudoStyles.get(pseudoElementIdentifier);
+    return m_pseudoElementStyles.get(pseudoElementIdentifier);
 }
 
-RenderStyle* ComputedStyleBase::addCachedPseudoStyle(std::unique_ptr<RenderStyle> pseudo)
+Style::ComputedStyle* ComputedStyleBase::addPseudoElementStyle(std::unique_ptr<Style::ComputedStyle> pseudo)
 {
     if (!pseudo)
         return nullptr;
@@ -110,7 +110,7 @@ RenderStyle* ComputedStyleBase::addCachedPseudoStyle(std::unique_ptr<RenderStyle
     ASSERT(pseudo->pseudoElementType());
 
     auto* result = pseudo.get();
-    m_cachedPseudoStyles.add(*result->pseudoElementIdentifier(), WTF::move(pseudo));
+    m_pseudoElementStyles.add(*result->pseudoElementIdentifier(), WTF::move(pseudo));
     return result;
 }
 
@@ -294,6 +294,21 @@ void ComputedStyleBase::setWordSpacingFromAnimation(WordSpacing&& value)
     }
 }
 
+void ComputedStyleBase::setZoomFromAnimation(Zoom value)
+{
+    // Match StyleBuilderCustom::applyValueZoom: treat zoom: 0 as 1.
+    if (evaluate<float>(value) < Zoom::minEffective)
+        value = Zoom { 1.0f };
+
+    // Replay StyleBuilderCustom::resetUsedZoom: recover parent.usedZoom from (zoom, usedZoom) so setUsedZoom below ends at parent.usedZoom * specifiedZoom.
+    auto currentSpecified = evaluate<float>(m_nonInheritedData->rareData->zoom);
+    auto parentUsedZoom = currentSpecified < Zoom::minEffective ? 1.0f : usedZoom() / currentSpecified;
+    setUsedZoom(clampTo<float>(parentUsedZoom * evaluate<float>(value), Zoom::minEffective, Zoom::maxEffective));
+
+    if (value != m_nonInheritedData->rareData->zoom)
+        m_nonInheritedData.access().rareData.access().zoom = value;
+}
+
 void ComputedStyleBase::synchronizeLetterSpacingWithFontCascade()
 {
     auto& fontCascade = mutableFontCascadeWithoutUpdate();
@@ -430,7 +445,6 @@ void ComputedStyleBase::NonInheritedFlags::dumpDifferences(TextStream& ts, const
     LOG_IF_DIFFERENT(hasExplicitlyInheritedProperties);
     LOG_IF_DIFFERENT(disallowsFastPathInheritance);
 
-    LOG_IF_DIFFERENT(emptyState);
     LOG_IF_DIFFERENT(firstChildState);
     LOG_IF_DIFFERENT(lastChildState);
     LOG_IF_DIFFERENT(isLink);

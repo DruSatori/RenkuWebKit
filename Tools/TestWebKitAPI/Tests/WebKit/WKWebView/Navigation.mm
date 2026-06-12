@@ -841,7 +841,7 @@ TEST(WKNavigation, NavigationActionSPI)
     EXPECT_TRUE([delegate spiCalled]);
 }
 
-static bool navigationComplete;
+static bool navigationTestComplete;
 
 @interface BackForwardDelegate : NSObject<WKNavigationDelegatePrivate>
 @end
@@ -858,7 +858,7 @@ static bool navigationComplete;
 }
 - (void)webView:(WKWebView *)webView didFinishNavigation:(WKNavigation *)navigation
 {
-    navigationComplete = true;
+    navigationTestComplete = true;
 }
 @end
 
@@ -868,10 +868,10 @@ TEST(WKNavigation, WillGoToBackForwardListItem)
     RetainPtr delegate = adoptNS([[BackForwardDelegate alloc] init]);
     [webView setNavigationDelegate:delegate.get()];
     [webView loadRequest:[NSURLRequest requestWithURL:[NSBundle.test_resourcesBundle URLForResource:@"simple" withExtension:@"html"]]];
-    TestWebKitAPI::Util::run(&navigationComplete);
-    navigationComplete = false;
+    TestWebKitAPI::Util::run(&navigationTestComplete);
+    navigationTestComplete = false;
     [webView loadRequest:[NSURLRequest requestWithURL:[NSBundle.test_resourcesBundle URLForResource:@"simple2" withExtension:@"html"]]];
-    TestWebKitAPI::Util::run(&navigationComplete);
+    TestWebKitAPI::Util::run(&navigationTestComplete);
     [webView goBack];
     TestWebKitAPI::Util::run(&isDone);
 }
@@ -908,7 +908,7 @@ static bool didRejectNavigation = false;
 
 - (void)webView:(WKWebView *)webView didFinishNavigation:(WKNavigation *)navigation
 {
-    navigationComplete = true;
+    navigationTestComplete = true;
 }
 @end
 
@@ -936,26 +936,26 @@ static bool didRejectNavigation = false;
 
 - (void)webView:(WKWebView *)webView didFinishNavigation:(WKNavigation *)navigation
 {
-    navigationComplete = true;
+    navigationTestComplete = true;
 }
 @end
 
 TEST(WKNavigation, ShouldGoToBackForwardListItem)
 {
     RetainPtr webView = adoptNS([[WKWebView alloc] init]);
-    navigationComplete = false;
+    navigationTestComplete = false;
     RetainPtr delegate = adoptNS([[BackForwardDelegateWithShouldGo alloc] init]);
     [webView setNavigationDelegate:delegate.get()];
     [webView loadRequest:[NSURLRequest requestWithURL:[NSBundle.test_resourcesBundle URLForResource:@"simple" withExtension:@"html"]]];
-    TestWebKitAPI::Util::run(&navigationComplete);
-    navigationComplete = false;
+    TestWebKitAPI::Util::run(&navigationTestComplete);
+    navigationTestComplete = false;
     [webView loadRequest:[NSURLRequest requestWithURL:[NSBundle.test_resourcesBundle URLForResource:@"simple2" withExtension:@"html"]]];
-    TestWebKitAPI::Util::run(&navigationComplete);
-    navigationComplete = false;
+    TestWebKitAPI::Util::run(&navigationTestComplete);
+    navigationTestComplete = false;
     delegate.get().targetItem = webView.get().backForwardList.backItem;
     delegate.get().allowNavigation = YES;
     [webView goBack];
-    TestWebKitAPI::Util::run(&navigationComplete);
+    TestWebKitAPI::Util::run(&navigationTestComplete);
 
     EXPECT_FALSE(didRejectNavigation);
 
@@ -964,12 +964,12 @@ TEST(WKNavigation, ShouldGoToBackForwardListItem)
     [webView goForward];
     TestWebKitAPI::Util::run(&didRejectNavigation);
 
-    navigationComplete = false;
+    navigationTestComplete = false;
     delegate.get().allowNavigation = YES;
     [webView goForward];
-    TestWebKitAPI::Util::run(&navigationComplete);
+    TestWebKitAPI::Util::run(&navigationTestComplete);
 
-    navigationComplete = false;
+    navigationTestComplete = false;
     didRejectNavigation = false;
 
     RetainPtr delegate2 = adoptNS([[BackForwardDelegateWithShouldGoSPI alloc] init]);
@@ -978,7 +978,7 @@ TEST(WKNavigation, ShouldGoToBackForwardListItem)
     delegate2.get().allowNavigation = YES;
 
     [webView goBack];
-    TestWebKitAPI::Util::run(&navigationComplete);
+    TestWebKitAPI::Util::run(&navigationTestComplete);
 
     EXPECT_FALSE(didRejectNavigation);
 
@@ -1028,7 +1028,7 @@ RetainPtr<WKBackForwardListItem> secondItem;
 }
 - (void)webView:(WKWebView *)webView didFinishNavigation:(WKNavigation *)navigation
 {
-    navigationComplete = true;
+    navigationTestComplete = true;
 }
 @end
 
@@ -1038,10 +1038,10 @@ TEST(WKNavigation, ListItemAddedRemoved)
     RetainPtr delegate = adoptNS([[ListItemDelegate alloc] init]);
     [webView setNavigationDelegate:delegate.get()];
     [webView loadRequest:[NSURLRequest requestWithURL:[NSBundle.test_resourcesBundle URLForResource:@"simple" withExtension:@"html"]]];
-    TestWebKitAPI::Util::run(&navigationComplete);
-    navigationComplete = false;
+    TestWebKitAPI::Util::run(&navigationTestComplete);
+    navigationTestComplete = false;
     [webView loadRequest:[NSURLRequest requestWithURL:[NSBundle.test_resourcesBundle URLForResource:@"simple2" withExtension:@"html"]]];
-    TestWebKitAPI::Util::run(&navigationComplete);
+    TestWebKitAPI::Util::run(&navigationTestComplete);
     [[webView backForwardList] _removeAllItems];
     TestWebKitAPI::Util::run(&isDone);
 }
@@ -2319,6 +2319,103 @@ TEST(WKNavigation, HTTPSOnlyHTTPFallbackContinue)
     }];
     TestWebKitAPI::Util::run(&doneEvaluatingJavaScript);
     EXPECT_WK_STREQ(@"http://site.example/page3", [webView URL].absoluteString);
+}
+
+TEST(WKNavigation, HTTPSOnlyLocalHostIPAddress)
+{
+    using namespace TestWebKitAPI;
+    HTTPServer httpServer({
+        { "/notsecure"_s, { { }, "not secure"_s } },
+    }, HTTPServer::Protocol::Http);
+
+    RetainPtr configuration = adoptNS([WKWebViewConfiguration new]);
+    configuration.get().defaultWebpagePreferences._networkConnectionIntegrityPolicy = _WKWebsiteNetworkConnectionIntegrityPolicyHTTPSOnly;
+    RetainPtr webView = adoptNS([[TestWKWebView alloc] initWithFrame:CGRectZero configuration:configuration.get()]);
+
+    __block int errorCode { 0 };
+    __block bool finishedSuccessfully { false };
+    __block bool failedNavigation { false };
+    __block int loadCount { 0 };
+    RetainPtr delegate = adoptNS([TestNavigationDelegate new]);
+    delegate.get().decidePolicyForNavigationAction = ^(WKNavigationAction *action, void (^completionHandler)(WKNavigationActionPolicy)) {
+        ++loadCount;
+        completionHandler(WKNavigationActionPolicyAllow);
+    };
+
+    delegate.get().didFailProvisionalNavigation = ^(WKWebView *, WKNavigation *, NSError *error) {
+        EXPECT_NOT_NULL(error);
+        errorCode = error.code;
+        failedNavigation = true;
+    };
+
+    delegate.get().didFinishNavigation = ^(WKWebView *, WKNavigation *) {
+        finishedSuccessfully = true;
+    };
+    [webView setNavigationDelegate:delegate.get()];
+    RetainPtr url = makeString("http://localhost:"_s, httpServer.port(), "/notsecure"_s).createNSString();
+    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:url]]];
+
+    EXPECT_NULL([webView _safeBrowsingWarning]);
+    while (![webView _safeBrowsingWarning])
+        TestWebKitAPI::Util::spinRunLoop();
+    EXPECT_NOT_NULL([webView _safeBrowsingWarning]);
+
+    EXPECT_EQ(errorCode, 0);
+    EXPECT_FALSE(finishedSuccessfully);
+    EXPECT_FALSE(failedNavigation);
+
+    EXPECT_WK_STREQ([webView title], "This Connection Is Not Secure");
+    checkTitleAndClick([webView _safeBrowsingWarning].subviews.firstObject.subviews[4], "Continue");
+    Util::run(&finishedSuccessfully);
+
+    EXPECT_EQ(errorCode, 0);
+    EXPECT_FALSE(failedNavigation);
+    EXPECT_EQ(loadCount, 2);
+
+    __block bool doneEvaluatingJavaScript { false };
+    [webView evaluateJavaScript:@"window.location.href" completionHandler:^(id value, NSError *error) {
+        EXPECT_NULL(error);
+        EXPECT_TRUE([value isKindOfClass:[NSString class]]);
+        EXPECT_WK_STREQ(url, (NSString *)value);
+        doneEvaluatingJavaScript = true;
+    }];
+    TestWebKitAPI::Util::run(&doneEvaluatingJavaScript);
+    EXPECT_WK_STREQ(url, [webView URL].absoluteString);
+
+    errorCode  = 0;
+    finishedSuccessfully = false;
+    failedNavigation = false;
+    loadCount = 0;
+
+    url = makeString("http://127.0.0.1:"_s, httpServer.port(), "/notsecure"_s).createNSString();
+    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:url]]];
+
+    EXPECT_NULL([webView _safeBrowsingWarning]);
+    while (![webView _safeBrowsingWarning])
+        TestWebKitAPI::Util::spinRunLoop();
+    EXPECT_NOT_NULL([webView _safeBrowsingWarning]);
+
+    EXPECT_EQ(errorCode, 0);
+    EXPECT_FALSE(finishedSuccessfully);
+    EXPECT_FALSE(failedNavigation);
+
+    EXPECT_WK_STREQ([webView title], "This Connection Is Not Secure");
+    checkTitleAndClick([webView _safeBrowsingWarning].subviews.firstObject.subviews[4], "Continue");
+    Util::run(&finishedSuccessfully);
+
+    EXPECT_EQ(errorCode, 0);
+    EXPECT_FALSE(failedNavigation);
+    EXPECT_EQ(loadCount, 2);
+
+    doneEvaluatingJavaScript = false;
+    [webView evaluateJavaScript:@"window.location.href" completionHandler:^(id value, NSError *error) {
+        EXPECT_NULL(error);
+        EXPECT_TRUE([value isKindOfClass:[NSString class]]);
+        EXPECT_WK_STREQ(url, (NSString *)value);
+        doneEvaluatingJavaScript = true;
+    }];
+    TestWebKitAPI::Util::run(&doneEvaluatingJavaScript);
+    EXPECT_WK_STREQ(url, [webView URL].absoluteString);
 }
 
 TEST(WKNavigation, HTTPSOnlyHTTPFallbackBypassEnabledCertificateError)

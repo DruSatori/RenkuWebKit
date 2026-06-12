@@ -46,8 +46,8 @@
 #include "Page.h"
 #include "RenderAncestorIterator.h"
 #include "RenderObject.h"
-#include "RenderStyle+GettersInlines.h"
 #include "Settings.h"
+#include "StyleComputedStyle+GettersInlines.h"
 
 namespace WebCore {
 
@@ -117,6 +117,8 @@ RefPtr<ImageBuffer> snapshotFrameRectWithClip(LocalFrame& frame, const IntRect& 
         paintBehavior.add(PaintBehavior::DraggableSnapshot);
     if (options.flags.contains(SnapshotFlags::IncludeDocumentMarkers))
         paintBehavior.add(PaintBehavior::IncludeDocumentMarkers);
+    if (options.flags.contains(SnapshotFlags::FastAndLowQualityFilters))
+        paintBehavior.add(PaintBehavior::FastAndLowQualityFilters);
 
     // Other paint behaviors are set by paintContentsForSnapshot.
     frame.view()->setPaintBehavior(paintBehavior);
@@ -183,7 +185,7 @@ RefPtr<ImageBuffer> snapshotNode(LocalFrame& frame, Node& node, SnapshotOptions&
     return snapshotFrameRect(frame, snappedIntRect(node.renderer()->paintingRootRect(topLevelRect)), WTF::move(options));
 }
 
-static bool styleContainsComplexBackground(const RenderStyle& style)
+static bool styleContainsComplexBackground(const Style::ComputedStyle& style)
 {
     return style.blendMode() != BlendMode::Normal
         || Style::hasImageInAnyLayer(style.backgroundLayers())

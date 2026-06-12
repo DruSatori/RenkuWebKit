@@ -21,6 +21,8 @@
 # SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #
 import os
+import stat
+import re
 import shutil
 import socket
 import subprocess
@@ -91,16 +93,6 @@ def _env_var_should_be_forwarded(name):
     return False
 
 
-def _print_prominent_warning(lines):
-    bar = '=' * 78
-    print('', file=sys.stderr)
-    print(bar, file=sys.stderr)
-    for line in lines:
-        print(line, file=sys.stderr)
-    print(bar, file=sys.stderr)
-    print('', file=sys.stderr)
-
-
 def _read_first_line_of(path):
     try:
         with open(path, 'r') as f:
@@ -112,6 +104,21 @@ def _read_first_line_of(path):
 def _read_running_sdk_version():
     # Set by the wkdev-sdk Containerfile (`RUN echo "${WKDEV_SDK_VERSION}" > /etc/wkdev-sdk-version`).
     return _read_first_line_of('/etc/wkdev-sdk-version')
+
+
+def _read_container_name():
+    """Return the podman --name of the current container, or None.
+
+    podman writes /run/.containerenv inside every container it spawns; the
+    `name=` line holds the value passed to `podman run --name`."""
+    try:
+        with open('/run/.containerenv', 'r') as f:
+            for line in f:
+                if line.startswith('name='):
+                    return line.split('=', 1)[1].strip().strip('"') or None
+    except OSError:
+        pass
+    return None
 
 
 def _source_dir():
@@ -126,11 +133,50 @@ def _strip_unix_path_prefix(value):
     if not value:
         return ''
     value = value.strip()
-    prefix = 'unix:path='
-    if value.startswith(prefix):
-        value = value[len(prefix):]
+    # D-Bus address: unix:path=/path,key=val,...
+    if value.startswith('unix:path='):
+        value = value[len('unix:path='):]
+        return value.split(',', 1)[0]
+    # PulseAudio: unix:/path
+    if value.startswith('unix:'):
+        return value[len('unix:'):]
     return value
 
+
+def _get_at_spi_bus_socket_or_dir_and_var(xdg):
+    """Find the AT-SPI bus socket, or the directory containing it."""
+    def _socket_or_none(addr):
+        path = _strip_unix_path_prefix(addr or '')
+        try:
+            return path if path and stat.S_ISSOCK(os.stat(path).st_mode) else None
+        except OSError:
+            return None
+
+    # 1. AT_SPI_BUS_ADDRESS env var has precedence if defined
+    path = _socket_or_none(os.environ.get('AT_SPI_BUS_ADDRESS'))
+    if path:
+        return path, 'AT_SPI_BUS_ADDRESS'
+
+    # 2. Ask the session bus
+    try:
+        out = subprocess.run(
+            ['gdbus', 'call', '--session', '--dest', 'org.a11y.Bus',
+             '--object-path', '/org/a11y/bus', '--method', 'org.a11y.Bus.GetAddress'],
+            capture_output=True, text=True, timeout=5).stdout
+        m = re.match(r"\('(.+)',\)\s*$", out.strip())
+        if m:
+            path = _socket_or_none(m.group(1))
+            if path:
+                return path, None
+    except (FileNotFoundError, subprocess.TimeoutExpired, OSError):
+        pass
+
+    # 3 Fallback to usual directory
+    xdg_dir = os.path.join(xdg, 'at-spi')
+    if os.path.isdir(xdg_dir):
+        return xdg_dir, None
+
+    return None, None
 
 def _translate_host_path_to_container(host_path):
     # The wkdev container bind-mounts the host ${HOME} at /host/home/${USER}.
@@ -203,6 +249,7 @@ def _build_podman_run_args(pinned_version):
     uid = os.getuid()
     gid = os.getgid()
     xdg = _xdg_runtime_dir()
+    share_host_pid_ns = os.environ.get('WEBKIT_CONTAINER_SDK_SHARE_HOST_PID_NAMESPACE', '1') != '0'
 
     args = [
         # Ephemeral: container is removed as soon as the user command exits.
@@ -213,12 +260,9 @@ def _build_podman_run_args(pinned_version):
         # container's full lifetime -- collision-free across concurrent
         # invocations, and `--rm` frees the name when the command exits.
         '--name', '{}-{}'.format(WKDEV_CONTAINER_NAME, os.getpid()),
-        # tini-style PID 1 forwards signals and reaps zombies, so the user
-        # command does not have to play PID 1 itself. `--init` requires the
-        # `catatonit` helper on the host and only works with `crun`, not
-        # `runc`, so pin the runtime here rather than relying on the host
-        # default.
-        '--init',
+        # Pin the OCI runtime so behavior does not vary with the host default
+        # (some distros still ship `runc`). `crun` is also required by
+        # `--init` below when we run with a private PID namespace.
         '--runtime', 'crun',
         '--hostname', _container_hostname(),
         '--userns', 'keep-id',
@@ -247,6 +291,14 @@ def _build_podman_run_args(pinned_version):
         '--mount', 'type=tmpfs,destination=/run/user/{},tmpfs-mode=0700,chown=true'.format(uid),
         '--ipc', 'host',
         '--network', 'host',
+        # PID namespace: share with the host by default so coredumpctl works
+        # end-to-end. The host's systemd-coredump records crashes against the
+        # host PID, so the matching journal entries (bind-mounted in below)
+        # only resolve from inside the container when its PIDs are the host's.
+        # Same goes for gdb/lldb attach and perf against host processes. Opt
+        # out with WEBKIT_CONTAINER_SDK_SHARE_HOST_PID_NAMESPACE=0 to get an
+        # isolated PID namespace instead.
+        '--pid', 'host' if share_host_pid_ns else 'private',
         # Pull only when the tag is not already cached. .wkdev-sdk-version
         # uses immutable tags, so a registry round-trip per host-wrapper
         # invocation would be wasted work; new tags still pull on first use.
@@ -257,6 +309,13 @@ def _build_podman_run_args(pinned_version):
         '--env', 'HOST_HOME=/host/home/{}'.format(user),
         '--env', 'XDG_RUNTIME_DIR=/run/user/{}'.format(uid),
     ]
+    # tini-style PID 1 forwards signals and reaps zombies, so the user command
+    # does not have to play PID 1 itself. `--init` needs the `catatonit` helper
+    # on the host and a private PID namespace -- podman refuses to inject a new
+    # PID 1 when sharing the host's namespace (where PID 1 already exists),
+    # and in that case reparenting to host PID 1 reaps zombies for us anyway.
+    if not share_host_pid_ns:
+        args += ['--init']
     args += _bind_mount(container_home, '/home/{}'.format(user))
     args += _bind_mount(os.path.realpath(os.environ['HOME']), '/host/home/{}'.format(user))
 
@@ -301,16 +360,23 @@ def _build_podman_run_args(pinned_version):
     dbus_session = _strip_unix_path_prefix(os.environ.get('DBUS_SESSION_BUS_ADDRESS')) or os.path.join(xdg, 'bus')
     if os.path.exists(dbus_session):
         args += _bind_mount(dbus_session, dbus_session)
-        args += ['--env', 'DBUS_SESSION_BUS_ADDRESS=unix:path={}'.format(dbus_session)]
+        # If defined keep the same value, because it may contain not only the path but also ",guid" values.
+        if os.environ.get('DBUS_SESSION_BUS_ADDRESS'):
+            args += ['--env', '{}={}'.format('DBUS_SESSION_BUS_ADDRESS', os.environ['DBUS_SESSION_BUS_ADDRESS'])]
+        else:
+            args += ['--env', 'DBUS_SESSION_BUS_ADDRESS=unix:path={}'.format(dbus_session)]
 
     # DBus system
     if os.path.exists('/run/dbus/system_bus_socket'):
         args += _bind_mount('/run/dbus/system_bus_socket', '/run/dbus/system_bus_socket')
 
     # Accessibility (at-spi)
-    at_spi = _strip_unix_path_prefix(os.environ.get('AT_SPI_BUS_ADDRESS')) or os.path.join(xdg, 'at-spi')
-    if os.path.isdir(at_spi):
-        args += _bind_mount(at_spi, at_spi)
+    at_spi_path, at_spi_env_var = _get_at_spi_bus_socket_or_dir_and_var(xdg)
+    if at_spi_path:
+        args += _bind_mount(at_spi_path, at_spi_path)
+        if at_spi_env_var:
+            args += ['--env', '{}={}'.format(at_spi_env_var, os.environ[at_spi_env_var])]
+
 
     # dconf
     dconf_dir = os.path.join(_xdg_config_home(), 'dconf')
@@ -404,14 +470,13 @@ def maybe_enter_webkit_container_sdk(argv=None):
     if os.environ.get('WEBKIT_CONTAINER_SDK') == '1':
         running_version = _read_running_sdk_version()
         if running_version and running_version != pinned_version:
-            _print_prominent_warning([
-                'WARNING: WebKit Container SDK version mismatch.',
-                '         Running container SDK version: {}'.format(running_version),
-                '         Pinned by .wkdev-sdk-version:  {}'.format(pinned_version),
-                '         Re-run any wrapper script (build-webkit, run-webkit-tests, ...)',
-                '         from the host to launch a fresh container at the pinned version.',
-                '         Continuing with the current container.',
-            ])
+            container_name = _read_container_name() or 'wkdev'
+            print(
+                'WARNING: WebKit Container SDK version mismatch ({} running, {} pinned). '
+                'Run `wkdev-update {}` on the host and re-enter to update.'.format(
+                    running_version, pinned_version, container_name),
+                file=sys.stderr,
+            )
         return
 
     # Auto-enter is opt-in: bots and users flip it on via the environment.
@@ -425,12 +490,11 @@ def maybe_enter_webkit_container_sdk(argv=None):
 
     # Host side: podman is the only prerequisite.
     if not shutil.which('podman'):
-        _print_prominent_warning([
-            "WARNING: 'podman' was not found on $PATH.",
-            '         WebKit Container SDK auto-launch is disabled; continuing on the host.',
-            '         Builds and tests may not work correctly outside the SDK.',
-            '         See {}'.format(WEBKIT_CONTAINER_SDK_DOCS_URL),
-        ])
+        print(
+            "WARNING: 'podman' not found on $PATH; WebKit Container SDK auto-launch disabled, "
+            "continuing on the host (see {}).".format(WEBKIT_CONTAINER_SDK_DOCS_URL),
+            file=sys.stderr,
+        )
         return
 
     # Container-internal home is bind-mounted from a host directory that must
@@ -479,7 +543,7 @@ def maybe_use_container_sdk_root_dir():
     if os.environ.get('WEBKIT_CONTAINER_SDK_INSIDE_MOUNT_NAMESPACE') == '1':
         return
 
-    if any(os.environ.get(e) == '1' for e in ('WEBKIT_FLATPAK', 'WEBKIT_JHBUILD')):
+    if os.environ.get('WEBKIT_JHBUILD') == '1':
         return
 
     if os.environ.get('WEBKIT_CONTAINER_SDK') != '1':

@@ -45,7 +45,7 @@ class RenderEmbeddedObject final : public RenderWidget {
     WTF_MAKE_TZONE_ALLOCATED(RenderEmbeddedObject);
     WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(RenderEmbeddedObject);
 public:
-    RenderEmbeddedObject(HTMLFrameOwnerElement&, RenderStyle&&);
+    RenderEmbeddedObject(HTMLFrameOwnerElement&, Style::ComputedStyle&&);
     virtual ~RenderEmbeddedObject();
 
     PluginUnavailabilityReason pluginUnavailabilityReason() const { return m_pluginUnavailabilityReason; };
@@ -96,7 +96,6 @@ private:
     String m_unavailablePluginReplacementText;
     bool m_unavailablePluginIndicatorIsPressed;
     bool m_mouseDownWasInUnavailablePluginIndicator;
-    String m_unavailabilityDescription;
     bool m_hasShadowContent { false };
 };
 

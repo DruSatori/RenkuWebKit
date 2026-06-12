@@ -29,9 +29,9 @@
 
 #include "AuxiliaryBarrierInlines.h"
 #include "Error.h"
-#include "ISO8601.h"
 #include "InstantCore.h"
 #include "IntlObjectInlines.h"
+#include "ISO8601.h"
 #include "JSBigInt.h"
 #include "JSGlobalObject.h"
 #include "JSObjectInlines.h"
@@ -39,9 +39,10 @@
 #include "StructureCreateInlines.h"
 #include "TemporalDuration.h"
 #include "TemporalObject.h"
-#include "TemporalTimeZone.h"
-#include <wtf/text/MakeString.h>
+#include "TemporalZonedDateTime.h"
+#include "TimeZoneICUBridge.h"
 
+#include <wtf/text/MakeString.h>
 namespace JSC {
 
 const ClassInfo TemporalInstant::s_info = { "Object"_s, &Base::s_info, nullptr, nullptr, CREATE_METHOD_TABLE(TemporalInstant) };
@@ -72,7 +73,7 @@ TemporalInstant* TemporalInstant::tryCreateIfValid(JSGlobalObject* globalObject,
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
-    if (!exactTime.isValid()) {
+    if (!exactTime.isValid()) [[unlikely]] {
         throwRangeError(globalObject, scope, makeString(exactTime.asString(), " epoch nanoseconds is outside of supported range for Temporal.Instant"_s));
         return nullptr;
     }
@@ -85,19 +86,31 @@ TemporalInstant* TemporalInstant::tryCreateIfValid(JSGlobalObject* globalObject,
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
-    JSValue epochNanoseconds = value.toBigInt(globalObject);
+    JSValue bigIntValue = value.toBigInt(globalObject);
     RETURN_IF_EXCEPTION(scope, nullptr);
 
+    auto exactTime = bigIntValueToExactTime(globalObject, bigIntValue, "Temporal.Instant"_s);
+    RETURN_IF_EXCEPTION(scope, nullptr);
+    if (!exactTime)
+        return nullptr;
+    return create(vm, structure ? structure : globalObject->instantStructure(), *exactTime);
+}
+
+std::optional<ISO8601::ExactTime> bigIntValueToExactTime(JSGlobalObject* globalObject, JSValue bigIntValue, ASCIILiteral typeName)
+{
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+
 #if USE(BIGINT32)
-    if (epochNanoseconds.isBigInt32()) {
-        int32_t total = epochNanoseconds.bigInt32AsInt32();
-        ISO8601::ExactTime exactTime { total };
+    if (bigIntValue.isBigInt32()) {
+        // BigInt32 values (≤ 2^30) are always within the valid epoch-ns range.
+        ISO8601::ExactTime exactTime { Int128 { bigIntValue.bigInt32AsInt32() } };
         ASSERT(exactTime.isValid());
-        return create(vm, structure ? structure : globalObject->instantStructure(), exactTime);
+        return exactTime;
     }
 #endif
 
-    JSBigInt* bigint = asHeapBigInt(epochNanoseconds);
+    JSBigInt* bigint = asHeapBigInt(bigIntValue);
     bool bigIntTooLong = false;
     Int128 total;
     if constexpr (sizeof(JSBigInt::Digit) == 4) {
@@ -108,8 +121,7 @@ TemporalInstant* TemporalInstant::tryCreateIfValid(JSGlobalObject* globalObject,
         bigIntTooLong = bigint->length() > 3;
     } else {
         ASSERT(sizeof(JSBigInt::Digit) == 8);
-        // Handle maxint128 < abs(bigint) <= maxuint128 explicitly, otherwise
-        // the int128 arithmetic below is undefined
+        // Guard: abs(bigint) in (2^127, 2^128] would overflow Int128 arithmetic.
         if (bigint->length() > 1 && (bigint->digit(1) & 0x8000'0000'0000'0000)) {
             total = 0;
             bigIntTooLong = true;
@@ -125,15 +137,13 @@ TemporalInstant* TemporalInstant::tryCreateIfValid(JSGlobalObject* globalObject,
     if (bigIntTooLong || !exactTime.isValid()) {
         String argAsString = bigint->toString(globalObject, 10);
         if (scope.exception()) {
-            TRY_CLEAR_EXCEPTION(scope, nullptr);
+            TRY_CLEAR_EXCEPTION(scope, std::nullopt);
             argAsString = "The given number of"_s;
         }
-
-        throwRangeError(globalObject, scope, makeString(ellipsizeAt(100, argAsString), " epoch nanoseconds is outside of the supported range for Temporal.Instant"_s));
-        return nullptr;
+        throwRangeError(globalObject, scope, makeString(ellipsizeAt(100, argAsString), " epoch nanoseconds is outside of the supported range for "_s, typeName));
+        return std::nullopt;
     }
-
-    return create(vm, structure ? structure : globalObject->instantStructure(), exactTime);
+    return exactTime;
 }
 
 // ToTemporalInstant ( item )
@@ -143,27 +153,32 @@ TemporalInstant* TemporalInstant::toInstant(JSGlobalObject* globalObject, JSValu
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
-    if (!itemValue.isObject() && !itemValue.isString()) {
+    // Step 1: If item is not an Object and not a String, throw TypeError.
+    if (!itemValue.isObject() && !itemValue.isString()) [[unlikely]] {
         throwTypeError(globalObject, scope, "can only convert to Instant from object or string values"_s);
         return nullptr;
     }
 
+    // Step 2: If item has [[InitializedTemporalInstant]], return item.
     if (itemValue.inherits<TemporalInstant>())
         return uncheckedDowncast<TemporalInstant>(itemValue);
 
-    // FIXME: when Temporal.ZonedDateTime lands
-    // if (itemValue.inherits<TemporalZonedDateTime>())
-    //    return TemporalInstant::create(vm, globalObject->instantStructure(), uncheckedDowncast<TemporalZonedDateTime>(itemValue)->epochTime());
+    // Step 3: If item has [[InitializedTemporalZonedDateTime]], return CreateTemporalInstant(item.[[EpochNanoseconds]]).
+    if (itemValue.inherits<TemporalZonedDateTime>())
+        return TemporalInstant::create(vm, globalObject->instantStructure(), uncheckedDowncast<TemporalZonedDateTime>(itemValue)->exactTime());
 
+    // Step 4: Let string be ? ToString(item).
     String string = itemValue.toWTFString(globalObject);
     RETURN_IF_EXCEPTION(scope, nullptr);
 
+    // Step 5: Let epochNanoseconds be ? ParseTemporalInstantString(string).
     auto parsedExactTime = ISO8601::parseInstant(string);
-    if (!parsedExactTime) {
+    if (!parsedExactTime) [[unlikely]] {
         throwRangeError(globalObject, scope, makeString("'"_s, ellipsizeAt(100, string), "' is not a valid Temporal.Instant string"_s));
         return nullptr;
     }
 
+    // Step 6: Return ? CreateTemporalInstant(epochNanoseconds).
     RELEASE_AND_RETURN(scope, tryCreateIfValid(globalObject, parsedExactTime.value()));
 }
 
@@ -173,11 +188,13 @@ TemporalInstant* TemporalInstant::from(JSGlobalObject* globalObject, JSValue ite
 {
     VM& vm = globalObject->vm();
 
+    // Step 1: If item has [[InitializedTemporalInstant]], return CreateTemporalInstant(item.[[EpochNanoseconds]]).
     if (itemValue.inherits<TemporalInstant>()) {
         ISO8601::ExactTime exactTime = uncheckedDowncast<TemporalInstant>(itemValue)->exactTime();
         return TemporalInstant::create(vm, globalObject->instantStructure(), exactTime);
     }
 
+    // Step 2: Return ? ToTemporalInstant(item).
     return toInstant(globalObject, itemValue);
 }
 
@@ -188,15 +205,17 @@ TemporalInstant* TemporalInstant::fromEpochMilliseconds(JSGlobalObject* globalOb
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
+    // Step 1: Let epochMilliseconds be ? ToNumber(epochMilliseconds).
     double epochMilliseconds = epochMillisecondsValue.toNumber(globalObject);
     RETURN_IF_EXCEPTION(scope, nullptr);
 
-    // NumberToBigInt step 1
-    if (!isInteger(epochMilliseconds)) {
+    // Step 2: If IsIntegralNumber(epochMilliseconds) is false, throw RangeError.
+    if (!isInteger(epochMilliseconds)) [[unlikely]] {
         throwRangeError(globalObject, scope, makeString(epochMilliseconds, " is not a valid integer number of epoch milliseconds"_s));
         return nullptr;
     }
 
+    // Steps 3-4: Let epochNanoseconds = epochMilliseconds × 10^6; return ? CreateTemporalInstant(epochNanoseconds).
     ISO8601::ExactTime exactTime = ISO8601::ExactTime::fromEpochMilliseconds(epochMilliseconds);
     RELEASE_AND_RETURN(scope, tryCreateIfValid(globalObject, exactTime));
 }
@@ -205,6 +224,7 @@ TemporalInstant* TemporalInstant::fromEpochMilliseconds(JSGlobalObject* globalOb
 // https://tc39.es/proposal-temporal/#sec-temporal.instant.fromepochnanoseconds
 TemporalInstant* TemporalInstant::fromEpochNanoseconds(JSGlobalObject* globalObject, JSValue epochNanosecondsValue)
 {
+    // Step 1: Return ? CreateTemporalInstant(? ToBigInt(epochNanoseconds)).
     return tryCreateIfValid(globalObject, epochNanosecondsValue);
 }
 
@@ -215,12 +235,15 @@ JSValue TemporalInstant::compare(JSGlobalObject* globalObject, JSValue oneValue,
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
+    // Step 1: Set one = ? ToTemporalInstant(one).
     TemporalInstant* one = toInstant(globalObject, oneValue);
     RETURN_IF_EXCEPTION(scope, { });
 
+    // Step 2: Set two = ? ToTemporalInstant(two).
     TemporalInstant* two = toInstant(globalObject, twoValue);
     RETURN_IF_EXCEPTION(scope, { });
 
+    // Step 3: Return CompareEpochNanoseconds(one.[[EpochNanoseconds]], two.[[EpochNanoseconds]]).
     if (one->exactTime() > two->exactTime())
         return jsNumber(1);
     if (one->exactTime() < two->exactTime())
@@ -231,73 +254,92 @@ JSValue TemporalInstant::compare(JSGlobalObject* globalObject, JSValue oneValue,
 // https://tc39.es/proposal-temporal/#sec-temporal-differencetemporalinstant
 ISO8601::Duration TemporalInstant::difference(JSGlobalObject* globalObject, TemporalInstant* other, JSValue optionsValue) const
 {
-    // https://tc39.es/proposal-temporal/#sec-temporal.instant.prototype.since
-    // https://tc39.es/proposal-temporal/#sec-temporal.instant.prototype.until
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
+    // Steps 1-2: RequireInternalSlot + ToTemporalInstant done by caller (until/since prototype functions).
+    // Step 3: GetDifferenceSettings.
     auto [smallestUnit, largestUnit, roundingMode, increment] = extractDifferenceOptions(globalObject, optionsValue, UnitGroup::Time, TemporalUnit::Nanosecond, TemporalUnit::Second);
     RETURN_IF_EXCEPTION(scope, { });
 
+    // Step 4: DifferenceInstant + RoundRelativeDuration.
     ISO8601::InternalDuration internalDuration = exactTime().difference(globalObject, other->exactTime(), increment, smallestUnit, roundingMode);
     RETURN_IF_EXCEPTION(scope, { });
-    return TemporalDuration::temporalDurationFromInternal(internalDuration, largestUnit);
+
+    // Step 5: Return CreateTemporalDuration from the balanced result.
+    auto durResult = TemporalCore::temporalDurationFromInternal(internalDuration, largestUnit);
+    if (!durResult) [[unlikely]] {
+        throwTemporalError(globalObject, scope, durResult.error());
+        return { };
+    }
+    return *durResult;
 }
 
-// Must return a double because the maximum increment for nanoseconds
-// does not fit in an int32_t
-static constexpr double NODELETE maximumIncrement(TemporalUnit u) { return TemporalCore::maximumInstantIncrement(u); }
-
+// https://tc39.es/proposal-temporal/#sec-temporal.instant.prototype.round
 ISO8601::ExactTime TemporalInstant::round(JSGlobalObject* globalObject, JSValue optionsValue) const
 {
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
+    // Steps 1-2: branding check done by the caller (temporalInstantPrototypeFuncRound).
+
+    // Step 3: If roundTo is undefined, throw a TypeError exception.
+    if (optionsValue.isUndefined()) [[unlikely]] {
+        throwTypeError(globalObject, scope, "Temporal.Instant.prototype.round requires a roundTo option"_s);
+        return { };
+    }
+
     JSObject* options = nullptr;
     std::optional<TemporalUnit> smallest;
+
     if (optionsValue.isString()) {
+        // Step 4: Let paramString be roundTo. Set roundTo to OrdinaryObjectCreate(null).
+        //         Perform ! CreateDataPropertyOrThrow(roundTo, "smallestUnit", paramString).
+        // NOTE: We skip the object wrapper and parse the unit directly as an optimisation.
         auto string = optionsValue.toWTFString(globalObject);
         RETURN_IF_EXCEPTION(scope, { });
-
         smallest = temporalUnitType(string);
         if (!smallest) [[unlikely]] {
             throwRangeError(globalObject, scope, "smallestUnit is an invalid Temporal unit"_s);
             return { };
         }
-
-        if (smallest.value() <= TemporalUnit::Day) [[unlikely]] {
-            throwRangeError(globalObject, scope, "smallestUnit is a disallowed unit"_s);
-            return { };
-        }
     } else {
+        // Step 5: Set roundTo to ? GetOptionsObject(roundTo).
         options = intlGetOptionsObject(globalObject, optionsValue);
         RETURN_IF_EXCEPTION(scope, { });
     }
 
+    // Step 6: NOTE: The following steps read options in alphabetical order.
+    // Step 7: Let roundingIncrement be ? GetRoundingIncrementOption(roundTo).
     double roundingIncrement = temporalRoundingIncrement(globalObject, options);
     RETURN_IF_EXCEPTION(scope, { });
+    // Step 8: Let roundingMode be ? GetRoundingModeOption(roundTo, ~half-expand~).
     RoundingMode roundingMode = temporalRoundingMode(globalObject, options, RoundingMode::HalfExpand);
     RETURN_IF_EXCEPTION(scope, { });
 
     if (!smallest) {
-        auto smallestUnitMaybeAuto = getTemporalUnitValuedOption(globalObject, options, vm.propertyNames->smallestUnit);
-        ASSERT(std::holds_alternative<std::optional<TemporalUnit>>(smallestUnitMaybeAuto));
+        // Step 9: Let smallestUnit be ? GetTemporalUnitValuedOption(roundTo, "smallestUnit", ~required~).
+        auto smallestUnitMaybeAuto = temporalUnitValued(globalObject, options, vm.propertyNames->smallestUnit, TemporalUnitDefault::Required);
+        RETURN_IF_EXCEPTION(scope, { });
+        // Step 10: Perform ? ValidateTemporalUnitValue(smallestUnit, ~time~).
+        validateTemporalUnitValue(globalObject, smallestUnitMaybeAuto, UnitGroup::Time, AllowedUnit::None, "smallestUnit"_s);
+        RETURN_IF_EXCEPTION(scope, { });
         smallest = std::get<std::optional<TemporalUnit>>(smallestUnitMaybeAuto);
+    } else {
+        // Step 10 (string path): Perform ? ValidateTemporalUnitValue(smallestUnit, ~time~).
+        validateTemporalUnitValue(globalObject, smallest.value(), UnitGroup::Time, AllowedUnit::None, "smallestUnit"_s);
         RETURN_IF_EXCEPTION(scope, { });
     }
 
-    if (!smallest) [[unlikely]] {
-        throwRangeError(globalObject, scope, "Cannot round without a smallestUnit option"_s);
-        return { };
-    }
-
     TemporalUnit smallestUnit = smallest.value();
-    validateTemporalUnitValue(globalObject, smallestUnit, UnitGroup::Time, AllowedUnit::None, "smallestUnit"_s);
+
+    // Steps 11-16: Let maximum be the per-unit maximum rounding increment.
+    // Step 17: Perform ? ValidateTemporalRoundingIncrement(roundingIncrement, maximum, true).
+    validateTemporalRoundingIncrement(globalObject, roundingIncrement, TemporalCore::maximumInstantIncrement(smallestUnit), Inclusivity::Inclusive);
     RETURN_IF_EXCEPTION(scope, { });
 
-    validateTemporalRoundingIncrement(globalObject, roundingIncrement, maximumIncrement(smallestUnit), Inclusivity::Inclusive);
-    RETURN_IF_EXCEPTION(scope, { });
-
+    // Step 18: Let roundedNs be RoundTemporalInstant(instant.[[EpochNanoseconds]], roundingIncrement, smallestUnit, roundingMode).
+    // Step 19: Return ! CreateTemporalInstant(roundedNs).
     RELEASE_AND_RETURN(scope, exactTime().round(globalObject, roundingIncrement, smallestUnit, roundingMode));
 }
 
@@ -308,88 +350,87 @@ String TemporalInstant::toString(JSGlobalObject* globalObject, JSValue optionsVa
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
+    // Steps 1-2: branding check done by the caller (temporalInstantPrototypeFuncToString).
+
+    // Step 3: Let resolvedOptions be ? GetOptionsObject(options).
     JSObject* options = intlGetOptionsObject(globalObject, optionsValue);
     RETURN_IF_EXCEPTION(scope, { });
 
     if (!options)
         return toString();
 
-    JSObject* timeZone = nullptr;
-    JSValue timeZoneValue = options->get(globalObject, vm.propertyNames->timeZone);
-    RETURN_IF_EXCEPTION(scope, { });
-    if (!timeZoneValue.isUndefined()) {
-        timeZone = TemporalTimeZone::from(globalObject, timeZoneValue);
-        RETURN_IF_EXCEPTION(scope, { });
-    }
-
-    PrecisionData data = secondsStringPrecision(globalObject, options);
+    // Step 4: NOTE: The following steps read options and perform independent validation
+    //         in alphabetical order.
+    // Step 5: Let digits be ? GetTemporalFractionalSecondDigitsOption(resolvedOptions).
+    auto digits = temporalFractionalSecondDigits(globalObject, options);
     RETURN_IF_EXCEPTION(scope, { });
 
+    // Step 6: Let roundingMode be ? GetRoundingModeOption(resolvedOptions, ~trunc~).
     RoundingMode roundingMode = temporalRoundingMode(globalObject, options, RoundingMode::Trunc);
     RETURN_IF_EXCEPTION(scope, { });
 
-    // No need to make a new object if we were given explicit defaults.
-    if (std::get<0>(data.precision) == Precision::Auto && roundingMode == RoundingMode::Trunc)
-        return toString(timeZone);
-
-    auto newExactTime = exactTime().round(globalObject, data.increment, data.unit, roundingMode);
+    // Step 7: Let smallestUnit be ? GetTemporalUnitValuedOption(resolvedOptions, "smallestUnit", ~unset~).
+    auto smallestUnitResult = temporalUnitValued(globalObject, options, vm.propertyNames->smallestUnit);
     RETURN_IF_EXCEPTION(scope, { });
 
-    // FIXME: Missing, relies on TimeZone:
-    // 1. Let roundedInstant be ! CreateTemporalInstant(roundedNs).
-    // ...
-    // 1. If _outputTimeZone_ is *undefined*, then
-    //   1. Set _outputTimeZone_ to ! CreateTemporalTimeZone(*"UTC"*).
-    // 1. Let _isoCalendar_ be ! GetISO8601Calendar().
-    // 1. Let _dateTime_ be ? BuiltinTimeZoneGetPlainDateTimeFor(_outputTimeZone_, _instant_, _isoCalendar_).
-    JSObject* outputTimeZone = timeZone;
-    if (outputTimeZone) {
-        throwVMError(globalObject, scope, "FIXME: Temporal.Instant.toString({timeZone}) not implemented yet"_s);
+    // Step 8: Let timeZone be ? Get(resolvedOptions, "timeZone").
+    JSValue timeZoneValue = options->get(globalObject, vm.propertyNames->timeZone);
+    RETURN_IF_EXCEPTION(scope, { });
+
+    // Step 9: Perform ? ValidateTemporalUnitValue(smallestUnit, ~time~).
+    validateTemporalUnitValue(globalObject, smallestUnitResult, UnitGroup::Time, AllowedUnit::None, "smallestUnit"_s);
+    RETURN_IF_EXCEPTION(scope, { });
+    auto smallestUnit = std::get<std::optional<TemporalUnit>>(smallestUnitResult);
+    // Step 10: If smallestUnit is ~hour~, throw a RangeError exception.
+    if (smallestUnit == TemporalUnit::Hour) [[unlikely]] {
+        throwRangeError(globalObject, scope, "smallestUnit cannot be \"hour\" for Instant.toString"_s);
         return { };
     }
 
-    return toString(newExactTime, timeZone, data);
-}
-
-// TemporalInstantToString ( instant, timeZone, precision )
-// https://tc39.es/proposal-temporal/#sec-temporal-temporalinstanttostring
-String TemporalInstant::toString(ISO8601::ExactTime exactTime, JSObject* timeZone, PrecisionData precision)
-{
-    // We want to round down the epoch milliseconds so that we can add
-    // the microseconds and nanoseconds back in -- hence the call to
-    // floorEpochMilliseconds().
-    GregorianDateTime gregorianDateTime { static_cast<double>(exactTime.floorEpochMilliseconds()), LocalTimeOffset { } };
-    StringBuilder builder;
-
-    // If the year is outside the bounds of 0 and 9999 inclusive we want to
-    // use the extended year format (PadISOYear).
-    unsigned yearLength = 4;
-    if (gregorianDateTime.year() > 9999 || gregorianDateTime.year() < 0) {
-        builder.append(gregorianDateTime.year() < 0 ? '-' : '+');
-        yearLength = 6;
+    // Step 11: If timeZone is not undefined, set timeZone to ? ToTemporalTimeZoneIdentifier(timeZone).
+    std::optional<TimeZone> timeZone;
+    if (!timeZoneValue.isUndefined()) {
+        auto tzRecord = toTemporalTimeZoneIdentifier(globalObject, timeZoneValue);
+        RETURN_IF_EXCEPTION(scope, { });
+        ASSERT(tzRecord);
+        timeZone = tzRecord->timeZone;
     }
 
-    builder.append(makeString(pad('0', yearLength, std::abs(gregorianDateTime.year())),
-        '-', pad('0', 2, gregorianDateTime.month() + 1),
-        '-', pad('0', 2, gregorianDateTime.monthDay()),
-        'T', pad('0', 2, gregorianDateTime.hour()),
-        ':', pad('0', 2, gregorianDateTime.minute())));
+    // Step 12: Let precision be ToSecondsStringPrecisionRecord(smallestUnit, digits).
+    auto data = toSecondsStringPrecisionRecord(smallestUnit, digits);
 
-    static constexpr int nsPerSecond { 1'000'000'000 };
-    int fraction { exactTime.nanosecondsFraction() };
-    if (fraction < 0)
-        fraction += nsPerSecond;
+    // Steps 13-15: RoundTemporalInstant + CreateTemporalInstant + TemporalInstantToString.
+    // Precision::Auto means increment=1 ns — a no-op for any mode; skip steps 13-14.
+    if (std::get<0>(data.precision) == Precision::Auto) {
+        std::optional<int64_t> offsetNs;
+        if (timeZone) {
+            auto offsetResult = TemporalCore::getOffsetNanosecondsFor(*timeZone, exactTime());
+            if (!offsetResult) [[unlikely]] {
+                throwRangeError(globalObject, scope, offsetResult.error().message);
+                return { };
+            }
+            offsetNs = *offsetResult;
+        }
+        return TemporalCore::instantToString(exactTime(), offsetNs, data);
+    }
 
-    formatSecondsStringPart(builder, gregorianDateTime.second(), fraction, precision);
+    // Step 13: Let roundedNs be RoundTemporalInstant(instant.[[EpochNanoseconds]], precision.[[Increment]], precision.[[Unit]], roundingMode).
+    auto newExactTime = exactTime().round(globalObject, data.increment, data.unit, roundingMode);
+    RETURN_IF_EXCEPTION(scope, { });
 
+    // Step 14: Let roundedInstant be ! CreateTemporalInstant(roundedNs).
+    // Step 15: Return TemporalInstantToString(roundedInstant, timeZone, precision.[[Precision]]).
+    // Pass newExactTime directly — elides the CreateTemporalInstant allocation.
+    std::optional<int64_t> outputOffsetNs;
     if (timeZone) {
-        // FIXME: Missing, relies on TimeZone:
-        //   1. Let _timeZoneString_ be ? BuiltinTimeZoneGetOffsetStringFor(_timeZone_, _instant_).
-        builder.append('Z');
-    } else
-        builder.append('Z');
-
-    return builder.toString();
+        auto offsetResult = TemporalCore::getOffsetNanosecondsFor(*timeZone, newExactTime);
+        if (!offsetResult) [[unlikely]] {
+            throwRangeError(globalObject, scope, offsetResult.error().message);
+            return { };
+        }
+        outputOffsetNs = *offsetResult;
+    }
+    return TemporalCore::instantToString(newExactTime, outputOffsetNs, data);
 }
 
 } // namespace JSC

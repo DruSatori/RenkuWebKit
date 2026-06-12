@@ -211,6 +211,7 @@ private:
     void modelDidChange();
     void createModelPlayer();
     void deleteModelPlayer();
+    void deletePendingModelPlayer();
     void unloadModelPlayer(bool onSuspend);
     void reloadModelPlayer();
     void startLoadModelTimer();
@@ -236,8 +237,8 @@ private:
     void collectPresentationalHintsForAttribute(const QualifiedName&, const AtomString&, MutableStyleProperties&) final;
 
     // Rendering overrides.
-    RenderPtr<RenderElement> createElementRenderer(RenderStyle&&, const RenderTreePosition&) final;
-    bool isReplaced(const RenderStyle* = nullptr) const final { return true; }
+    RenderPtr<RenderElement> createElementRenderer(Style::ComputedStyle&&, const RenderTreePosition&) final;
+    bool isReplaced(const Style::ComputedStyle* = nullptr) const final { return true; }
     void didAttachRenderers() final;
     void willDetachRenderers() final;
 
@@ -344,6 +345,7 @@ private:
 #endif
 
     RefPtr<ModelPlayer> m_modelPlayer;
+    RefPtr<ModelPlayer> m_pendingModelPlayer;
     EventLoopTimerHandle m_loadModelTimer;
 
 #if ENABLE(MODEL_ELEMENT_ENTITY_TRANSFORM)

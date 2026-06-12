@@ -168,12 +168,12 @@ DOMHighResTimeStamp Performance::timeOrigin() const
 
 ReducedResolutionSeconds Performance::nowInReducedResolutionSeconds() const
 {
-    return ReducedResolutionSeconds::fromSeconds((MonotonicTime::now() - m_timeOrigin).reduceTimeResolution(timePrecision));
+    return reduceTimeResolution(MonotonicTime::now() - m_timeOrigin);
 }
 
-Seconds Performance::reduceTimeResolution(Seconds seconds)
+ReducedResolutionSeconds Performance::reduceTimeResolution(Seconds seconds)
 {
-    return seconds.reduceTimeResolution(timePrecision);
+    return ReducedResolutionSeconds::reduce(seconds, timePrecision);
 }
 
 void Performance::allowHighPrecisionTime()
@@ -186,9 +186,14 @@ Seconds Performance::timeResolution()
     return timePrecision;
 }
 
-Seconds Performance::relativeTimeFromTimeOriginInReducedResolutionSeconds(MonotonicTime timestamp) const
+ReducedResolutionSeconds Performance::relativeTimeFromTimeOriginInReducedResolutionSeconds(MonotonicTime timestamp) const
 {
     return reduceTimeResolution(timestamp - m_timeOrigin);
+}
+
+MonotonicTime Performance::monotonicTimeFromOriginRelative(Seconds offset) const
+{
+    return m_timeOrigin + offset;
 }
 
 DOMHighResTimeStamp Performance::relativeTimeFromTimeOriginInReducedResolution(MonotonicTime timestamp) const

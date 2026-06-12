@@ -28,6 +28,7 @@
 #include "CSSCalcSymbolTable.h"
 #include "CSSCanvasValue.h"
 #include "CSSColor.h"
+#include "CSSColorImageValue.h"
 #include "CSSCrossfadeValue.h"
 #include "CSSCursorImageValue.h"
 #include "CSSFilterImageValue.h"
@@ -35,6 +36,7 @@
 #include "CSSImageSetOptionValue.h"
 #include "CSSImageSetValue.h"
 #include "CSSImageValue.h"
+#include "CSSLightDarkImageValue.h"
 #include "CSSNamedImageValue.h"
 #include "CSSPaintImageValue.h"
 #include "CSSParserContext.h"
@@ -387,12 +389,12 @@ template<CSSValueID Name> static RefPtr<CSSValue> consumePrefixedLinearGradient(
     //
     // see https://www.w3.org/TR/2011/WD-css3-images-20110217/#linear-gradients.
 
-    static constexpr SortedArrayMap verticalMap { std::to_array<std::pair<CSSValueID, CSS::Vertical>>({
+    static constexpr SortedArrayMap verticalMap { WTF::toArray<std::pair<CSSValueID, CSS::Vertical>>({
         { CSSValueTop, CSS::Vertical { CSS::Keyword::Top { } } },
         { CSSValueBottom, CSS::Vertical { CSS::Keyword::Bottom { } } },
     }) };
 
-    static constexpr SortedArrayMap horizontalMap { std::to_array<std::pair<CSSValueID, CSS::Horizontal>>({
+    static constexpr SortedArrayMap horizontalMap { WTF::toArray<std::pair<CSSValueID, CSS::Horizontal>>({
         { CSSValueLeft, CSS::Horizontal { CSS::Keyword::Left { } } },
         { CSSValueRight, CSS::Horizontal { CSS::Keyword::Right { } } },
     }) };
@@ -475,12 +477,12 @@ template<CSSValueID Name> static RefPtr<CSSValue> consumePrefixedRadialGradient(
     //
     // see https://www.w3.org/TR/2011/WD-css3-images-20110217/#radial-gradients.
 
-    static constexpr SortedArrayMap shapeMap { std::to_array<std::pair<CSSValueID, ShapeKeyword>>({
+    static constexpr SortedArrayMap shapeMap { WTF::toArray<std::pair<CSSValueID, ShapeKeyword>>({
         { CSSValueCircle, ShapeKeyword::Circle },
         { CSSValueEllipse, ShapeKeyword::Ellipse },
     }) };
 
-    static constexpr SortedArrayMap extentMap { std::to_array<std::pair<CSSValueID, CSS::PrefixedRadialGradient::Extent>>({
+    static constexpr SortedArrayMap extentMap { WTF::toArray<std::pair<CSSValueID, CSS::PrefixedRadialGradient::Extent>>({
         { CSSValueContain, CSS::PrefixedRadialGradient::Extent { CSS::Keyword::Contain { } } },
         { CSSValueCover, CSS::PrefixedRadialGradient::Extent { CSS::Keyword::Cover { } } },
         { CSSValueClosestSide, CSS::PrefixedRadialGradient::Extent { CSS::Keyword::ClosestSide { } } },
@@ -599,12 +601,12 @@ template<CSSValueID Name> static RefPtr<CSSValue> consumeLinearGradient(CSSParse
     //   <color-stop-list>
     // )
 
-    static constexpr SortedArrayMap verticalMap { std::to_array<std::pair<CSSValueID, CSS::Vertical>>({
+    static constexpr SortedArrayMap verticalMap { WTF::toArray<std::pair<CSSValueID, CSS::Vertical>>({
         { CSSValueTop, CSS::Vertical { CSS::Keyword::Top { } } },
         { CSSValueBottom, CSS::Vertical { CSS::Keyword::Bottom { } } },
     }) };
 
-    static constexpr SortedArrayMap horizontalMap { std::to_array<std::pair<CSSValueID, CSS::Horizontal>>({
+    static constexpr SortedArrayMap horizontalMap { WTF::toArray<std::pair<CSSValueID, CSS::Horizontal>>({
         { CSSValueLeft, CSS::Horizontal { CSS::Keyword::Left { } } },
         { CSSValueRight, CSS::Horizontal { CSS::Keyword::Right { } } },
     }) };
@@ -703,12 +705,12 @@ template<CSSValueID Name> static RefPtr<CSSValue> consumeRadialGradient(CSSParse
     //   <color-stop-list>
     // )
 
-    static constexpr SortedArrayMap shapeMap { std::to_array<std::pair<CSSValueID, ShapeKeyword>>({
+    static constexpr SortedArrayMap shapeMap { WTF::toArray<std::pair<CSSValueID, ShapeKeyword>>({
         { CSSValueCircle, ShapeKeyword::Circle },
         { CSSValueEllipse, ShapeKeyword::Ellipse },
     }) };
 
-    static constexpr SortedArrayMap extentMap { std::to_array<std::pair<CSSValueID, CSS::RadialGradient::Extent>>({
+    static constexpr SortedArrayMap extentMap { WTF::toArray<std::pair<CSSValueID, CSS::RadialGradient::Extent>>({
         { CSSValueClosestSide, CSS::RadialGradient::Extent { CSS::Keyword::ClosestSide { } } },
         { CSSValueClosestCorner, CSS::RadialGradient::Extent { CSS::Keyword::ClosestCorner { } } },
         { CSSValueFarthestSide, CSS::RadialGradient::Extent { CSS::Keyword::FarthestSide { } } },
@@ -1020,6 +1022,31 @@ static RefPtr<CSSValue> consumeWebkitNamedImage(CSSParserTokenRange& args)
     return CSSNamedImageValue::create(CSS::CustomIdent { args.consumeIncludingWhitespace().value().toAtomString() });
 }
 
+// MARK: <image()>
+// https://drafts.csswg.org/css-images-4/#funcdef-image
+
+static RefPtr<CSSValue> consumeColorImage(CSSParserTokenRange& args, CSS::PropertyParserState& state)
+{
+    auto color = consumeUnresolvedColor(args, state);
+    if (!color)
+        return nullptr;
+    return CSSColorImageValue::create(WTF::move(*color));
+}
+
+// MARK: light-dark() for images
+// https://drafts.csswg.org/css-color-5/#light-dark
+
+static RefPtr<CSSValue> consumeLightDarkImage(CSSParserTokenRange& args, CSS::PropertyParserState& state, OptionSet<AllowedImageType> allowedImageTypes)
+{
+    auto lightValueOrNone = consumeImageOrNone(args, state, allowedImageTypes);
+    if (!lightValueOrNone || !consumeCommaIncludingWhitespace(args))
+        return nullptr;
+    auto darkValueOrNone = consumeImageOrNone(args, state, allowedImageTypes);
+    if (!darkValueOrNone)
+        return nullptr;
+    return CSSLightDarkImageValue::create(lightValueOrNone.releaseNonNull(), darkValueOrNone.releaseNonNull());
+}
+
 // MARK: <filter()>
 
 static RefPtr<CSSValue> consumeFilterImage(CSSParserTokenRange& args, CSS::PropertyParserState& state)
@@ -1169,11 +1196,9 @@ RefPtr<CSSValue> consumeImage(CSSParserTokenRange& range, CSS::PropertyParserSta
     }
 
     if (range.peek().type() == FunctionToken) {
-        auto consumeGeneratedImage = [&](auto consumer) -> RefPtr<CSSValue> {
-            if (!allowedImageTypes.contains(AllowedImageType::GeneratedImage))
-                return nullptr;
-            CSSParserTokenRange rangeCopy = range;
-            CSSParserTokenRange args = consumeFunction(rangeCopy);
+        auto consumeImageFunction = [&](auto consumer) -> RefPtr<CSSValue> {
+            auto rangeCopy = range;
+            auto args = consumeFunction(rangeCopy);
             RefPtr result = consumer(args);
             if (!result || !args.atEnd())
                 return nullptr;
@@ -1181,16 +1206,16 @@ RefPtr<CSSValue> consumeImage(CSSParserTokenRange& range, CSS::PropertyParserSta
             return result;
         };
 
+        auto consumeGeneratedImage = [&](auto consumer) -> RefPtr<CSSValue> {
+            if (!allowedImageTypes.contains(AllowedImageType::GeneratedImage))
+                return nullptr;
+            return consumeImageFunction(consumer);
+        };
+
         auto consumeImageSetImage = [&](auto consumer) -> RefPtr<CSSValue> {
             if (!allowedImageTypes.contains(AllowedImageType::ImageSet))
                 return nullptr;
-            CSSParserTokenRange rangeCopy = range;
-            CSSParserTokenRange args = consumeFunction(rangeCopy);
-            RefPtr result = consumer(args);
-            if (!result || !args.atEnd())
-                return nullptr;
-            range = rangeCopy;
-            return result;
+            return consumeImageFunction(consumer);
         };
 
         auto functionId = range.peek().functionId();
@@ -1225,6 +1250,10 @@ RefPtr<CSSValue> consumeImage(CSSParserTokenRange& range, CSS::PropertyParserSta
             return consumeGeneratedImage([&](auto& args) { return consumeWebkitCanvas(args); });
         case CSSValueWebkitNamedImage:
             return consumeGeneratedImage([&](auto& args) { return consumeWebkitNamedImage(args); });
+        case CSSValueImage:
+            return consumeGeneratedImage([&](auto& args) { return consumeColorImage(args, state); });
+        case CSSValueLightDark:
+            return consumeImageFunction([&](auto& args) { return consumeLightDarkImage(args, state, allowedImageTypes); });
         case CSSValueWebkitFilter:
         case CSSValueFilter:
             return consumeGeneratedImage([&](auto& args) { return consumeFilterImage(args, state); });
@@ -1250,7 +1279,7 @@ RefPtr<CSSValue> consumeImage(CSSParserTokenRange& range, CSS::PropertyParserSta
 
 RefPtr<CSSValue> consumeImageOrNone(CSSParserTokenRange& range, CSS::PropertyParserState& state, OptionSet<AllowedImageType> allowedImageTypes)
 {
-    if (range.peek().id() == CSSValueNone)
+    if (range.peek().id() == CSSValueNone && allowedImageTypes.contains(AllowedImageType::GeneratedImage))
         return consumeIdent(range);
     return consumeImage(range, state, allowedImageTypes);
 }

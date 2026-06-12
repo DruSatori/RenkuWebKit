@@ -412,6 +412,22 @@ nothing to commit, working tree clean
                     ][:int(args[2].split('=')[-1])])
                 )
             ), mocks.Subprocess.Route(
+                self.executable, 'log', '--oneline', re.compile(r'.+'),
+                cwd=self.path,
+                generator=lambda *args, **kwargs: mocks.ProcessCompletion(
+                    returncode=0,
+                    stdout=''.join([
+                        '{hash} {subject}\n'.format(
+                            hash=commit.hash[:7],
+                            subject=commit.message.splitlines()[0],
+                        ) for commit in self.rev_list(args[3])
+                    ])
+                )
+            ), mocks.Subprocess.Route(
+                self.executable, 'log', '--abbrev-commit', re.compile(r'.+'),
+                cwd=self.path,
+                generator=lambda *args, **kwargs: self.log(args[3], args, path, git_svn)
+            ), mocks.Subprocess.Route(
                 self.executable, '--no-replace-objects', 'log', re.compile(r'.+'),
                 cwd=self.path,
                 generator=lambda *args, **kwargs: self.log(args[3], args, path, git_svn)
@@ -640,7 +656,7 @@ nothing to commit, working tree clean
             ), mocks.Subprocess.Route(
                 self.executable, 'fetch', 'origin', re.compile(r'.+:.+'),
                 cwd=self.path,
-                generator=lambda *args, **kwargs: self._fetch_with_refspec(args[3]),
+                generator=lambda *args, **kwargs: self._fetch_with_refspec(args[3:]),
             ), mocks.Subprocess.Route(
                 self.executable, 'rebase', '--onto', re.compile(r'.+'), re.compile(r'.+'), re.compile(r'.+'),
                 cwd=self.path,
@@ -894,16 +910,27 @@ nothing to commit, working tree clean
             stdout='{}\n'.format(self.count(ref))
         ) if self.find(ref) else mocks.ProcessCompletion(returncode=128)
 
+    def decoration(self, commit):
+        branches = []
+        for branch, commits in self.commits.items():
+            if commits[-1] == commit:
+                branches.append(branch)
+        if branches:
+            return ' ({})'.format(', '.join(sorted(branches)))
+        return ''
+
     def log(self, ref, args, path, git_svn):
         """Helper for git log"""
+        decorate = '--decorate' in args
         return mocks.ProcessCompletion(
             returncode=0,
             stdout='\n'.join([
-                'commit {hash}\n'
+                'commit {hash}{decoration}\n'
                 'Author: {author} <{email}>\n'
                 'Date:   {date}\n'
                 '\n{log}\n'.format(
-                    hash=commit.hash,
+                    hash=commit.hash[:7] if '--abbrev-commit' in args else commit.hash,
+                    decoration=self.decoration(commit) if decorate else '',
                     author=commit.author.name,
                     email=commit.author.email,
                     date=commit.timestamp if '--date=unix' in args else datetime.fromtimestamp(commit.timestamp + time.timezone, timezone.utc).strftime('%a %b %d %H:%M:%S %Y +0000'),
@@ -1317,18 +1344,40 @@ nothing to commit, working tree clean
             del self.remotes[remote_branch]
         return mocks.ProcessCompletion(returncode=0)
 
-    def _fetch_with_refspec(self, refspec):
-        """Handle fetch with refspec like 'main:main'.
+    def _fetch_with_refspec(self, refspecs):
+        """Handle fetch with one or more refspecs like 'main:main'.
 
         Simulates git's behavior of refusing to fetch into a branch
-        that is checked out in any worktree.
+        that is checked out in any worktree, and updates local refs
+        from the remote.
         """
-        branch = refspec.split(':')[0]
-        if self.is_worktree:
-            return mocks.ProcessCompletion(
-                returncode=1,
-                stderr="fatal: refusing to fetch into branch 'refs/heads/{}' checked out at '/other/worktree'\n".format(branch),
-            )
+        for refspec in refspecs:
+            if refspec == '--prune':
+                continue
+            if refspec.startswith('-'):
+                raise ValueError('Negative refspecs are not supported by this mock: {}'.format(refspec))
+            src, dst = refspec.lstrip('+').split(':', 1)
+            if dst.startswith('refs/heads/'):
+                branch = dst[len('refs/heads/'):]
+            elif '/' not in dst:
+                branch = dst
+            else:
+                continue
+
+            if self.is_worktree:
+                return mocks.ProcessCompletion(
+                    returncode=1,
+                    stderr="fatal: refusing to fetch into branch 'refs/heads/{}' checked out at '/other/worktree'\n".format(branch),
+                )
+
+            remote_key = 'origin/{}'.format(src if '/' not in src else src.split('/')[-1])
+            if remote_key not in self.remotes:
+                return mocks.ProcessCompletion(
+                    returncode=128,
+                    stderr="fatal: couldn't find remote ref {}\n".format(src),
+                )
+            self.commits[branch] = self.remotes[remote_key][:]
+
         return mocks.ProcessCompletion(returncode=0)
 
     def dcommit(self, remote='origin', branch=None):

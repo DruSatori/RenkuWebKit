@@ -37,13 +37,16 @@
 #include "WebProcess.h"
 #include <WebCore/CachedResource.h>
 #include <WebCore/Document.h>
+#include <WebCore/DocumentInlines.h>
 #include <WebCore/DocumentLoader.h>
 #include <WebCore/FrameDestructionObserverInlines.h>
+#include <WebCore/FrameLoader.h>
 #include <WebCore/InspectorResourceType.h>
 #include <WebCore/InspectorResourceUtilities.h>
 #include <WebCore/InstrumentingAgents.h>
 #include <WebCore/LocalFrameInlines.h>
 #include <WebCore/Page.h>
+#include <WebCore/ProcessQualified.h>
 #include <WebCore/ResourceRequest.h>
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/WallTime.h>
@@ -55,9 +58,15 @@ using namespace WebCore;
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(FrameNetworkAgentProxy);
 
-FrameNetworkAgentProxy::FrameNetworkAgentProxy(WebAgentContext& context, WebPage& page)
+static ScopedResourceLoaderIdentifier qualifyResourceID(ResourceLoaderIdentifier resourceID)
+{
+    return { resourceID, Process::identifier() };
+}
+
+FrameNetworkAgentProxy::FrameNetworkAgentProxy(WebAgentContext& context, WebPage& page, BackendResourceDataStore& store)
     : NetworkAgentInstrumentation(context)
     , m_page(page)
+    , m_resourcesData(store)
 {
 }
 
@@ -148,6 +157,9 @@ static ResourceType resourceTypeForRequest(const ResourceRequest& request, Docum
 
 void FrameNetworkAgentProxy::willSendRequest(ResourceLoaderIdentifier resourceID, DocumentLoader* loader, ResourceRequest& request, const ResourceResponse& redirectResponse, const CachedResource* cachedResource, ResourceLoader*)
 {
+    if (request.hiddenFromInspector())
+        return;
+
     if (!loader || !loader->frame() || !loader->frame()->document())
         return;
 
@@ -162,6 +174,8 @@ void FrameNetworkAgentProxy::willSendRequest(ResourceLoaderIdentifier resourceID
     if (!frameID)
         return;
 
+    m_resourcesData->resourceCreated(resourceID, resourceType);
+
     auto timestamp = MonotonicTime::now().secondsSinceEpoch().value();
     auto walltime = WallTime::now().secondsSinceEpoch().value();
     auto documentURL = protectedLoader->url().string();
@@ -171,7 +185,7 @@ void FrameNetworkAgentProxy::willSendRequest(ResourceLoaderIdentifier resourceID
 
     protect(WebProcess::singleton().parentProcessConnection())->send(
         Messages::ProxyingNetworkAgent::RequestWillBeSent(
-            resourceID, *frameID, contextID, String(), documentURL, request,
+            qualifyResourceID(resourceID), *frameID, contextID, String(), documentURL, request,
             WTF::move(optionalRedirectResponse), resourceType, timestamp, walltime),
         page->identifier());
 }
@@ -191,13 +205,17 @@ void FrameNetworkAgentProxy::willSendRequestOfType(ResourceLoaderIdentifier reso
     if (!contextID || !frameID)
         return;
 
+    // FIXME: Map from UncachedLoadType to a more specific ResourceType.
+    // https://webkit.org/b/312828
+    m_resourcesData->resourceCreated(resourceID, ResourceType::Other);
+
     auto timestamp = MonotonicTime::now().secondsSinceEpoch().value();
     auto walltime = WallTime::now().secondsSinceEpoch().value();
     auto documentURL = protectedLoader->url().string();
 
     protect(WebProcess::singleton().parentProcessConnection())->send(
         Messages::ProxyingNetworkAgent::RequestWillBeSent(
-            resourceID, *frameID, *contextID, String(), documentURL, request,
+            qualifyResourceID(resourceID), *frameID, *contextID, String(), documentURL, request,
             std::nullopt, ResourceType::Other, timestamp, walltime),
         page->identifier());
 }
@@ -219,17 +237,22 @@ void FrameNetworkAgentProxy::didReceiveResponse(ResourceLoaderIdentifier resourc
 
     auto timestamp = MonotonicTime::now().secondsSinceEpoch().value();
 
-    // FIXME: ResourceType is hardcoded to Other here because the actual type computed in
-    // willSendRequest is not available at response time. Cache the type from willSendRequest
-    // in a HashMap<ResourceLoaderIdentifier, ResourceType> and look it up here.
+    // Look up the ResourceType cached from willSendRequest, falling back to Other.
+    auto* resourceData = m_resourcesData->data(resourceID);
+    auto resourceType = resourceData ? resourceData->type() : ResourceType::Other;
+    m_resourcesData->responseReceived(resourceID, response, resourceType);
+
     protect(WebProcess::singleton().parentProcessConnection())->send(
         Messages::ProxyingNetworkAgent::ResponseReceived(
-            resourceID, *frameID, contextID, response, ResourceType::Other, timestamp),
+            qualifyResourceID(resourceID), *frameID, contextID, response, resourceType, timestamp),
         page->identifier());
 }
 
-void FrameNetworkAgentProxy::didReceiveData(ResourceLoaderIdentifier resourceID, const SharedBuffer*, int dataLength, int encodedDataLength)
+void FrameNetworkAgentProxy::didReceiveData(ResourceLoaderIdentifier resourceID, const SharedBuffer* data, int dataLength, int encodedDataLength)
 {
+    if (data)
+        m_resourcesData->maybeAddResourceData(resourceID, *data);
+
     RefPtr page = m_page.get();
     if (!page)
         return;
@@ -237,7 +260,7 @@ void FrameNetworkAgentProxy::didReceiveData(ResourceLoaderIdentifier resourceID,
     auto timestamp = MonotonicTime::now().secondsSinceEpoch().value();
 
     protect(WebProcess::singleton().parentProcessConnection())->send(
-        Messages::ProxyingNetworkAgent::DataReceived(resourceID, dataLength, encodedDataLength, timestamp),
+        Messages::ProxyingNetworkAgent::DataReceived(qualifyResourceID(resourceID), dataLength, encodedDataLength, timestamp),
         page->identifier());
 }
 
@@ -246,6 +269,19 @@ void FrameNetworkAgentProxy::didFinishLoading(ResourceLoaderIdentifier resourceI
     if (!loader || !loader->frame() || !loader->frame()->document())
         return;
 
+    RefPtr protectedLoader = loader;
+    RefPtr frame = protectedLoader->frame();
+    RefPtr document = frame->document();
+    if (RefPtr frameLoader = protectedLoader->frameLoader()) {
+        auto* resourceData = m_resourcesData->data(resourceID);
+        if (resourceData && resourceData->type() == ResourceType::Document) {
+            if (RefPtr documentLoader = frameLoader->documentLoader())
+                m_resourcesData->addResourceSharedBuffer(resourceID, documentLoader->mainResourceData(), document->encoding());
+        }
+    }
+
+    m_resourcesData->maybeDecodeDataToContent(resourceID);
+
     RefPtr page = m_page.get();
     if (!page)
         return;
@@ -253,7 +289,7 @@ void FrameNetworkAgentProxy::didFinishLoading(ResourceLoaderIdentifier resourceI
     auto timestamp = MonotonicTime::now().secondsSinceEpoch().value();
 
     protect(WebProcess::singleton().parentProcessConnection())->send(
-        Messages::ProxyingNetworkAgent::LoadingFinished(resourceID, timestamp, String()),
+        Messages::ProxyingNetworkAgent::LoadingFinished(qualifyResourceID(resourceID), timestamp, String()),
         page->identifier());
 }
 
@@ -269,7 +305,7 @@ void FrameNetworkAgentProxy::didFailLoading(ResourceLoaderIdentifier resourceID,
     auto timestamp = MonotonicTime::now().secondsSinceEpoch().value();
 
     protect(WebProcess::singleton().parentProcessConnection())->send(
-        Messages::ProxyingNetworkAgent::LoadingFailed(resourceID, timestamp, error.localizedDescription(), error.isCancellation()),
+        Messages::ProxyingNetworkAgent::LoadingFailed(qualifyResourceID(resourceID), timestamp, error.localizedDescription(), error.isCancellation()),
         page->identifier());
 }
 
@@ -290,18 +326,29 @@ void FrameNetworkAgentProxy::didLoadResourceFromMemoryCache(DocumentLoader* load
     if (!frameID)
         return;
 
+    m_resourcesData->resourceCreated(resourceID, resourceType);
+
+    // Copy content from the CachedResource now, since the store does not hold
+    // CachedResource references. This is the only chance to capture the content
+    // for memory-cached resources (they don't go through didReceiveData).
+    String content;
+    bool base64Encoded;
+    if (ResourceUtilities::cachedResourceContent(cachedResource, &content, &base64Encoded))
+        m_resourcesData->setResourceContent(resourceID, content, base64Encoded);
+
     auto timestamp = MonotonicTime::now().secondsSinceEpoch().value();
     auto documentURL = protectedLoader->url().string();
 
     protect(WebProcess::singleton().parentProcessConnection())->send(
         Messages::ProxyingNetworkAgent::RequestServedFromMemoryCache(
-            resourceID, *frameID, contextID, documentURL, cachedResource.resourceRequest(),
+            qualifyResourceID(resourceID), *frameID, contextID, documentURL, cachedResource.resourceRequest(),
             cachedResource.response(), resourceType, timestamp),
         page->identifier());
 }
 
-void FrameNetworkAgentProxy::didReceiveScriptResponse(ResourceLoaderIdentifier)
+void FrameNetworkAgentProxy::didReceiveScriptResponse(ResourceLoaderIdentifier resourceID)
 {
+    m_resourcesData->setResourceType(resourceID, ResourceType::Script);
 }
 
 void FrameNetworkAgentProxy::didReceiveThreadableLoaderResponse(ResourceLoaderIdentifier, DocumentThreadableLoader&)
@@ -312,12 +359,14 @@ void FrameNetworkAgentProxy::willDestroyCachedResource(CachedResource&)
 {
 }
 
-void FrameNetworkAgentProxy::setInitialScriptContent(ResourceLoaderIdentifier, const String&)
+void FrameNetworkAgentProxy::setInitialScriptContent(ResourceLoaderIdentifier resourceID, const String& sourceString)
 {
+    m_resourcesData->setResourceContent(resourceID, sourceString);
 }
 
 void FrameNetworkAgentProxy::mainFrameNavigated(DocumentLoader&)
 {
+    m_resourcesData->clear();
 }
 
 } // namespace WebKit

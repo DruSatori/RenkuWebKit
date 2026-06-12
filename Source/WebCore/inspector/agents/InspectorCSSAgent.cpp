@@ -71,11 +71,11 @@
 #include "SVGStyleElement.h"
 #include "SelectorChecker.h"
 #include "ShadowRoot.h"
+#include "StyleDocumentScope.h"
 #include "StyleProperties.h"
 #include "StylePropertyShorthand.h"
 #include "StyleResolver.h"
 #include "StyleRule.h"
-#include "StyleScope.h"
 #include "StyleSheetContents.h"
 #include "StyleSheetList.h"
 #include <JavaScriptCore/InspectorProtocolObjects.h>
@@ -1333,11 +1333,19 @@ Inspector::Protocol::CSS::StyleSheetOrigin InspectorCSSAgent::detectOrigin(CSSSt
     if (m_creatingViaInspectorStyleSheet)
         return Inspector::Protocol::CSS::StyleSheetOrigin::Inspector;
 
-    if (pageStyleSheet && !pageStyleSheet->ownerNode() && pageStyleSheet->href().isEmpty())
-        return Inspector::Protocol::CSS::StyleSheetOrigin::UserAgent;
+    if (pageStyleSheet) {
+        // Constructable stylesheets (`new CSSStyleSheet()`, used via `adoptedStyleSheets`)
+        // have no owner node and no href, so guard against them before applying the
+        // ownerNode/href heuristic for user-agent stylesheets.
+        if (pageStyleSheet->wasConstructedByJS())
+            return Inspector::Protocol::CSS::StyleSheetOrigin::Author;
 
-    if (pageStyleSheet && pageStyleSheet->contents().isUserStyleSheet())
-        return Inspector::Protocol::CSS::StyleSheetOrigin::User;
+        if (!pageStyleSheet->ownerNode() && pageStyleSheet->href().isEmpty())
+            return Inspector::Protocol::CSS::StyleSheetOrigin::UserAgent;
+
+        if (pageStyleSheet->contents().isUserStyleSheet())
+            return Inspector::Protocol::CSS::StyleSheetOrigin::User;
+    }
 
     if (!ownerDocument)
         return Inspector::Protocol::CSS::StyleSheetOrigin::Author;

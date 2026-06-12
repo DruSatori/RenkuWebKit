@@ -31,12 +31,10 @@
 #include "CoordinatedTileBuffer.h"
 #include "PlatformDisplay.h"
 #include "SkiaPaintingEngine.h"
-#include "SkiaUtilities.h"
 WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_BEGIN
 #include <skia/core/SkColorSpace.h>
 #include <skia/gpu/ganesh/GrBackendSurface.h>
 #include <skia/gpu/ganesh/SkImageGanesh.h>
-#include <skia/gpu/ganesh/SkSurfaceGanesh.h>
 #include <skia/gpu/ganesh/gl/GrGLBackendSurface.h>
 WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_END
 #include <wtf/SystemTracing.h>
@@ -92,20 +90,39 @@ void SkiaBackingStore::paintToCanvas(SkCanvas& canvas, const SkPaint& paint)
     }
 }
 
+Vector<SkCanvas::ImageSetEntry> SkiaBackingStore::buildImageSet(size_t matrixIndex, float opacity, bool enableAntialias) const
+{
+    if (m_tiles.isEmpty())
+        return { };
+
+    FloatRect layerRect = { { }, m_size };
+
+    Vector<SkCanvas::ImageSetEntry> images;
+    for (auto& tile : m_tiles.values()) {
+        const auto& image = tile.image();
+        if (!image)
+            continue;
+
+        // FIXME: implement per edge antialiasing.
+        unsigned aaFlags = enableAntialias && allTileEdgesExposed(layerRect, tile.rect()) ? SkCanvas::kAll_QuadAAFlags : SkCanvas::kNone_QuadAAFlags;
+        images.append(SkCanvas::ImageSetEntry(image, SkRect::MakeWH(image->width(), image->height()), SkRect(tile.rect()), matrixIndex, opacity, aaFlags, false));
+    }
+    return images;
+}
+
 void SkiaBackingStore::drawDebugBorders(SkCanvas& canvas, const SkPaint& paint)
 {
     for (const auto& tile : m_tiles.values())
         canvas.drawRect(SkRect(tile.rect()), paint);
 }
 
-bool SkiaBackingStore::Tile::tryEnsureSurface(const IntSize& size, CoordinatedTileBuffer& buffer)
+void SkiaBackingStore::Tile::ensureTexture(const IntSize& size, CoordinatedTileBuffer& buffer)
 {
-    if (m_surface)
-        return true;
-
     OptionSet<BitmapTexture::Flags> flags;
     if (buffer.supportsAlpha())
         flags.add(BitmapTexture::Flags::SupportsAlpha);
+    if (buffer.pixelFormat() == PixelFormat::BGRA8)
+        flags.add(BitmapTexture::Flags::UseBGRALayout);
 
 #if USE(GBM)
     if (SkiaPaintingEngine::shouldUseLinearTileTextures()) {
@@ -117,25 +134,13 @@ bool SkiaBackingStore::Tile::tryEnsureSurface(const IntSize& size, CoordinatedTi
     }
 #endif
 
-    auto* grContext = PlatformDisplay::sharedDisplay().skiaGrContext();
-    auto texture = BitmapTexturePool::singleton().acquireTexture(size, flags);
-    unsigned textureID = texture->id();
-    GrBackendTexture backendTexture = texture->createSkiaBackendTexture();
-    auto surface = SkSurfaces::WrapBackendTexture(grContext, backendTexture, kTopLeft_GrSurfaceOrigin, 0, kRGBA_8888_SkColorType, SkColorSpace::MakeSRGB(), nullptr, +[](void* userData) {
-        static_cast<BitmapTexture*>(userData)->deref();
-    }, &texture.leakRef());
-    if (!surface)
-        return false;
-
-    auto* canvas = surface->getCanvas();
-    if (!canvas)
-        return false;
-
-    canvas->clear(SK_ColorTRANSPARENT);
-    m_surface = WTF::move(surface);
-    m_textureID = textureID;
-    m_cachedImage = nullptr;
-    return true;
+    if (m_texture) {
+        if (buffer.supportsAlpha() == m_texture->isOpaque())
+            m_texture->reset(size, flags);
+    } else {
+        m_texture = BitmapTexturePool::singleton().acquireTexture(size, flags);
+        m_cachedImage = nullptr;
+    }
 }
 
 void SkiaBackingStore::Tile::update(const IntRect& dirtyRect, const IntRect& tileRect, CoordinatedTileBuffer& buffer)
@@ -147,60 +152,47 @@ void SkiaBackingStore::Tile::update(const IntRect& dirtyRect, const IntRect& til
 
     if (unscaledTileRect != m_rect) {
         m_rect = unscaledTileRect;
-        m_surface = nullptr;
+        m_texture = nullptr;
     }
-
-    auto* grContext = PlatformDisplay::sharedDisplay().skiaGrContext();
-    ASSERT(grContext);
 
     if (buffer.isBackedByOpenGL()) {
         auto& acceleratedBuffer = static_cast<CoordinatedAcceleratedTileBuffer&>(buffer);
         acceleratedBuffer.serverWait();
 
         Ref texture = acceleratedBuffer.texture();
-        GrBackendTexture backendTexture = texture->createSkiaBackendTexture();
         if (dirtyRect.size() == tileRect.size()) {
             // Fast path: whole tile content changed -- take ownership of the incoming texture, replacing the existing tile buffer (avoiding texture copies).
-            m_textureID = texture->id();
+            if (m_texture)
+                m_texture->swapTexture(texture.get());
+            else
+                m_texture = WTF::move(texture);
             m_cachedImage = nullptr;
-
-            if (m_surface) {
-                m_surface->replaceBackendTexture(backendTexture, kTopLeft_GrSurfaceOrigin, SkSurface::kDiscard_ContentChangeMode, +[](void* userData) {
-                    static_cast<BitmapTexture*>(userData)->deref();
-                }, &texture.leakRef());
-            } else {
-                m_surface = SkSurfaces::WrapBackendTexture(grContext, backendTexture, kTopLeft_GrSurfaceOrigin, 0, kRGBA_8888_SkColorType, SkColorSpace::MakeSRGB(), nullptr, +[](void* userData) {
-                    static_cast<BitmapTexture*>(userData)->deref();
-                }, &texture.leakRef());
-            }
-        } else if (tryEnsureSurface(tileRect.size(), buffer)) {
-            auto image = SkImages::BorrowTextureFrom(grContext, backendTexture, kTopLeft_GrSurfaceOrigin, kRGBA_8888_SkColorType, kPremul_SkAlphaType, SkColorSpace::MakeSRGB());
-            SkiaUtilities::paintImageRectToSurface(m_surface, image, dirtyRect);
+        } else {
+            ensureTexture(tileRect.size(), buffer);
+            m_texture->copyFromExternalTexture(texture->id(), dirtyRect, { });
         }
-    } else if (tryEnsureSurface(tileRect.size(), buffer)) {
+    } else {
         auto& unacceleratedBuffer = static_cast<CoordinatedUnacceleratedTileBuffer&>(buffer);
-        auto imageInfo = SkImageInfo::Make(dirtyRect.width(), dirtyRect.height(), kBGRA_8888_SkColorType, kPremul_SkAlphaType, SkColorSpace::MakeSRGB());
-        SkPixmap pixmap(imageInfo, unacceleratedBuffer.data(), unacceleratedBuffer.stride());
-        auto image = SkImages::RasterFromPixmap(pixmap, nullptr, nullptr);
-        SkiaUtilities::paintImageRectToSurface(m_surface, image, dirtyRect);
-        grContext->flushAndSubmit(m_surface.get(), GrSyncCpu::kNo);
+        ensureTexture(tileRect.size(), buffer);
+        m_texture->updateContents(unacceleratedBuffer.data(), dirtyRect, { }, unacceleratedBuffer.stride(), buffer.pixelFormat());
     }
 
     WTFEndSignpost(this, SkiaBackingStoreTileUpdate);
 }
 
-sk_sp<SkImage> SkiaBackingStore::Tile::image()
+sk_sp<SkImage> SkiaBackingStore::Tile::image() const
 {
-    // SkSurface::makeImageSnapshot() does a copy-on-write, but when the surface is wrapping an
-    // external texture, it always copies because it doesn't know if the texture will be modified
-    // externally. We know the texture won't change, so we can use our own cached image wihtout copying.
-    if (!m_cachedImage && m_surface) {
+    if (!m_cachedImage && m_texture) {
+        auto* grContext = PlatformDisplay::sharedDisplay().skiaGrContext();
+        ASSERT(grContext);
+
+        auto colorType = m_texture->flags().contains(BitmapTexture::Flags::UseBGRALayout) ? kBGRA_8888_SkColorType : kRGBA_8888_SkColorType;
         GrGLTextureInfo externalTexture;
         externalTexture.fTarget = GL_TEXTURE_2D;
-        externalTexture.fID = m_textureID;
-        externalTexture.fFormat = GL_RGBA8;
-        auto backendTexture = GrBackendTextures::MakeGL(m_surface->width(), m_surface->height(), skgpu::Mipmapped::kNo, externalTexture);
-        m_cachedImage = SkImages::BorrowTextureFrom(PlatformDisplay::sharedDisplay().skiaGrContext(), backendTexture, kTopLeft_GrSurfaceOrigin, kRGBA_8888_SkColorType, kPremul_SkAlphaType, SkColorSpace::MakeSRGB());
+        externalTexture.fID = m_texture->id();
+        externalTexture.fFormat = colorType == kBGRA_8888_SkColorType ? GL_BGRA8_EXT : GL_RGBA8;
+        auto backendTexture = GrBackendTextures::MakeGL(m_texture->size().width(), m_texture->size().height(), skgpu::Mipmapped::kNo, externalTexture);
+        m_cachedImage = SkImages::BorrowTextureFrom(grContext, backendTexture, kTopLeft_GrSurfaceOrigin, colorType, kPremul_SkAlphaType, SkColorSpace::MakeSRGB());
     }
     return m_cachedImage;
 }

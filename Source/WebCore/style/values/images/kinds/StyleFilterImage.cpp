@@ -34,6 +34,7 @@
 #include "CSSValuePool.h"
 #include "CachedImage.h"
 #include "CachedResourceLoader.h"
+#include "DeprecatedCSSOMValue.h"
 #include "HostWindow.h"
 #include "ImageBuffer.h"
 #include "NullGraphicsContext.h"
@@ -76,13 +77,18 @@ bool FilterImage::equalInputImages(const FilterImage& other) const
     return arePointingToEqualData(m_image, other.m_image);
 }
 
-Ref<CSSValue> FilterImage::computedStyleValue(const RenderStyle& style) const
+Ref<CSSValue> FilterImage::computedStyleValue(const Style::ComputedStyle& style) const
 {
     RefPtr image = m_image;
     return CSSFilterImageValue::create(
         image ? image->computedStyleValue(style) : upcast<CSSValue>(CSSKeywordValue::create(CSSValueNone)),
         toCSS(m_filter, style)
     );
+}
+
+Ref<DeprecatedCSSOMValue> FilterImage::computedStyleDeprecatedCSSOMValue(CSSValuePool&, const Style::ComputedStyle& style, CSSStyleDeclaration& owner) const
+{
+    return computedStyleValue(style)->createDeprecatedCSSOMWrapper(owner);
 }
 
 bool FilterImage::isPending() const

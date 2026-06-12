@@ -32,7 +32,7 @@
 
 namespace WTF {
 
-// A timestamp that has gone through privacy-driven coarsening via Seconds::reduceTimeResolution.
+// A timestamp that has gone through privacy-driven coarsening via ReducedResolutionSeconds::reduce.
 // Unit-conversion methods round at microsecond precision so that callers observe consistent
 // DOMHighResTimeStamp values regardless of the conversion path they take, absorbing the
 // sub-microsecond IEEE-754 noise introduced by seconds-double ↔ milliseconds-double conversion.
@@ -47,16 +47,14 @@ public:
         return fromRawSeconds(value.value());
     }
 
+    static constexpr ReducedResolutionSeconds reduce(Seconds value, Seconds resolution)
+    {
+        return fromRawSeconds(std::floor(value.value() / resolution.value()) * resolution.value());
+    }
+
     double seconds() const { return std::round(m_value * 1000000.0) / 1000000.0; }
     double milliseconds() const { return std::round(m_value * 1000000.0) / 1000.0; }
     double microseconds() const { return std::round(m_value * 1000000.0); }
-
-    // Returns the raw value as Seconds without microsecond rounding. Callers should prefer
-    // seconds() / milliseconds() / microseconds(), which preserve the microsecond-rounded
-    // invariant; this accessor exists only for boundaries that need bit-equivalence with a
-    // plain Seconds (e.g. for storage in a Seconds-typed field) and are expected to migrate
-    // to ReducedResolutionSeconds over time.
-    Seconds deprecatedNonRoundedSeconds() const { return Seconds { m_value }; }
 
     void dump(PrintStream& out) const { out.print(milliseconds(), " ms"); }
 

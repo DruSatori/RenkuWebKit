@@ -45,13 +45,14 @@
 #include "CustomFunctionRegistry.h"
 #include "Document.h"
 #include "Element.h"
+#include "ElementInlines.h"
 #include "HTMLSelectElement.h"
 #include "MatchResult.h"
 #include "MutableStyleProperties.h"
-#include "RenderStyle+GettersInlines.h"
-#include "RenderStyle+SettersInlines.h"
 #include "SelectPopoverElement.h"
 #include "StyleBuilder.h"
+#include "StyleComputedStyle+GettersInlines.h"
+#include "StyleComputedStyle+SettersInlines.h"
 #include "StyleCustomProperty.h"
 #include "StyleCustomPropertyRegistry.h"
 #include "StyleLocalPropertyRegistry.h"
@@ -94,6 +95,7 @@ auto SubstitutionResolver::substituteVariableFallback(const AtomString& variable
         return { FallbackResult::None, { } };
 
     range.consumeIncludingWhitespace();
+    range.trimTrailingWhitespace();
 
     auto tokens = substituteTokenRange(range, context);
 
@@ -215,7 +217,7 @@ RefPtr<MutableStyleProperties> SubstitutionResolver::resolveAndRegisterDashedFun
         .localPropertyRegistry = &argumentRegistrations
     };
 
-    auto argumentStyles = RenderStyle::createPtr();
+    auto argumentStyles = Style::ComputedStyle::createPtr();
     Builder argumentBuilder(*argumentStyles, WTF::move(builderContext), argumentMatchResult.get());
     argumentBuilder.state().addGuardedFunctionContexts(m_styleBuilder.state());
     for (auto& parameter : parameters)
@@ -326,7 +328,7 @@ bool SubstitutionResolver::substituteDashedFunction(StringView functionName, CSS
         .localPropertyRegistry = &registrations
     };
 
-    auto bodyStyles = RenderStyle::createPtr();
+    auto bodyStyles = Style::ComputedStyle::createPtr();
     Builder bodyBuilder(*bodyStyles, WTF::move(builderContext), bodyMatchResult.get());
     bodyBuilder.state().addGuardedFunctionContexts(m_styleBuilder.state());
 
@@ -387,7 +389,13 @@ bool SubstitutionResolver::substituteAttrFunction(CSSParserTokenRange argumentsR
         return false;
     range.consumeWhitespace();
 
-    auto attributeName = parsedName->name;
+    CheckedPtr element = m_styleBuilder.state().element();
+    if (!element)
+        return false;
+
+    // https://drafts.csswg.org/css-values-5/#typedef-attr-name
+    // "As with attribute selectors, the case-sensitivity of <attr-name> depends on the document language."
+    auto attributeName = shouldIgnoreAttributeCase(*element) ? parsedName->name.convertToASCIILowercase() : parsedName->name;
 
     // Consume optional <attr-type>.
     // https://drafts.csswg.org/css-values-5/#typedef-attr-type
@@ -404,6 +412,12 @@ bool SubstitutionResolver::substituteAttrFunction(CSSParserTokenRange argumentsR
             auto syntax = CSSCustomPropertySyntax::consumeType(range);
             if (!syntax)
                 return { };
+            // https://drafts.csswg.org/css-values-5/#typedef-attr-type
+            // "For this purpose, <url> is invalid as a <syntax-single-component>."
+            for (auto& component : syntax->definition) {
+                if (component.type == CSSCustomPropertySyntax::Type::URL)
+                    return { };
+            }
             return AttrTypeResult { AttrType::Syntax, { }, WTF::move(*syntax) };
         }
 
@@ -417,9 +431,8 @@ bool SubstitutionResolver::substituteAttrFunction(CSSParserTokenRange argumentsR
                 range.consumeIncludingWhitespace();
                 return AttrTypeResult { AttrType::Number };
             }
+            // <attr-unit> = <custom-ident>. Unknown units are accepted here; substitution triggers fallback.
             auto unit = CSSParserToken::stringToUnitType(value);
-            if (unit == CSSUnitType::CSS_UNKNOWN)
-                return { };
             range.consumeIncludingWhitespace();
             return AttrTypeResult { AttrType::Unit, unit };
         }
@@ -442,13 +455,30 @@ bool SubstitutionResolver::substituteAttrFunction(CSSParserTokenRange argumentsR
     if (!range.atEnd())
         return false;
 
-    m_styleBuilder.state().registerSubstitutionAttribute(attributeName);
     protect(m_styleBuilder.state().style())->setHasAttrContent();
 
-    CheckedPtr element = m_styleBuilder.state().element();
-    if (!element)
+    if (!m_styleBuilder.state().element())
         return false;
 
+    // https://drafts.csswg.org/css-values-5/#funcdef-attr
+    // "If [attr()] is applied to a pseudo-element, the attribute is looked up on the pseudo-element's
+    //  originating element." For rules cascading from outside the styled element's tree scope (::part(),
+    //  document author rules matching UA-shadow pseudos like ::placeholder), the originating element is
+    //  the rule's match target rather than the styled element.
+    auto originatingElement = [&] -> Ref<const Element> {
+        Ref styled = *m_styleBuilder.state().element();
+        auto scopeOrdinal = m_styleBuilder.state().styleScopeOrdinal();
+        if (scopeOrdinal <= ScopeOrdinal::ContainingHost) {
+            if (RefPtr host = hostForScopeOrdinal(styled, scopeOrdinal))
+                return host.releaseNonNull();
+        }
+        return styled;
+    };
+    Ref attributeElement = originatingElement();
+
+    // Register the substitution dependency on the originating element's scope so attribute changes
+    // trigger AttributeChangeInvalidation against the right rule features.
+    m_styleBuilder.state().registerSubstitutionAttribute(attributeName, protect(Scope::forNode(attributeElement)).ptr());
     // Resolve namespace prefix to URI.
     auto namespaceURI = [&] -> AtomString {
         auto& prefix = parsedName->namespacePrefix;
@@ -493,7 +523,7 @@ bool SubstitutionResolver::substituteAttrFunction(CSSParserTokenRange argumentsR
         return substituteFailure();
     }
 
-    auto& attributeValue = element->getAttribute(QualifiedName { nullAtom(), attributeName, namespaceURI });
+    auto& attributeValue = attributeElement->getAttribute(QualifiedName { nullAtom(), attributeName, namespaceURI });
 
     if (attributeValue.isNull())
         return substituteFailure();
@@ -529,6 +559,9 @@ bool SubstitutionResolver::substituteAttrFunction(CSSParserTokenRange argumentsR
     //  or a percentage if % was given."
     case AttrType::Unit:
     case AttrType::Percentage: {
+        // "If the <attr-unit> does not match a known CSS unit, it triggers fallback."
+        if (attrType == AttrType::Unit && parsedAttrType->unitType == CSSUnitType::CSS_UNKNOWN)
+            return substituteFailure();
         CSSTokenizer tokenizer(attributeValue.string().trim(isUnicodeCompatibleASCIIWhitespace<UChar>));
         auto tokenRange = tokenizer.tokenRange();
         tokenRange.consumeWhitespace();

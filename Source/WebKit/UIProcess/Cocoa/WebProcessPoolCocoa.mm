@@ -159,8 +159,6 @@
 #import <WebKitAdditions/WebProcessPoolAdditions.h>
 #endif
 
-static NSString * const WebServiceWorkerRegistrationDirectoryDefaultsKey = @"WebServiceWorkerRegistrationDirectory";
-static NSString * const WebKitLocalCacheDefaultsKey = @"WebKitLocalCache";
 static NSString * const WebKitJSCJITEnabledDefaultsKey = @"WebKitJSCJITEnabledDefaultsKey";
 static NSString * const WebKitJSCFTLJITEnabledDefaultsKey = @"WebKitJSCFTLJITEnabledDefaultsKey";
 
@@ -170,8 +168,6 @@ static CFStringRef AppleColorPreferencesChangedNotification = CFSTR("AppleColorP
 #endif
 
 static NSString * const WebKitSuppressMemoryPressureHandlerDefaultsKey = @"WebKitSuppressMemoryPressureHandler";
-
-static NSString * const WebKitMediaStreamingActivity = @"WebKitMediaStreamingActivity";
 
 #if !RELEASE_LOG_DISABLED
 static NSString * const WebKitLogCookieInformationDefaultsKey = @"WebKitLogCookieInformation";
@@ -282,6 +278,9 @@ static AccessibilityPreferences accessibilityPreferences()
 #if ENABLE(ACCESSIBILITY_ANIMATION_CONTROL)
     preferences.imageAnimationEnabled = AXPreferenceHelpers::imageAnimationEnabled();
 #endif
+#if ENABLE(ACCESSIBILITY_VIDEO_AUTOPLAY_CONTROL)
+    preferences.videoAutoplayPreviewsEnabled = AXPreferenceHelpers::videoAutoplayPreviewsEnabled();
+#endif
 #if ENABLE(ACCESSIBILITY_NON_BLINKING_CURSOR)
     preferences.prefersNonBlinkingCursor = AXPreferenceHelpers::prefersNonBlinkingCursor();
 #endif
@@ -349,11 +348,10 @@ void WebProcessPool::platformInitialize(NeedsGlobalStaticInitialization needsGlo
         installMemoryPressureHandler();
 
 #if PLATFORM(IOS_FAMILY) && !PLATFORM(MACCATALYST)
-    if (!_MGCacheValid()) {
-        dispatch_async(globalDispatchQueueSingleton(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+    dispatch_async(globalDispatchQueueSingleton(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+        if (!_MGCacheValid())
             [adoptNS([[objc_getClass("MobileGestaltHelperProxy") alloc] init]) proxyRebuildCache];
-        });
-    }
+    });
 #endif
 
 #if PLATFORM(MAC)
@@ -479,8 +477,6 @@ ALLOW_DEPRECATED_DECLARATIONS_END
     parameters.contentSizeCategory = contentSizeCategory();
     parameters.containerTemporaryDirectory = WebsiteDataStore::defaultResolvedContainerTemporaryDirectory();
 #endif
-
-    parameters.mobileGestaltExtensionHandle = process.createMobileGestaltSandboxExtensionIfNeeded();
 
 #if (PLATFORM(MAC) || PLATFORM(MACCATALYST)) && !ENABLE(LAUNCHSERVICES_SANDBOX_EXTENSION_BLOCKING)
     if (auto launchServicesExtensionHandle = SandboxExtension::createHandleForMachLookup("com.apple.coreservices.launchservicesd"_s, std::nullopt))
@@ -862,7 +858,7 @@ void WebProcessPool::registerNotificationObservers()
     }];
 
     m_accessibilityDisplayOptionsNotificationObserver = [retainPtr([NSWorkspace.sharedWorkspace notificationCenter]) addObserverForName:NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification object:nil queue:[NSOperationQueue currentQueue] usingBlock:^(NSNotification *notification) {
-        screenPropertiesChanged();
+        screenPropertiesChanged("NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification"_s);
     }];
 
     m_scrollerStyleNotificationObserver = [[NSNotificationCenter defaultCenter] addObserverForName:NSPreferredScrollerStyleDidChangeNotification object:nil queue:[NSOperationQueue currentQueue] usingBlock:^(NSNotification *notification) {
@@ -882,7 +878,7 @@ void WebProcessPool::registerNotificationObservers()
     }];
 
     m_didChangeScreenParametersNotificationObserver = [[NSNotificationCenter defaultCenter] addObserverForName:NSApplicationDidChangeScreenParametersNotification object:NSAppSingleton() queue:[NSOperationQueue currentQueue] usingBlock:^(NSNotification *notification) {
-        screenPropertiesChanged();
+        screenPropertiesChanged("NSApplicationDidChangeScreenParametersNotification"_s);
     }];
 #if HAVE(SUPPORT_HDR_DISPLAY_APIS)
     m_didBeginSuppressingHighDynamicRange = [[NSNotificationCenter defaultCenter] addObserverForName:NSApplicationShouldBeginSuppressingHighDynamicRangeContentNotification object:NSAppSingleton() queue:[NSOperationQueue currentQueue] usingBlock:^(NSNotification *notification) {
@@ -990,6 +986,9 @@ ALLOW_DEPRECATED_DECLARATIONS_END
 #if ENABLE(ACCESSIBILITY_ANIMATION_CONTROL)
     if (canLoadkAXSReduceMotionAutoplayAnimatedImagesChangedNotification())
         addCFNotificationObserver(accessibilityPreferencesChangedCallback, getkAXSReduceMotionAutoplayAnimatedImagesChangedNotificationSingleton());
+#endif
+#if ENABLE(ACCESSIBILITY_VIDEO_AUTOPLAY_CONTROL)
+    addCFNotificationObserver(accessibilityPreferencesChangedCallback, (__bridge CFStringRef)UIAccessibilityVideoAutoplayStatusDidChangeNotification, CFNotificationCenterGetLocalCenterSingleton());
 #endif
 #if ENABLE(ACCESSIBILITY_NON_BLINKING_CURSOR)
     addCFNotificationObserver(accessibilityPreferencesChangedCallback, kAXSPrefersNonBlinkingCursorIndicatorDidChangeNotification);
@@ -1288,7 +1287,85 @@ void WebProcessPool::notifyPreferencesChanged(const String& domain, const String
 }
 #endif // ENABLE(CFPREFS_DIRECT_MODE)
 
-void WebProcessPool::screenPropertiesChanged()
+void WebProcessPool::sendScreenPropertiesChangedToAllProcesses(const WebCore::ScreenProperties& screenProperties, ASCIILiteral reason)
+{
+    static constexpr Seconds excessiveUpdateWindow { 60_s };
+    static constexpr unsigned excessiveUpdateThreshold = 600;
+
+    auto now = ApproximateTime::now();
+    if (now - m_screenPropertiesUpdateReasonsTime > excessiveUpdateWindow) {
+        if (m_logScreenPropertiesUpdateReasonsTimer.isActive()) {
+            // Drain any pending log first so we don't drop counts that were about to be reported.
+            m_logScreenPropertiesUpdateReasonsTimer.stop();
+            logScreenPropertiesUpdateReasonsTimerFired();
+        } else {
+            m_screenPropertiesUpdateReasons.clear();
+            m_screenPropertiesUpdateCount = 0;
+            m_screenPropertiesUpdateReasonsTime = now;
+        }
+    }
+    m_screenPropertiesUpdateReasons.add(reason);
+    ++m_screenPropertiesUpdateCount;
+
+    if (m_screenPropertiesUpdateCount > excessiveUpdateThreshold && !m_logScreenPropertiesUpdateReasonsTimer.isActive())
+        m_logScreenPropertiesUpdateReasonsTimer.startOneShot(excessiveUpdateWindow - (now - m_screenPropertiesUpdateReasonsTime));
+
+    static constexpr Seconds debounceInterval { 1_s };
+
+    if (m_screenPropertiesUpdateTimer.isActive()) {
+        ASSERT(m_pendingScreenProperties);
+        *m_pendingScreenProperties = screenProperties;
+        return;
+    }
+
+    auto elapsed = now - m_lastScreenPropertiesSendTime;
+    if (elapsed >= debounceInterval) {
+        m_lastScreenPropertiesSendTime = now;
+        dispatchScreenPropertiesChangedToAllProcesses(screenProperties);
+        return;
+    }
+
+    m_pendingScreenProperties = makeUnique<WebCore::ScreenProperties>(screenProperties);
+    m_screenPropertiesUpdateTimer.startOneShot(debounceInterval - elapsed);
+}
+
+void WebProcessPool::logScreenPropertiesUpdateReasonsTimerFired()
+{
+    ASCIILiteral mostCommonReason;
+    unsigned mostCommonCount = 0;
+    for (const auto& entry : m_screenPropertiesUpdateReasons) {
+        if (entry.value > mostCommonCount) {
+            mostCommonCount = entry.value;
+            mostCommonReason = entry.key;
+        }
+    }
+    auto elapsed = ApproximateTime::now() - m_screenPropertiesUpdateReasonsTime;
+    WEBPROCESSPOOL_RELEASE_LOG(DisplayLink, "Excessive screen property updates: %u updates over %.1f seconds, most common reason: %" PUBLIC_LOG_STRING " (%u times)", m_screenPropertiesUpdateCount, elapsed.seconds(), mostCommonReason.characters(), mostCommonCount);
+
+    m_screenPropertiesUpdateReasons.clear();
+    m_screenPropertiesUpdateCount = 0;
+    m_screenPropertiesUpdateReasonsTime = ApproximateTime::now();
+}
+
+void WebProcessPool::screenPropertiesUpdateTimerFired()
+{
+    ASSERT(m_pendingScreenProperties);
+    auto pendingProperties = std::exchange(m_pendingScreenProperties, nullptr);
+    m_lastScreenPropertiesSendTime = ApproximateTime::now();
+    dispatchScreenPropertiesChangedToAllProcesses(*pendingProperties);
+}
+
+void WebProcessPool::dispatchScreenPropertiesChangedToAllProcesses(const WebCore::ScreenProperties& screenProperties)
+{
+    sendToAllProcesses(Messages::WebProcess::SetScreenProperties(screenProperties));
+
+#if PLATFORM(MAC) && ENABLE(GPU_PROCESS)
+    if (RefPtr gpuProcess = this->gpuProcess())
+        gpuProcess->setScreenProperties(screenProperties);
+#endif
+}
+
+void WebProcessPool::screenPropertiesChanged(ASCIILiteral reason)
 {
     auto screenProperties = WebCore::collectScreenProperties();
 #if HAVE(SUPPORT_HDR_DISPLAY)
@@ -1301,26 +1378,17 @@ void WebProcessPool::screenPropertiesChanged()
         }
     }
 #endif
-    sendToAllProcesses(Messages::WebProcess::SetScreenProperties(screenProperties));
 
-#if PLATFORM(MAC) && ENABLE(GPU_PROCESS)
-    if (RefPtr gpuProcess = this->gpuProcess())
-        gpuProcess->setScreenProperties(screenProperties);
-#endif
+    sendScreenPropertiesChangedToAllProcesses(screenProperties, reason);
 }
 
 #if PLATFORM(MAC)
 void WebProcessPool::displayPropertiesChanged(const WebCore::ScreenProperties& screenProperties, WebCore::PlatformDisplayID displayID, CGDisplayChangeSummaryFlags flags)
 {
-    sendToAllProcesses(Messages::WebProcess::SetScreenProperties(screenProperties));
-
     if (auto* displayLink = displayLinks().existingDisplayLinkForDisplay(displayID))
         displayLink->displayPropertiesChanged();
 
-#if ENABLE(GPU_PROCESS)
-    if (RefPtr gpuProcess = this->gpuProcess())
-        gpuProcess->setScreenProperties(screenProperties);
-#endif
+    sendScreenPropertiesChangedToAllProcesses(screenProperties, "displayPropertiesChanged"_s);
 }
 
 static void displayReconfigurationCallBack(CGDirectDisplayID displayID, CGDisplayChangeSummaryFlags flags, void *userInfo)
@@ -1347,7 +1415,7 @@ static void webProcessPoolHighDynamicRangeDidChangeCallback(CFNotificationCenter
     RunLoop::mainSingleton().dispatch([] {
         auto properties = WebCore::collectScreenProperties();
         for (auto& pool : WebProcessPool::allProcessPools())
-            pool->sendToAllProcesses(Messages::WebProcess::SetScreenProperties(properties));
+            pool->sendScreenPropertiesChangedToAllProcesses(properties, "ShouldPlayHDRVideoChanged"_s);
     });
 }
 
@@ -1388,7 +1456,7 @@ void WebProcessPool::registerHighDynamicRangeChangeCallback()
     static NeverDestroyed<LowPowerModeNotifier> notifier { [](bool) {
         auto properties = WebCore::collectScreenProperties();
         for (auto& pool : WebProcessPool::allProcessPools())
-            pool->sendToAllProcesses(Messages::WebProcess::SetScreenProperties(properties));
+            pool->sendScreenPropertiesChangedToAllProcesses(properties, "LowPowerModeNotifier"_s);
     } };
 }
 #endif // PLATFORM(IOS) || PLATFORM(VISION)
@@ -1397,10 +1465,11 @@ void WebProcessPool::registerHighDynamicRangeChangeCallback()
 void WebProcessPool::didRefreshDisplay()
 {
 #if HAVE(SUPPORT_HDR_DISPLAY)
-    float headroom = currentEDRHeadroomForDisplay(primaryScreenDisplayID());
+    Ref screen = PlatformScreen::singleton();
+    float headroom = currentEDRHeadroomForDisplay(screen->primaryScreenDisplayID());
     if (m_currentEDRHeadroom != headroom) {
         m_currentEDRHeadroom = headroom;
-        screenPropertiesChanged();
+        screenPropertiesChanged("didRefreshDisplayEDRHeadroomChanged"_s);
     }
 #endif
 }
@@ -1413,7 +1482,7 @@ void WebProcessPool::suppressEDR(bool suppressEDR)
         return;
 
     m_suppressEDR = suppressEDR;
-    screenPropertiesChanged();
+    screenPropertiesChanged("suppressEDR"_s);
 #else
     UNUSED_PARAM(m_suppressEDR);
 #endif

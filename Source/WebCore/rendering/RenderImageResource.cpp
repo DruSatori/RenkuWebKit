@@ -31,8 +31,9 @@
 #include "CachedImage.h"
 #include "NullGraphicsContext.h"
 #include "RenderElement.h"
-#include "RenderStyle+GettersInlines.h"
+#include "RenderObjectDocument.h"
 #include "StyleCachedImage.h"
+#include "StyleComputedStyle+GettersInlines.h"
 #include "StyleInvalidImage.h"
 #include <wtf/TZoneMallocInlines.h>
 

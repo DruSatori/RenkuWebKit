@@ -25,9 +25,9 @@
 #include "FontCascadeInlines.h"
 #include "RenderElementInlines.h"
 #include "RenderSVGInlineText.h"
-#include "RenderStyle+GettersInlines.h"
 #include "SVGLengthContext.h"
 #include "SVGTextMetrics.h"
+#include "StyleComputedStyle+GettersInlines.h"
 #include "StylePrimitiveNumericTypes+Evaluation.h"
 
 namespace WebCore {
@@ -37,7 +37,7 @@ SVGTextLayoutEngineBaseline::SVGTextLayoutEngineBaseline(const FontCascade& font
 {
 }
 
-float SVGTextLayoutEngineBaseline::calculateBaselineShift(const RenderStyle& style) const
+float SVGTextLayoutEngineBaseline::calculateBaselineShift(const Style::ComputedStyle& style) const
 {
     return WTF::switchOn(style.baselineShift(),
         [](const CSS::Keyword::Baseline&) -> float {
@@ -146,7 +146,7 @@ float SVGTextLayoutEngineBaseline::calculateAlignmentBaselineShift(bool isVertic
     return 0;
 }
 
-float SVGTextLayoutEngineBaseline::calculateGlyphOrientationAngle(bool isVerticalText, const RenderStyle& style, const char16_t& character) const
+float SVGTextLayoutEngineBaseline::calculateGlyphOrientationAngle(bool isVerticalText, const Style::ComputedStyle& style, const char32_t& character) const
 {
     if (isVerticalText) {
         return Style::valueRepresentation(style.glyphOrientationVertical(),
@@ -166,13 +166,8 @@ float SVGTextLayoutEngineBaseline::calculateGlyphOrientationAngle(bool isVertica
                 return Style::evaluate<float>(angle);
             }
         );
-    } else {
-        return Style::valueRepresentation(style.glyphOrientationHorizontal(),
-            [](const Style::Angle<>& angle) {
-                return Style::evaluate<float>(angle);
-            }
-        );
-    }
+    } else
+        return 0.0f;
 }
 
 static inline bool glyphOrientationIsMultiplyOf180Degrees(float orientationAngle)
@@ -185,9 +180,6 @@ float SVGTextLayoutEngineBaseline::calculateGlyphAdvanceAndOrientation(bool isVe
     bool orientationIsMultiplyOf180Degrees = glyphOrientationIsMultiplyOf180Degrees(angle);
 
     // The function is based on spec requirements:
-    //
-    // Spec: If the 'glyph-orientation-horizontal' results in an orientation angle that is not a multiple of
-    // of 180 degrees, then the current text position is incremented according to the vertical metrics of the glyph.
     //
     // Spec: If if the 'glyph-orientation-vertical' results in an orientation angle that is not a multiple of
     // 180 degrees, then the current text position is incremented according to the horizontal metrics of the glyph.

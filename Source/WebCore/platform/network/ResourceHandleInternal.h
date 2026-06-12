@@ -135,21 +135,17 @@ public:
     bool m_shouldContentSniff;
     bool m_failsTAOCheck { false };
     bool m_hasCrossOriginRedirect { false };
-    bool m_isCrossOrigin { false };
 
 #if PLATFORM(HAIKU) && !USE(CURL)
     RefPtr<BUrlProtocolHandler> m_urlrequest;
     BString m_url;
 #endif
 
-    bool m_isMainFrameNavigation { false };
-#if PLATFORM(COCOA)
-    bool m_startWhenScheduled { false };
-#endif
 #if USE(CURL)
     bool m_cancelled { false };
     bool m_addedCacheValidationHeaders { false };
 #endif
+    bool m_isMainFrameNavigation { false };
 };
 
 } // namespace WebCore

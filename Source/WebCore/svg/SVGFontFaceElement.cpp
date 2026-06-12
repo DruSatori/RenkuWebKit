@@ -42,9 +42,9 @@
 #include "SVGGlyphElement.h"
 #include "SVGNames.h"
 #include "SVGPropertyOwnerRegistry.h"
+#include "StyleDocumentScope.h"
 #include "StyleResolver.h"
 #include "StyleRule.h"
-#include "StyleScope.h"
 #include <math.h>
 #include <wtf/TZoneMallocInlines.h>
 
@@ -296,7 +296,7 @@ Node::NeedsPostConnectionSteps SVGFontFaceElement::insertionSteps(InsertionType 
         ASSERT(!m_fontElement);
         return NeedsPostConnectionSteps::No;
     }
-    protect(document())->svgExtensions().registerSVGFontFaceElement(*this);
+    protect(protect(document())->svgExtensions())->registerSVGFontFaceElement(*this);
 
     rebuildFontFace();
     return result;

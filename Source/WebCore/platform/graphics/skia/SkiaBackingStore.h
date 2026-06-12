@@ -29,11 +29,13 @@
 #include "CoordinatedBackingStoreProxy.h"
 #include "FloatRect.h"
 WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_BEGIN
+#include <skia/core/SkCanvas.h>
 #include <skia/core/SkSurface.h>
 WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_END
 #include <wtf/HashMap.h>
 
 namespace WebCore {
+class BitmapTexture;
 class CoordinatedTileBuffer;
 
 class SkiaBackingStore {
@@ -46,6 +48,7 @@ public:
 
     void update(const FloatSize&, float scale, CoordinatedBackingStoreProxy::Update&&);
     void paintToCanvas(SkCanvas&, const SkPaint&);
+    Vector<SkCanvas::ImageSetEntry> buildImageSet(size_t matrixIndex, float opacity, bool enableAntialias) const;
     void drawDebugBorders(SkCanvas&, const SkPaint&);
 
 private:
@@ -61,16 +64,15 @@ private:
 
         void update(const IntRect& dirtyRect, const IntRect& tileRect, CoordinatedTileBuffer&);
         const FloatRect& rect() const LIFETIME_BOUND { return m_rect; }
-        sk_sp<SkImage> image();
+        sk_sp<SkImage> image() const;
 
     private:
-        bool tryEnsureSurface(const IntSize&, CoordinatedTileBuffer&);
+        void ensureTexture(const IntSize&, CoordinatedTileBuffer&);
 
         float m_scale { 1. };
         FloatRect m_rect;
-        sk_sp<SkSurface> m_surface;
-        unsigned m_textureID { 0 };
-        sk_sp<SkImage> m_cachedImage;
+        RefPtr<BitmapTexture> m_texture;
+        mutable sk_sp<SkImage> m_cachedImage;
     };
 
     HashMap<uint32_t, Tile> m_tiles;

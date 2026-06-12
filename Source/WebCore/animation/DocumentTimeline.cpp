@@ -248,10 +248,10 @@ bool DocumentTimeline::animationCanBeRemoved(WebAnimation& animation)
         return false;
 
 IGNORE_GCC_WARNINGS_BEGIN("dangling-reference")
-    CheckedRef style = [&]() -> const RenderStyle& {
+    CheckedRef style = [&]() -> const Style::ComputedStyle& {
         if (auto* renderer = target->renderer())
             return renderer->style();
-        return RenderStyle::defaultStyleSingleton();
+        return Style::ComputedStyle::defaultStyleSingleton();
     }();
 IGNORE_GCC_WARNINGS_END
 
@@ -544,8 +544,7 @@ Ref<AcceleratedTimeline> DocumentTimeline::createAcceleratedRepresentation() con
     ASSERT(m_document->window());
     ASSERT(m_document->settings().threadedTimeBasedAnimationsEnabled());
     Ref window = *m_document->window();
-    auto monotonicOriginTime = MonotonicTime::fromRawSeconds(m_originTime.seconds());
-    auto convertedOriginTime = m_originTime - window->performance().relativeTimeFromTimeOriginInReducedResolutionSeconds(monotonicOriginTime);
+    auto convertedOriginTime = window->performance().monotonicTimeFromOriginRelative(m_originTime).secondsSinceEpoch();
     return AcceleratedTimeline::create(m_acceleratedTimelineIdentifier, convertedOriginTime);
 }
 #endif

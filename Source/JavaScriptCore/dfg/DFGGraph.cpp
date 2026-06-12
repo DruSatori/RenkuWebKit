@@ -69,7 +69,7 @@ namespace JSC { namespace DFG {
 static constexpr bool dumpOSRAvailabilityData = false;
 
 // Creates an array of stringized names.
-static constexpr auto dfgOpNames = std::to_array<ASCIILiteral>({
+static constexpr auto dfgOpNames = WTF::toArray<ASCIILiteral>({
 #define STRINGIZE_DFG_OP_ENUM(opcode, flags) #opcode ## _s ,
     FOR_EACH_DFG_OP(STRINGIZE_DFG_OP_ENUM)
 #undef STRINGIZE_DFG_OP_ENUM
@@ -1555,6 +1555,28 @@ ObjectPropertyConditionSet Graph::tryEnsureAbsence(JSGlobalObject* globalObject,
     if (!headStructure)
         return ObjectPropertyConditionSet::invalid();
 
+    auto isAbsenceCacheable = [&](Structure* structure) {
+        if (structure->typeInfo().overridesGetOwnPropertySlot())
+            return false;
+        if (!structure->propertyAccessesAreCacheable())
+            return false;
+        if (!structure->propertyAccessesAreCacheableForAbsence())
+            return false;
+        if (structure->isDictionary())
+            return false;
+        unsigned attributes;
+        if (isValidOffset(structure->getConcurrently(identifier.uid(), attributes)))
+            return false;
+        if (structure->hasPolyProto())
+            return false;
+        return true;
+    };
+
+    // generateConditionsForPropertyMissConcurrently only walks the prototype chain, so validate
+    // headStructure first.
+    if (!isAbsenceCacheable(headStructure))
+        return ObjectPropertyConditionSet::invalid();
+
     auto result = generateConditionsForPropertyMissConcurrently(globalObject->vm(), globalObject, headStructure, identifier.uid());
     if (!result.isValid())
         return result;
@@ -1564,22 +1586,7 @@ ObjectPropertyConditionSet Graph::tryEnsureAbsence(JSGlobalObject* globalObject,
         if (!object)
             return ObjectPropertyConditionSet::invalid();
 
-        auto* structure = object->structure();
-        if (structure->typeInfo().overridesGetOwnPropertySlot())
-            return ObjectPropertyConditionSet::invalid();
-
-        if (!structure->propertyAccessesAreCacheable())
-            return ObjectPropertyConditionSet::invalid();
-
-        if (!structure->propertyAccessesAreCacheableForAbsence())
-            return ObjectPropertyConditionSet::invalid();
-
-        unsigned attributes;
-        PropertyOffset offset = structure->getConcurrently(identifier.uid(), attributes);
-        if (isValidOffset(offset))
-            return ObjectPropertyConditionSet::invalid();
-
-        if (structure->hasPolyProto())
+        if (!isAbsenceCacheable(object->structure()))
             return ObjectPropertyConditionSet::invalid();
     }
     return result;

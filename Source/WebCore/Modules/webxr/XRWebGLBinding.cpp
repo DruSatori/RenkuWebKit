@@ -109,7 +109,7 @@ ExceptionOr<XRLayerLayout> XRWebGLBinding::determineLayout(XRTextureType texture
             if (textureType == XRTextureType::TextureArray)
                 return layout;
         }
-        if (layout == XRLayerLayout::Default || layout == XRLayerLayout::Stereo)
+        if ((layout == XRLayerLayout::Default || layout == XRLayerLayout::Stereo) && textureType == XRTextureType::Texture)
             return XRLayerLayout::StereoLeftRight;
         return layout;
     };
@@ -209,6 +209,11 @@ ExceptionOr<Ref<XRProjectionLayer>> XRWebGLBinding::createProjectionLayer(Script
             if (baseContext->isContextLost())
                 return Exception { ExceptionCode::InvalidStateError, "Cannot create a projection layer with a lost WebGL context"_s };
 
+            if (init.textureType == XRTextureType::TextureArray) {
+                if (!baseContext->isWebGL2())
+                    return Exception { ExceptionCode::InvalidStateError, "Texture array is only supported on WebGL2 contexts."_s };
+            }
+
             // The following two checks are really part of the allocate textures algorithm, but we need to fail early for the projection layer case
             // as the allocation happens lazily when getViewSubImage() is called.
             if (!colorFormatIsSupportedForProjectionLayer(init.colorFormat))
@@ -244,32 +249,21 @@ ExceptionOr<Ref<XRProjectionLayer>> XRWebGLBinding::createProjectionLayer(Script
     );
 }
 
-ExceptionOr<Vector<RefPtr<WebGLOpaqueTexture>>> XRWebGLBinding::allocateColorTexturesForLayer(XRCompositionLayer& layer, XRTextureType textureType, const XRLayerInit& /*init*/)
+ExceptionOr<Vector<RefPtr<WebGLOpaqueTexture>>> XRWebGLBinding::allocateColorTexturesForLayer(XRCompositionLayer& layer)
 {
     return WTF::switchOn(m_context,
         [&](const Ref<WebGLRenderingContextBase>& baseContext) -> ExceptionOr<Vector<RefPtr<WebGLOpaqueTexture>>> {
             if (baseContext->isContextLost())
                 return Exception { ExceptionCode::InvalidStateError, "Cannot create a layer with a lost WebGL context"_s };
 
-            Vector<RefPtr<WebGLOpaqueTexture>> textures;
-            switch (layer.layout()) {
-            case XRLayerLayout::Mono:
-            case XRLayerLayout::Stereo:
-            case XRLayerLayout::StereoLeftRight:
-            case XRLayerLayout::StereoTopBottom: {
-                if (textureType == XRTextureType::TextureArray)
-                    return Exception { ExceptionCode::NotSupportedError, "Texture arrays not implemented."_s };
-                RefPtr currentColorTexture = static_cast<XRWebGLLayerBacking&>(layer.backing()).currentColorTexture();
-                if (!currentColorTexture)
-                    return Exception { ExceptionCode::InvalidStateError, "Failed to get the current color texture."_s };
-                textures.append(currentColorTexture);
-                break;
-            }
-            case XRLayerLayout::Default:
-                ASSERT_NOT_REACHED_WITH_MESSAGE("Default layout is not supported for non projection Layers");
-                return Exception { ExceptionCode::NotSupportedError, "Default layout is not supported for non projection Layers."_s };
-            };
+            ASSERT(layer.layout() != XRLayerLayout::Default);
 
+            // Layout / textureType differences (size, array length, texture target) are baked into the swapchain at construction time.
+            Vector<RefPtr<WebGLOpaqueTexture>> textures;
+            RefPtr currentColorTexture = static_cast<XRWebGLLayerBacking&>(layer.backing()).currentColorTexture();
+            if (!currentColorTexture)
+                return Exception { ExceptionCode::InvalidStateError, "Failed to get the current color texture."_s };
+            textures.append(currentColorTexture);
             return textures;
         },
         [](std::monostate) {
@@ -279,7 +273,7 @@ ExceptionOr<Vector<RefPtr<WebGLOpaqueTexture>>> XRWebGLBinding::allocateColorTex
 }
 
 // https://immersive-web.github.io/layers/#allocate-depth-textures
-ExceptionOr<Vector<RefPtr<WebGLOpaqueTexture>>> XRWebGLBinding::allocateDepthTexturesForLayer(XRCompositionLayer& layer, XRTextureType textureType, const XRLayerInit& init)
+ExceptionOr<Vector<RefPtr<WebGLOpaqueTexture>>> XRWebGLBinding::allocateDepthTexturesForLayer(XRCompositionLayer& layer, const XRLayerInit& init)
 {
     return WTF::switchOn(m_context,
         [&](const Ref<WebGLRenderingContextBase>& baseContext) -> ExceptionOr<Vector<RefPtr<WebGLOpaqueTexture>>> {
@@ -287,38 +281,16 @@ ExceptionOr<Vector<RefPtr<WebGLOpaqueTexture>>> XRWebGLBinding::allocateDepthTex
                 return Exception { ExceptionCode::InvalidStateError, "Cannot create depth textures with a lost WebGL context"_s };
 
             Vector<RefPtr<WebGLOpaqueTexture>> textures;
-            if (!init.depthFormat)
+            if (!init.depthFormat || !*init.depthFormat)
                 return textures;
 
             ASSERT(depthFormatIsSupportedForNonProjectionLayer(*init.depthFormat));
+            ASSERT(layer.layout() != XRLayerLayout::Default);
 
-            switch (layer.layout()) {
-            case XRLayerLayout::Mono: {
-                if (textureType == XRTextureType::TextureArray)
-                    return Exception { ExceptionCode::NotSupportedError, "Texture arrays not implemented."_s };
-                RefPtr currentDepthTexture = static_cast<XRWebGLLayerBacking&>(layer.backing()).currentDepthTexture();
-                if (!currentDepthTexture)
-                    return Exception { ExceptionCode::InvalidStateError, "Failed to get the current depth texture."_s };
-                textures.append(currentDepthTexture);
-                break;
-            }
-            case XRLayerLayout::Stereo: {
-                if (textureType == XRTextureType::TextureArray)
-                    return Exception { ExceptionCode::NotSupportedError, "Texture arrays not implemented."_s };
-                return Exception { ExceptionCode::NotSupportedError, "Stereo depth textures not implemented."_s };
-            }
-            case XRLayerLayout::StereoLeftRight:
-            case XRLayerLayout::StereoTopBottom: {
-                if (textureType == XRTextureType::TextureArray)
-                    return Exception { ExceptionCode::NotSupportedError, "Texture arrays not implemented."_s };
-                textures.append(static_cast<XRWebGLLayerBacking&>(layer.backing()).currentDepthTexture());
-                break;
-            }
-            case XRLayerLayout::Default:
-                ASSERT_NOT_REACHED_WITH_MESSAGE("Default layout is not supported for non projection Layers");
-                return Exception { ExceptionCode::NotSupportedError, "Default layout is not supported for non projection Layers."_s };
-            };
-
+            RefPtr currentDepthTexture = static_cast<XRWebGLLayerBacking&>(layer.backing()).currentDepthTexture();
+            if (!currentDepthTexture)
+                return Exception { ExceptionCode::InvalidStateError, "Failed to get the current depth texture."_s };
+            textures.append(currentDepthTexture);
             return textures;
         },
         [](std::monostate) {
@@ -343,6 +315,17 @@ ExceptionOr<void> XRWebGLBinding::validateCompositionLayerInitParameters(const X
 
     // The following checks are really part of the allocate textures algorithm, but we prefer to early fail here
     // as the allocation happens lazily when getSubImage() is called.
+    if (init.textureType == XRTextureType::TextureArray) {
+        bool isWebGL2Context = WTF::switchOn(m_context,
+            [](const Ref<WebGL2RenderingContext>&) { return true; },
+            [](const Ref<WebGLRenderingContext>&) { return false; },
+            [](std::monostate) {
+                return false;
+            });
+        if (!isWebGL2Context)
+            return Exception { ExceptionCode::InvalidStateError, "Texture array is only supported on WebGL 2.0 contexts."_s };
+    }
+
     if (init.mipLevels < 1)
         return Exception { ExceptionCode::InvalidStateError, "Mip levels lower than 1 are invalid."_s };
     if (init.mipLevels > 1) {
@@ -356,7 +339,7 @@ ExceptionOr<void> XRWebGLBinding::validateCompositionLayerInitParameters(const X
     if (!colorFormatIsSupportedForNonProjectionLayer(init.colorFormat))
         return Exception { ExceptionCode::NotSupportedError, "Unsupported texture format."_s };
 
-    if (init.depthFormat && !depthFormatIsSupportedForNonProjectionLayer(*init.depthFormat))
+    if (init.depthFormat && *init.depthFormat && !depthFormatIsSupportedForNonProjectionLayer(*init.depthFormat))
         return Exception { ExceptionCode::NotSupportedError, "Unsupported texture depth format."_s };
 
     return { };
@@ -430,11 +413,13 @@ bool XRWebGLBinding::validateXRWebGLSubImageCreation(const XRCompositionLayer& l
     return true;
 }
 
-IntRect XRWebGLBinding::rectForView(const XRProjectionLayer& layer, const WebXRView& view) const
+IntRect XRWebGLBinding::rectForView(const XRProjectionLayer& layer, const XRTextureType textureType, const WebXRView& view) const
 {
-    // If the layer is not side-by-side return the full texture size adjusted by the viewport scale.
-    if (layer.textureArrayLength() > 1)
-        return { 0, 0, static_cast<int>(layer.textureWidth() * view.requestedViewportScale()), static_cast<int>(layer.textureHeight() * view.requestedViewportScale()) };
+    // For texture arrays each slice is textureWidth/arrayLength wide; the viewport covers one full slice.
+    if (textureType == XRTextureType::TextureArray) {
+        int perEyeWidth = static_cast<int>(layer.textureWidth()) / static_cast<int>(layer.textureArrayLength());
+        return { 0, 0, static_cast<int>(perEyeWidth * view.requestedViewportScale()), static_cast<int>(layer.textureHeight() * view.requestedViewportScale()) };
+    }
 
     // Otherwise the layer is side-by-side, so the viewports should be distributed across the texture width.
     int viewportWidth = layer.textureWidth() / m_session->views().size();
@@ -450,29 +435,26 @@ ExceptionOr<Vector<RefPtr<WebGLOpaqueTexture>>> XRWebGLBinding::allocateColorTex
                 return Exception { ExceptionCode::InvalidStateError, "Cannot create a projection layer with a lost WebGL context"_s };
 
             Vector<RefPtr<WebGLOpaqueTexture>> textures;
+            auto& backing = static_cast<XRWebGLLayerBacking&>(layer.backing());
             switch (layer.layout()) {
-            case XRLayerLayout::Default:
             case XRLayerLayout::Mono:
                 return Exception { ExceptionCode::NotSupportedError, "Mono layout not implemented."_s };
+            case XRLayerLayout::Default:
             case XRLayerLayout::Stereo:
-                if (textureType == XRTextureType::TextureArray)
-                    return Exception { ExceptionCode::NotSupportedError, "Texture arrays not implemented."_s };
                 for (auto& view : m_session->views()) {
                     if (!view.active)
                         continue;
-                    textures.append(static_cast<XRWebGLLayerBacking&>(layer.backing()).currentColorTexture());
+                    textures.append(backing.currentColorTexture());
                 }
                 break;
-            case XRLayerLayout::StereoLeftRight: {
-                if (textureType == XRTextureType::TextureArray)
-                    return Exception { ExceptionCode::NotSupportedError, "Texture arrays not implemented."_s };
-                textures.append(static_cast<XRWebGLLayerBacking&>(layer.backing()).currentColorTexture());
+            case XRLayerLayout::StereoLeftRight:
+                textures.append(backing.currentColorTexture());
                 break;
-            }
             case XRLayerLayout::StereoTopBottom:
                 return Exception { ExceptionCode::NotSupportedError, "Stereo top bottom not implemented."_s };
             };
 
+            UNUSED_PARAM(textureType);
             UNUSED_PARAM(textureFormat);
             UNUSED_PARAM(scaleFactor);
 
@@ -501,29 +483,26 @@ ExceptionOr<Vector<RefPtr<WebGLOpaqueTexture>>> XRWebGLBinding::allocateDepthTex
             if (baseContext->isWebGL1() && !baseContext->extensionIsEnabled("WEBGL_depth_texture"_s))
                 return textures;
 
+            auto& depthBacking = static_cast<XRWebGLLayerBacking&>(layer.backing());
             switch (layer.layout()) {
-            case XRLayerLayout::Default:
             case XRLayerLayout::Mono:
                 return Exception { ExceptionCode::NotSupportedError, "Mono layout not implemented."_s };
+            case XRLayerLayout::Default:
             case XRLayerLayout::Stereo:
-                if (textureType == XRTextureType::TextureArray)
-                    return Exception { ExceptionCode::NotSupportedError, "Texture arrays not implemented."_s };
                 for (auto& view : m_session->views()) {
                     if (!view.active)
                         continue;
-                    textures.append(static_cast<XRWebGLLayerBacking&>(layer.backing()).currentDepthTexture());
+                    textures.append(depthBacking.currentDepthTexture());
                 }
                 break;
-            case XRLayerLayout::StereoLeftRight: {
-                if (textureType == XRTextureType::TextureArray)
-                    return Exception { ExceptionCode::NotSupportedError, "Texture arrays not implemented."_s };
-                textures.append(static_cast<XRWebGLLayerBacking&>(layer.backing()).currentDepthTexture());
+            case XRLayerLayout::StereoLeftRight:
+                textures.append(depthBacking.currentDepthTexture());
                 break;
-            }
             case XRLayerLayout::StereoTopBottom:
                 return Exception { ExceptionCode::NotSupportedError, "Stereo top bottom not implemented."_s };
             };
 
+            UNUSED_PARAM(textureType);
             UNUSED_PARAM(textureFormat);
             UNUSED_PARAM(scaleFactor);
 
@@ -641,19 +620,22 @@ ExceptionOr<Ref<XRCylinderLayer>> XRWebGLBinding::createCylinderLayer(ScriptExec
 }
 
 // https://immersive-web.github.io/layers/#initialize-the-viewport
-Ref<WebXRViewport> XRWebGLBinding::initializeViewport(IntSize textureSize, XRLayerLayout layout, int offset, int num)
+Ref<WebXRViewport> XRWebGLBinding::initializeViewport(IntSize textureSize, XRLayerLayout layout, XRTextureType textureType, int offset, int num)
 {
     int x = 0;
     int y = 0;
     int width = textureSize.width();
     int height = textureSize.height();
 
-    if (layout == XRLayerLayout::StereoLeftRight) {
-        x = width * offset / num;
-        width /= num;
-    } else if (layout == XRLayerLayout::StereoTopBottom) {
-        y = height * offset / num;
-        height /= num;
+    // For texture arrays each array slice is a full per-view texture so the viewport covers it all.
+    if (textureType == XRTextureType::Texture) {
+        if (layout == XRLayerLayout::StereoLeftRight) {
+            x = width * offset / num;
+            width /= num;
+        } else if (layout == XRLayerLayout::StereoTopBottom) {
+            y = height * offset / num;
+            height /= num;
+        }
     }
     return WebXRViewport::create(IntRect(x, y, width, height));
 }
@@ -678,12 +660,12 @@ ExceptionOr<Ref<XRWebGLSubImage>> XRWebGLBinding::getSubImage(XRCompositionLayer
                     index = layer.isXRCubeLayer() ? 6 : 1;
             }
 
-            auto colorTexturesResult = allocateColorTexturesForLayer(layer, init.textureType, init);
+            auto colorTexturesResult = allocateColorTexturesForLayer(layer);
             if (colorTexturesResult.hasException())
                 return colorTexturesResult.releaseException();
             layer.setColorTextures(colorTexturesResult.releaseReturnValue());
 
-            auto depthTexturesResult = allocateDepthTexturesForLayer(layer, init.textureType, init);
+            auto depthTexturesResult = allocateDepthTexturesForLayer(layer, init);
             if (depthTexturesResult.hasException())
                 return depthTexturesResult.releaseException();
             layer.setDepthStencilTextures(depthTexturesResult.releaseReturnValue());
@@ -692,7 +674,7 @@ ExceptionOr<Ref<XRWebGLSubImage>> XRWebGLBinding::getSubImage(XRCompositionLayer
                 return Exception { ExceptionCode::InvalidStateError, "Validation does not PASS."_s };
 
             int viewsPerTexture = layout == XRLayerLayout::StereoLeftRight || layout == XRLayerLayout::StereoTopBottom ? 2 : 1;
-            Ref viewport = initializeViewport(IntSize(init.viewPixelWidth, init.viewPixelHeight), layout, index, viewsPerTexture);
+            Ref viewport = initializeViewport(IntSize(init.viewPixelWidth, init.viewPixelHeight), layout, init.textureType, index, viewsPerTexture);
 
             auto createSubImageResult = XRWebGLSubImage::create(WTF::move(viewport), layer);
             if (createSubImageResult.hasException())
@@ -706,6 +688,8 @@ ExceptionOr<Ref<XRWebGLSubImage>> XRWebGLBinding::getSubImage(XRCompositionLayer
                 });
             }
 
+            const auto& vp = subImage->viewport();
+            layer.backing().clearTexturesIfNeeded(IntRect(vp.x(), vp.y(), vp.width(), vp.height()), subImage->imageIndex());
             return subImage;
         },
         [](const auto&) -> ExceptionOr<Ref<XRWebGLSubImage>> {
@@ -752,8 +736,16 @@ ExceptionOr<Ref<XRWebGLSubImage>> XRWebGLBinding::getViewSubImage(XRProjectionLa
         return Exception { ExceptionCode::InvalidStateError, "Cannot get view subimage."_s };
 
     // FIXME: if getViewSubImage() was called previously with the same binding, layer and view, the UA MAY return the same XRWebGLSubImage object as was returned previously.
-    Ref viewport = WebXRViewport::create(rectForView(layer, view));
-    return XRWebGLSubImage::create(WTF::move(viewport), layer);
+    Ref viewport = WebXRViewport::create(rectForView(layer, textureType, view));
+    auto subImageResult = XRWebGLSubImage::create(WTF::move(viewport), layer);
+    if (subImageResult.hasException())
+        return subImageResult.releaseException();
+
+    Ref subImage = subImageResult.releaseReturnValue();
+    subImage->setImageIndex(textureType == XRTextureType::TextureArray && view.eye() == XREye::Right ? 1 : 0);
+    const auto& vp = subImage->viewport();
+    layer.backing().clearTexturesIfNeeded(IntRect(vp.x(), vp.y(), vp.width(), vp.height()), subImage->imageIndex());
+    return subImage;
 }
 
 } // namespace WebCore

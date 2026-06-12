@@ -1050,12 +1050,6 @@ JS_BINDING_IDLS := \
     $(WebCore)/css/DOMMatrix2DInit.idl \
     $(WebCore)/css/DOMMatrixInit.idl \
     $(WebCore)/css/DOMMatrixReadOnly.idl \
-    $(WebCore)/css/DeprecatedCSSOMCounter.idl \
-    $(WebCore)/css/DeprecatedCSSOMPrimitiveValue.idl \
-    $(WebCore)/css/DeprecatedCSSOMRGBColor.idl \
-    $(WebCore)/css/DeprecatedCSSOMRect.idl \
-    $(WebCore)/css/DeprecatedCSSOMValue.idl \
-    $(WebCore)/css/DeprecatedCSSOMValueList.idl \
     $(WebCore)/css/ElementCSSInlineStyle.idl \
     $(WebCore)/css/ElementCSSInlineStyle+Typedom.idl \
     $(WebCore)/css/FontFace.idl \
@@ -1068,6 +1062,12 @@ JS_BINDING_IDLS := \
     $(WebCore)/css/StyleMedia.idl \
     $(WebCore)/css/StyleSheet.idl \
     $(WebCore)/css/StyleSheetList.idl \
+    $(WebCore)/css/deprecated-cssom/DeprecatedCSSOMCounter.idl \
+    $(WebCore)/css/deprecated-cssom/DeprecatedCSSOMPrimitiveValue.idl \
+    $(WebCore)/css/deprecated-cssom/DeprecatedCSSOMRGBColor.idl \
+    $(WebCore)/css/deprecated-cssom/DeprecatedCSSOMRect.idl \
+    $(WebCore)/css/deprecated-cssom/DeprecatedCSSOMValue.idl \
+    $(WebCore)/css/deprecated-cssom/DeprecatedCSSOMValueList.idl \
     $(WebCore)/css/typedom/StylePropertyMap.idl \
     $(WebCore)/css/typedom/StylePropertyMapReadOnly.idl \
 	$(WebCore)/css/typedom/CSSOMKeywordValue.idl \
@@ -1980,11 +1980,6 @@ all : \
     Namespace.h \
     NodeName.cpp \
     NodeName.h \
-    RenderStyleProperties.cpp \
-    RenderStyleProperties.h \
-    RenderStyleProperties+ConstructionInlines.h \
-    RenderStyleProperties+GettersInlines.h \
-    RenderStyleProperties+SettersInlines.h \
     SVGElementFactory.cpp \
     SVGElementFactory.h \
     SVGElementTypeHelpers.h \
@@ -2042,11 +2037,6 @@ CSS_PROPERTY_NAME_FILES = \
     CSSPropertyParsing.cpp \
     CSSPropertyParsing.h \
     CSSStyleProperties+PropertyNames.idl \
-    RenderStyleProperties.cpp \
-    RenderStyleProperties.h \
-    RenderStyleProperties+ConstructionInlines.h \
-    RenderStyleProperties+GettersInlines.h \
-    RenderStyleProperties+SettersInlines.h \
     StyleBuilderGenerated.cpp \
     StyleComputedStyleProperties.cpp \
     StyleComputedStyleProperties.h \

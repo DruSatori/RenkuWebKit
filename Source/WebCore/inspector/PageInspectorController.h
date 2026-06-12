@@ -141,6 +141,7 @@ public:
     WEBCORE_EXPORT InspectorPageAgent& ensurePageAgent();
 
     Inspector::IdentifierRegistry& identifierRegistry() const { return m_identifierRegistry.get(); }
+    WEBCORE_EXPORT void siteIsolationFirstEnabled();
 
     // InspectorEnvironment
     bool developerExtrasEnabled() const override;
@@ -148,7 +149,7 @@ public:
     Inspector::InspectorFunctionCallHandler functionCallHandler() const override;
     Inspector::InspectorEvaluateHandler evaluateHandler() const override;
     void frontendInitialized() override;
-    WTF::Stopwatch& NODELETE executionStopwatch() const final;
+    WEBCORE_EXPORT WTF::Stopwatch& NODELETE executionStopwatch() const final;
     JSC::Debugger* debugger() override;
     JSC::VM& vm() override;
 
