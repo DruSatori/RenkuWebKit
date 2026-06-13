@@ -107,7 +107,7 @@ Path Font::platformPathForGlyph(Glyph glyph) const
 	return Path();
 }
 
-bool FontCascade::canUseGlyphDisplayList(const RenderStyle&)
+bool FontCascade::canUseGlyphDisplayList(const Style::ComputedStyle&)
 {
     return true;
 }

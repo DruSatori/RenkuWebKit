@@ -45,24 +45,24 @@ public:
     Vector<String, 2> mediaControlsScripts() override;
 #endif
 protected:
-    void adjustTextFieldStyle(RenderStyle&, const Element*) const override;
+    void adjustTextFieldStyle(Style::ComputedStyle&, const Element*) const override;
     bool paintTextField(const RenderElement&, const PaintInfo&, const FloatRect&) override;
 
-    void adjustTextAreaStyle(RenderStyle&, const Element*) const override;
+    void adjustTextAreaStyle(Style::ComputedStyle&, const Element*) const override;
     bool paintTextArea(const RenderElement&, const PaintInfo&, const FloatRect&) override;
 
-    void adjustMenuListStyle(RenderStyle&, const Element*) const override;
+    void adjustMenuListStyle(Style::ComputedStyle&, const Element*) const override;
     bool paintMenuList(const RenderElement&, const PaintInfo&, const FloatRect&) override;
 
-    void adjustMenuListButtonStyle(RenderStyle&, const Element*) const override;
+    void adjustMenuListButtonStyle(Style::ComputedStyle&, const Element*) const override;
     void paintMenuListButtonDecorations(const RenderBox&, const PaintInfo&, const FloatRect&) override;
 
-    void adjustSliderTrackStyle(RenderStyle&, const Element*) const override;
+    void adjustSliderTrackStyle(Style::ComputedStyle&, const Element*) const override;
     bool paintSliderTrack(const RenderElement&, const PaintInfo&, const FloatRect&) override;
 
-    void adjustSliderThumbStyle(RenderStyle&, const Element*) const override;
+    void adjustSliderThumbStyle(Style::ComputedStyle&, const Element*) const override;
 
-    void adjustSliderThumbSize(RenderStyle&, const Element*) const override;
+    void adjustSliderThumbSize(Style::ComputedStyle&, const Element*) const override;
 
 #if ENABLE(DATALIST_ELEMENT)
     // Returns size of one slider tick mark for a horizontal track.

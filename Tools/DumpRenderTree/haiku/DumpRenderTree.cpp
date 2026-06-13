@@ -602,7 +602,8 @@ void DumpRenderTreeApp::MessageReceived(BMessage* message)
     }
 
     case RESPONSE_RECEIVED: {
-        if (!done && gTestRunner->dumpResourceLoadCallbacks()) {
+        if (!done) {
+            gTestRunner->dumpResourceLoadCallbacks();
 #if 0
             CString responseDescription(descriptionSuitableForTestResult(response));
             printf("%s - didReceiveResponse %s\n",

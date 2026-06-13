@@ -35,7 +35,7 @@
 #include "PaintInfo.h"
 #include "RenderBox.h"
 #include "RenderElement.h"
-#include "RenderStyle+SettersInlines.h"
+#include "StyleComputedStyle+SettersInlines.h"
 #include "UserAgentScripts.h"
 #include "UserAgentStyleSheets.h"
 #include <ControlLook.h>
@@ -87,18 +87,18 @@ bool RenderThemeHaiku::paintSliderTrack(const RenderElement& object, const Paint
     return false;
 }
 
-void RenderThemeHaiku::adjustSliderTrackStyle(RenderStyle& style, const Element*) const
+void RenderThemeHaiku::adjustSliderTrackStyle(Style::ComputedStyle& style, const Element*) const
 {
     style.setBoxShadow(CSS::Keyword::None {});
 }
 
-void RenderThemeHaiku::adjustSliderThumbStyle(RenderStyle& style, const Element* element) const
+void RenderThemeHaiku::adjustSliderThumbStyle(Style::ComputedStyle& style, const Element* element) const
 {
     RenderTheme::adjustSliderThumbStyle(style, element);
     style.setBoxShadow(CSS::Keyword::None {});
 }
 
-void RenderThemeHaiku::adjustSliderThumbSize(RenderStyle& style, const Element*) const
+void RenderThemeHaiku::adjustSliderThumbSize(Style::ComputedStyle& style, const Element*) const
 {
     const StyleAppearance& appearance = style.appearance();
     if (appearance == StyleAppearance::SliderVertical) {
@@ -154,7 +154,7 @@ Vector<String, 2> RenderThemeHaiku::mediaControlsScripts()
 }
 #endif
 
-void RenderThemeHaiku::adjustTextFieldStyle(RenderStyle&, const Element*) const
+void RenderThemeHaiku::adjustTextFieldStyle(Style::ComputedStyle&, const Element*) const
 {
 }
 
@@ -179,7 +179,7 @@ bool RenderThemeHaiku::paintTextField(const RenderElement& object, const PaintIn
     return false;
 }
 
-void RenderThemeHaiku::adjustTextAreaStyle(RenderStyle& style, const Element* element) const
+void RenderThemeHaiku::adjustTextAreaStyle(Style::ComputedStyle& style, const Element* element) const
 {
 	adjustTextFieldStyle(style, element);
 }
@@ -189,12 +189,12 @@ bool RenderThemeHaiku::paintTextArea(const RenderElement& object, const PaintInf
     return paintTextField(object, info, intRect);
 }
 
-void RenderThemeHaiku::adjustMenuListStyle(RenderStyle& style, const Element* element) const
+void RenderThemeHaiku::adjustMenuListStyle(Style::ComputedStyle& style, const Element* element) const
 {
     adjustMenuListButtonStyle(style, element);
 }
 
-void RenderThemeHaiku::adjustMenuListButtonStyle(RenderStyle& style, const Element*) const
+void RenderThemeHaiku::adjustMenuListButtonStyle(Style::ComputedStyle& style, const Element*) const
 {
     style.resetBorder();
     style.resetBorderRadius();
