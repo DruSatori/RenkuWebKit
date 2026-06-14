@@ -281,6 +281,30 @@ bool RenderThemeHaiku::paintButton(const RenderElement& object, const PaintInfo&
     return false;
 }
 
+void RenderThemeHaiku::adjustColorWellStyle(RenderStyle& style, const Element* element) const
+{
+    RenderTheme::adjustColorWellStyle(style, element);
+}
+
+bool RenderThemeHaiku::paintColorWell(const RenderElement& object, const PaintInfo& info, const FloatRect& zoomedRect)
+{
+    if (!be_control_look)
+        return true;
+
+    rgb_color base = colorForValue(B_CONTROL_BACKGROUND_COLOR, object.useDarkAppearance());
+    BRect rect(zoomedRect);
+    BView* view = info.context().platformContext();
+    uint32 flags = flagsForObject(object) & ~BControlLook::B_CLICKED;
+
+    // Draw the Haiku button-style frame around the swatch. The interior color
+    // is painted by the renderer as the element's background.
+    view->PushState();
+    be_control_look->DrawButtonFrame(view, rect, view->Bounds(), base, view->ViewColor(), flags);
+    view->PopState();
+
+    return false;
+}
+
 Style::PreferredSizePair RenderThemeHaiku::controlSize(StyleAppearance appearance,
     const FontCascade& font, const Style::PreferredSizePair& minimum, float zoom) const
 {

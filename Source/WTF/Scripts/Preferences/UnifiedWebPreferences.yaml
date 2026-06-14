@@ -4412,7 +4412,7 @@ InputTypeColorEnabled:
       default: false
     WebKit:
       "PLATFORM(COCOA) && !PLATFORM(WATCHOS)": true
-      "PLATFORM(GTK) || PLATFORM(WPE)": true
+      "PLATFORM(GTK) || PLATFORM(WPE) || PLATFORM(HAIKU)": true
       default: false
     WebCore:
       default: false

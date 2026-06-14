@@ -34,6 +34,7 @@ list(APPEND WebKit_SOURCES
     UIProcess/LegacySessionStateCodingNone.cpp
     UIProcess/API/haiku/NavigationClient.cpp
     UIProcess/API/haiku/PageClientImplHaiku.cpp
+    UIProcess/API/haiku/WebColorPickerHaiku.cpp
     UIProcess/API/haiku/WebView.cpp
     UIProcess/API/haiku/WebViewBase.cpp
     UIProcess/haiku/BackingStoreHaiku.cpp

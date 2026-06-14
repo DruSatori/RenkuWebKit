@@ -23,25 +23,18 @@
  * THE POSSIBILITY OF SUCH DAMAGE.
  */
 #include "config.h"
+
 #include "PageClientImplHaiku.h"
 
 #include "DrawingAreaProxy.h"
 #include "WebContextMenuProxyHaiku.h"
 #include "WebProcessProxy.h"
 #include "WebColorPicker.h"
+#include "WebColorPickerHaiku.h"
 #include "WebDataListSuggestionsDropdown.h"
 #include "WebViewBase.h"
 
 #include <WebCore/Cursor.h>
-#include "WebCore/Region.h"
-
-#include <View.h>
-#include <Window.h>
-
-#if USE(COORDINATED_GRAPHICS) || USE(TEXTURE_MAPPER)
-#include "DrawingAreaProxyCoordinatedGraphics.h"
-#endif
-
 #include "WebCore/Region.h"
 
 #include <View.h>
@@ -116,7 +109,7 @@ bool PageClientImpl::isViewInWindow()
     return fWebView.Window() != nullptr;
 }
 
-void PageClientImpl::PageClientImpl::processDidExit()
+void PageClientImpl::processDidExit()
 {
     notImplemented();
 }
@@ -213,10 +206,11 @@ Ref<WebContextMenuProxy> PageClientImpl::createContextMenuProxy(WebPageProxy& pa
 }
 #endif
 
-RefPtr<WebColorPicker> PageClientImpl::createColorPicker(WebPageProxy&, const WebCore::Color& intialColor,
-    const WebCore::IntRect&, WebKit::ColorControlSupportsAlpha, Vector<WebCore::Color>&&, std::optional<WebCore::FrameIdentifier>)
+RefPtr<WebColorPicker> PageClientImpl::createColorPicker(WebPageProxy& page, const WebCore::Color& initialColor, const WebCore::IntRect& rect, ColorControlSupportsAlpha,
+    Vector<WebCore::Color>&& suggestions, std::optional<WebCore::FrameIdentifier>)
 {
-    return nullptr;
+    return WebColorPickerHaiku::create(protect(page.colorPickerClient()).ptr(), initialColor, rect,
+        WTF::move(suggestions), &fWebView);
 }
 
 WTF::RefPtr<WebKit::WebDataListSuggestionsDropdown> PageClientImpl::createDataListSuggestionsDropdown(WebKit::WebPageProxy&)

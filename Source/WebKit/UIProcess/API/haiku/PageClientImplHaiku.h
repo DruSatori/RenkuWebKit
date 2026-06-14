@@ -82,7 +82,7 @@ private:
 
     RefPtr<WebKit::WebDateTimePicker> createDateTimePicker(WebPageProxy&) override;
 
-    RefPtr<WebColorPicker> createColorPicker(WebPageProxy&, const WebCore::Color& intialColor,
+    RefPtr<WebColorPicker> createColorPicker(WebPageProxy&, const WebCore::Color& initialColor,
         const WebCore::IntRect&, WebKit::ColorControlSupportsAlpha, Vector<WebCore::Color>&&, std::optional<WebCore::FrameIdentifier>) override;
 
     WTF::RefPtr<WebKit::WebDataListSuggestionsDropdown>
