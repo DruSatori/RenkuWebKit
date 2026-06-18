@@ -32,6 +32,7 @@
 #include "WebColorPicker.h"
 #include "WebColorPickerHaiku.h"
 #include "WebDataListSuggestionsDropdown.h"
+#include "WebDateTimePickerHaiku.h"
 #include "WebViewBase.h"
 
 #include <WebCore/Cursor.h>
@@ -343,8 +344,7 @@ WebViewBase* PageClientImpl::viewWidget()
 
 RefPtr<WebDateTimePicker> PageClientImpl::createDateTimePicker(WebPageProxy& page)
 {
-    //return WebDateTimePickerHaiku::create(page);
-    return nullptr;
+    return WebDateTimePickerHaiku::create(page, &fWebView);
 }
 
 #if ENABLE(FULLSCREEN_API)

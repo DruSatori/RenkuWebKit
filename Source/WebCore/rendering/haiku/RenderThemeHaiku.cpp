@@ -281,7 +281,7 @@ bool RenderThemeHaiku::paintButton(const RenderElement& object, const PaintInfo&
     return false;
 }
 
-void RenderThemeHaiku::adjustColorWellStyle(RenderStyle& style, const Element* element) const
+void RenderThemeHaiku::adjustColorWellStyle(Style::ComputedStyle& style, const Element* element) const
 {
     RenderTheme::adjustColorWellStyle(style, element);
 }

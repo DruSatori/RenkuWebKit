@@ -4445,7 +4445,7 @@ InputTypeDateEnabled:
       "PLATFORM(IOS_FAMILY) || PLATFORM(HAIKU)": true
       default: false
     WebKit:
-      "PLATFORM(COCOA) || PLATFORM(GTK)": true
+      "PLATFORM(COCOA) || PLATFORM(GTK) || PLATFORM(HAIKU)": true
       default: false
     WebCore:
       default: false
@@ -4461,7 +4461,7 @@ InputTypeDateTimeLocalEnabled:
       "PLATFORM(IOS_FAMILY) || PLATFORM(HAIKU)": true
       default: false
     WebKit:
-      "PLATFORM(COCOA) || PLATFORM(GTK)": true
+      "PLATFORM(COCOA) || PLATFORM(GTK) || PLATFORM(HAIKU)": true
       default: false
     WebCore:
       default: false
