@@ -54,6 +54,7 @@ public:
 
     void navigationCallbacks();
     double progress();
+    bool isLoading();
     const char* title();
 
 private:

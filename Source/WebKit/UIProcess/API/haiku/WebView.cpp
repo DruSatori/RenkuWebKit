@@ -127,6 +127,11 @@ double BWebView::progress()
     return fWebViewBase->page()->estimatedProgress();
 }
 
+bool BWebView::isLoading()
+{
+    return fWebViewBase->page()->pageLoadState().isLoading();
+}
+
 const char* BWebView::title()
 {
     return fWebViewBase->page()->pageLoadState().title().utf8().data();

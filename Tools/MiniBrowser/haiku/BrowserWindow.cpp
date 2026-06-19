@@ -292,6 +292,14 @@ void BrowserWindow::UpdateUIForActiveTab()
 		ChangeTitle(title);
 	else
 		SetTitle("MiniBrowser");
+
+	bool loading = webView->isLoading();
+	m_StopButton->SetEnabled(loading);
+	SetStatus(loading ? "loading" : "");
+	if (loading)
+		LoadingProgress(webView->progress());
+	else if (!m_loadingProgressBar->IsHidden())
+		m_loadingProgressBar->Hide();
 }
 
 void BrowserWindow::MessageReceived(BMessage* message)
@@ -424,10 +432,20 @@ void BrowserWindow::ChangeUrl(const char* url)
 
 void BrowserWindow::LoadingProgress(double value)
 {
-	if(value*100<100 && m_loadingProgressBar->IsHidden())
-	m_loadingProgressBar->Show();
+	double percent = value * 100;
 
-	m_loadingProgressBar->SetTo(value*100);
+	// Hide while idle (percent == 0 happens when PageLoadState resets after
+	// didFinishNavigation) or once the load has completed (percent >= 100).
+	if (percent <= 0 || percent >= 100) {
+		if (!m_loadingProgressBar->IsHidden())
+			m_loadingProgressBar->Hide();
+		return;
+	}
+
+	if (m_loadingProgressBar->IsHidden())
+		m_loadingProgressBar->Show();
+
+	m_loadingProgressBar->SetTo(percent);
 }
 
 void BrowserWindow::ChangeTitle(const char* title)
