@@ -84,14 +84,6 @@ std::optional<DateComponents> WeekInputType::setMillisecondToDateComponents(doub
     return DateComponents::fromMillisecondsSinceEpochForWeek(value);
 }
 
-void WeekInputType::handleDOMActivateEvent(Event&)
-{
-}
-
-void WeekInputType::showPicker()
-{
-}
-
 bool WeekInputType::isValidFormat(OptionSet<DateTimeFormatValidationResults> results) const
 {
     return results.containsAll({ DateTimeFormatValidationResults::HasYear, DateTimeFormatValidationResults::HasWeek });

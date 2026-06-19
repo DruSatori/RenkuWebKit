@@ -4478,7 +4478,7 @@ InputTypeMonthEnabled:
       "PLATFORM(IOS_FAMILY)": true
       default: false
     WebKit:
-      "PLATFORM(IOS_FAMILY) || PLATFORM(GTK)": true
+      "PLATFORM(IOS_FAMILY) || PLATFORM(GTK) || PLATFORM(HAIKU)": true
       default: false
     WebCore:
       default: false
@@ -4494,7 +4494,7 @@ InputTypeTimeEnabled:
       "PLATFORM(IOS_FAMILY)": true
       default: false
     WebKit:
-      "PLATFORM(COCOA) || PLATFORM(GTK)": true
+      "PLATFORM(COCOA) || PLATFORM(GTK) || PLATFORM(HAIKU)": true
       default: false
     WebCore:
       default: false
@@ -4510,7 +4510,7 @@ InputTypeWeekEnabled:
     WebKitLegacy:
       default: false
     WebKit:
-      "PLATFORM(IOS_FAMILY) && !PLATFORM(APPLETV) || PLATFORM(GTK)": true
+      "PLATFORM(IOS_FAMILY) && !PLATFORM(APPLETV) || PLATFORM(GTK) || PLATFORM(HAIKU)": true
       default: false
     WebCore:
       default: false
