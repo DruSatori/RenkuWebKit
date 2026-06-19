@@ -26,6 +26,9 @@
 
 #include "APINavigationClient.h"
 
+#include <WebCore/ResourceError.h>
+#include "FrameInfoData.h"
+
 class BWebView;
 
 namespace API {
@@ -49,6 +52,7 @@ private:
     void didCommitNavigation(WebKit::WebPageProxy& page, API::Navigation* navigation, API::Object* userData) override;
     void didReceiveServerRedirectForProvisionalNavigation(WebKit::WebPageProxy& page, API::Navigation* navigation, API::Object* userData) override;
     void didFinishNavigation(WebKit::WebPageProxy& page, API::Navigation* navigation, API::Object* userData) override;
+    void didFailNavigationWithError(WebKit::WebPageProxy& page, const WebKit::FrameInfoData& frameInfo, API::Navigation* navigation, const WTF::URL& url, const WebCore::ResourceError& error, API::Object* userData) override;
 
     BWebView* m_webView;
 };

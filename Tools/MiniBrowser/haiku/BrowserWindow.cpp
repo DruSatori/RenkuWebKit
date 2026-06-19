@@ -184,6 +184,8 @@ bool BrowserWindow::QuitRequested()
 
 void BrowserWindow::Construct(BWebView* webView)
 {
+	m_StopButton->SetEnabled(false);
+
 	fTabView = new BrowserTabView("tabs");
 	fTabView->SetBorder(B_NO_BORDER);
 
@@ -321,6 +323,7 @@ void BrowserWindow::MessageReceived(BMessage* message)
 			if (message->FindPointer("webview", (void**)&source) == B_OK
 				&& source == ActiveWebView()) {
 				SetStatus("loading");
+				m_StopButton->SetEnabled(true);
 			}
 			break;
 		}
@@ -332,6 +335,7 @@ void BrowserWindow::MessageReceived(BMessage* message)
 				&& source == ActiveWebView()) {
 				SetStatus("finished");
 				LoadingProgress(1);
+				m_StopButton->SetEnabled(false);
 			}
 			break;
 		}
@@ -396,6 +400,7 @@ void BrowserWindow::MessageReceived(BMessage* message)
 		case STOP:
 		{
 		    SetStatus("cancelling");
+		    m_StopButton->SetEnabled(false);
 		    BWebView* webView = ActiveWebView();
 		    if (webView)
 		        webView->stop();

@@ -70,3 +70,10 @@ void NavigationClient::didFinishNavigation(WebPageProxy& page, API::Navigation* 
     message.AddPointer("webview", m_webView);
     m_webView->getAppLooper()->PostMessage(&message);
 }
+
+void NavigationClient::didFailNavigationWithError(WebPageProxy& page, const WebKit::FrameInfoData& frameInfo, API::Navigation* navigation, const WTF::URL& url, const WebCore::ResourceError& error, API::Object* userData)
+{
+    BMessage message(DID_FINISH_NAVIGATION);
+    message.AddPointer("webview", m_webView);
+    m_webView->getAppLooper()->PostMessage(&message);
+}
