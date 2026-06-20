@@ -127,7 +127,8 @@ private:
 private:
     DefaultUndoController fUndoController;
     WebViewBase& fWebView;
-
+    bool handleRunOpenPanel(const WebPageProxy&, const WebFrameProxy&, const FrameInfoData&, API::OpenPanelParameters&, WebOpenPanelResultListenerProxy&) override;
+    
 	bool m_isWindowActive { false };
 	bool m_isViewFocused { false };
 };

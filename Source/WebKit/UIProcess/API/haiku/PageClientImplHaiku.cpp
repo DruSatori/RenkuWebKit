@@ -26,6 +26,9 @@
 
 #include "PageClientImplHaiku.h"
 
+#include "APIOpenPanelParameters.h"
+#include "WebOpenPanelResultListenerProxy.h"
+
 #include "DrawingAreaProxy.h"
 #include "WebContextMenuProxyHaiku.h"
 #include "WebProcessProxy.h"
@@ -38,6 +41,10 @@
 #include <WebCore/Cursor.h>
 #include "WebCore/Region.h"
 
+#include <Entry.h>
+#include <FilePanel.h>
+#include <Messenger.h>
+#include <Path.h>
 #include <View.h>
 #include <Window.h>
 
@@ -48,6 +55,57 @@
 namespace WebKit {
 
 using namespace WebCore;
+
+class FilePanelHandler : public BHandler {
+public:
+    FilePanelHandler(WebOpenPanelResultListenerProxy& listener)
+        : BHandler("FilePanelHandler")
+        , m_listener(listener)
+    {
+    }
+
+    void SetPanel(BFilePanel* panel) { m_panel = panel; }
+
+    void MessageReceived(BMessage* message) override
+    {
+        switch (message->what) {
+        case B_REFS_RECEIVED: {
+            Vector<String> paths;
+            entry_ref ref;
+            for (int32 i = 0; message->FindRef("refs", i, &ref) == B_OK; i++) {
+                BPath path(&ref);
+                if (path.InitCheck() == B_OK)
+                    paths.append(String::fromUTF8(path.Path()));
+            }
+            if (!paths.isEmpty())
+                m_listener->chooseFiles(paths);
+            else
+                m_listener->cancel();
+            cleanup();
+            break;
+        }
+        case B_CANCEL:
+            m_listener->cancel();
+            cleanup();
+            break;
+        default:
+            BHandler::MessageReceived(message);
+        }
+    }
+
+private:
+    void cleanup()
+    {
+        delete m_panel;
+        m_panel = nullptr;
+        if (Looper())
+            Looper()->RemoveHandler(this);
+        delete this;
+    }
+
+    RefPtr<WebOpenPanelResultListenerProxy> m_listener;
+    BFilePanel* m_panel { nullptr };
+};
 
 PageClientImpl::PageClientImpl(WebViewBase& view)
     : fWebView(view)
@@ -353,5 +411,26 @@ WebFullScreenManagerProxyClient& PageClientImpl::fullScreenManagerProxyClient()
     //return *this;
 }
 #endif
+
+bool PageClientImpl::handleRunOpenPanel(const WebPageProxy&, const WebFrameProxy&,
+    const FrameInfoData&, API::OpenPanelParameters& parameters,
+    WebOpenPanelResultListenerProxy& listener)
+{
+    auto* handler = new FilePanelHandler(listener);
+    be_app->AddHandler(handler);
+
+    BMessenger messenger(handler);
+    BFilePanel* panel = new BFilePanel(
+        B_OPEN_PANEL,
+        &messenger,
+        nullptr,
+        B_FILE_NODE,
+        parameters.allowMultipleFiles()
+    );
+    handler->SetPanel(panel);
+    panel->Show();
+    return true;  // indicate panel is well handled
+}
+
 
 }
