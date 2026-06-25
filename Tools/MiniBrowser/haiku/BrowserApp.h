@@ -18,6 +18,7 @@ class BrowserApp : public BApplication
 public:
 	BrowserApp(void);
 	void ArgvReceived(int32 argc, char** argv) override;
+	void RefsReceived(BMessage* message) override;
 	void MessageReceived(BMessage *message);
 	void ReadyToRun();
 	void SetHomeURL(const char* url);

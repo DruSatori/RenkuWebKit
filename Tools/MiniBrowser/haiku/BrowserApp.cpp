@@ -5,6 +5,9 @@
 
 #include "cmakeconfig.h"
 
+#include <Entry.h>
+#include <Path.h>
+#include <Url.h>
 #include <Window.h>
 #include <View.h>
 
@@ -108,6 +111,24 @@ void BrowserApp::ArgvReceived(int32 argc, char** argv)
 {
 	if (argc > 1) {
 		SetHomeURL(argv[1]);
+	}
+}
+
+void BrowserApp::RefsReceived(BMessage* message)
+{
+	entry_ref ref;
+	for (int32 i = 0; message->FindRef("refs", i, &ref) == B_OK; i++) {
+		BEntry entry(&ref, true);
+		BPath path;
+		if (!entry.Exists() || entry.GetPath(&path) != B_OK)
+			continue;
+		BUrl url(path);
+
+		BWebView* newWebView = CreateWebView();
+		BMessage addTabMsg(NEW_TAB);
+		addTabMsg.AddPointer("webview", newWebView);
+		addTabMsg.AddString("url", url.UrlString().String());
+		fWindow->PostMessage(&addTabMsg);
 	}
 }
 

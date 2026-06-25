@@ -14,12 +14,14 @@
 #include <GroupLayoutBuilder.h>
 #include <MenuBar.h>
 #include <MenuItem.h>
+#include <Path.h>
 #include <SeparatorView.h>
 #include <SpaceLayoutItem.h>
 #include <StatusBar.h>
 #include <StringView.h>
 #include <TabView.h>
 #include <TextControl.h>
+#include <Url.h>
 
 #include "WebViewConstants.h"
 #include "WebView.h"
@@ -393,8 +395,14 @@ void BrowserWindow::MessageReceived(BMessage* message)
 		case NEW_TAB:
 		{
 			BWebView* newWebView;
-			if (message->FindPointer("webview", (void**)&newWebView) == B_OK)
+			if (message->FindPointer("webview", (void**)&newWebView) == B_OK) {
 				AddTab(newWebView);
+				const char* url;
+				if (message->FindString("url", &url) == B_OK && url != NULL
+					&& url[0] != '\0') {
+					newWebView->loadURIRequest(url);
+				}
+			}
 			break;
 		}
 
@@ -413,6 +421,28 @@ void BrowserWindow::MessageReceived(BMessage* message)
 		    if (webView)
 		        webView->stop();
 		    break;
+		}
+
+		case B_SIMPLE_DATA:
+		case B_REFS_RECEIVED:
+		{
+			// Forward all refs to the app so each one opens in a new tab.
+			type_code type;
+			int32 countFound;
+			if (message->GetInfo("refs", &type, &countFound) != B_OK
+				|| type != B_REF_TYPE) {
+				BWindow::MessageReceived(message);
+				break;
+			}
+
+			BMessage refsMsg(B_REFS_RECEIVED);
+			entry_ref ref;
+			for (int32 i = 0; i < countFound; i++) {
+				if (message->FindRef("refs", i, &ref) == B_OK)
+					refsMsg.AddRef("refs", &ref);
+			}
+			be_app->PostMessage(&refsMsg);
+			break;
 		}
 
 		default:
