@@ -113,7 +113,7 @@ static void adjustRectForOutlineAndShadow(const LegacyRenderSVGModelObject& rend
 
 // Copied from RenderBox, this method likely requires further refactoring to work easily for both SVG and CSS Box Model content.
 // FIXME: This may also need to move into SVGRenderSupport as the RenderBox version depends
-// on borderBoundingBox() which SVG RenderBox subclases (like SVGRenderBlock) do not implement.
+// on borderBoundingBox() which SVG RenderBox subclasses (like SVGRenderBlock) do not implement.
 LayoutRect LegacyRenderSVGModelObject::outlineBoundsForRepaint(const RenderLayerModelObject* repaintContainer, const RenderGeometryMap*) const
 {
     LayoutRect box = enclosingLayoutRect(repaintRectInLocalCoordinates());
@@ -176,8 +176,11 @@ static void getElementCTM(SVGElement* element, AffineTransform& transform)
     RefPtr<Node> current = element;
 
     while (RefPtr currentElement = dynamicDowncast<SVGElement>(current.get())) {
-        localTransform = currentElement->renderer()->localToParentTransform();
-        transform = localTransform.multiply(transform);
+        // Elements with display:contents have no renderer (children are hoisted); skip them in the CTM walk.
+        if (CheckedPtr renderer = currentElement->renderer()) {
+            localTransform = renderer->localToParentTransform();
+            transform = localTransform.multiply(transform);
+        }
         // For getCTM() computation, stop at the nearest viewport element
         if (currentElement == stopAtElement.get())
             break;

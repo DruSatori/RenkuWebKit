@@ -1004,11 +1004,6 @@ framework module WebKit_Private [system] {
     export *
   }
 
-  explicit module WKSpeechRecognitionPermissionCallback {
-    header "WKSpeechRecognitionPermissionCallback.h"
-    export *
-  }
-
   explicit module WKString {
     header "WKString.h"
     export *
@@ -2001,11 +1996,6 @@ framework module WebKit_Private [system] {
 
   explicit module _WKSameDocumentNavigationType {
     header "_WKSameDocumentNavigationType.h"
-    export *
-  }
-
-  explicit module _WKSerializedNode {
-    header "_WKSerializedNode.h"
     export *
   }
 

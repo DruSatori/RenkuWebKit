@@ -332,7 +332,7 @@
         {
             "name": "querySelector",
             "description": "Executes <code>querySelector</code> on a given node.",
-            "targetTypes": ["page"],
+            "targetTypes": ["frame", "page"],
             "parameters": [
                 { "name": "nodeId", "$ref": "NodeId", "description": "Id of the node to query upon." },
                 { "name": "selector", "type": "string", "description": "Selector string." }
@@ -344,7 +344,7 @@
         {
             "name": "querySelectorAll",
             "description": "Executes <code>querySelectorAll</code> on a given node.",
-            "targetTypes": ["page"],
+            "targetTypes": ["frame", "page"],
             "parameters": [
                 { "name": "nodeId", "$ref": "NodeId", "description": "Id of the node to query upon." },
                 { "name": "selector", "type": "string", "description": "Selector string." }
@@ -440,6 +440,7 @@
         {
             "name": "getEventListenersForNode",
             "description": "Returns event listeners relevant to the node.",
+            "targetTypes": ["frame", "page"],
             "parameters": [
                 { "name": "nodeId", "$ref": "NodeId", "description": "Id of the node to get listeners for." },
                 { "name": "includeAncestors", "type": "boolean", "optional": true, "description": "Controls whether ancestor event listeners are included. Defaults to true." }
@@ -451,6 +452,7 @@
         {
             "name": "setEventListenerDisabled",
             "description": "Enable/disable the given event listener. A disabled event listener will not fire.",
+            "targetTypes": ["frame", "page"],
             "parameters": [
                 { "name": "eventListenerId", "$ref": "EventListenerId" },
                 { "name": "disabled", "type": "boolean" }
@@ -727,7 +729,7 @@
         {
             "name": "pushNodeByPathToFrontend",
             "description": "Requests that the node is sent to the caller given its path.",
-            "targetTypes": ["page"],
+            "targetTypes": ["frame", "page"],
             "parameters": [
                 { "name": "path", "type": "string", "description": "Path to node in the proprietary format." }
             ],
@@ -772,17 +774,17 @@
         {
             "name": "undo",
             "description": "Undoes the last performed action.",
-            "targetTypes": ["page"]
+            "targetTypes": ["frame", "page"]
         },
         {
             "name": "redo",
             "description": "Re-does the last undone action.",
-            "targetTypes": ["page"]
+            "targetTypes": ["frame", "page"]
         },
         {
             "name": "markUndoableState",
             "description": "Marks last undoable state.",
-            "targetTypes": ["page"]
+            "targetTypes": ["frame", "page"]
         },
         {
             "name": "focus",
@@ -803,7 +805,7 @@
         {
             "name": "setAllowEditingUserAgentShadowTrees",
             "description": "Controls whether any DOM commands work for nodes inside a UserAgent shadow tree.",
-            "targetTypes": ["page"],
+            "targetTypes": ["frame", "page"],
             "parameters": [
                 { "name": "allow", "type": "boolean" }
             ]

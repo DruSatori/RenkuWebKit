@@ -123,9 +123,10 @@ ThreadedCompositor::ThreadedCompositor(WebPage& webPage, LayerTreeHost& layerTre
 
         glGetIntegerv(GL_MAX_TEXTURE_SIZE, &m_maxTextureSize);
 
-        if (m_useSkia)
+        if (m_useSkia) {
             PlatformDisplay::sharedDisplay().setSkiaGLContextForCurrentThread(WTF::move(context));
-        else {
+            m_threadSafeGrContext = PlatformDisplay::sharedDisplay().skiaGrContext()->threadSafeProxy();
+        } else {
             m_context = WTF::move(context);
             m_textureMapper = TextureMapper::create();
             if (!nativeSurfaceHandle)
@@ -165,6 +166,8 @@ void ThreadedCompositor::invalidate()
         m_textureMapper = nullptr;
         m_surface->willDestroyGLContext();
         m_context = nullptr;
+        if (m_useSkia)
+            PlatformDisplay::sharedDisplay().setSkiaGLContextForCurrentThread(nullptr);
     });
     m_sceneState = nullptr;
     m_layerTreeHost = nullptr;
@@ -293,9 +296,7 @@ void ThreadedCompositor::flushCompositingState(const OptionSet<CompositionReason
     }
 #endif
 
-    m_sceneState->rootLayer().flushCompositingState(reasons, m_useSkia);
-    for (auto& layer : m_sceneState->committedLayers())
-        layer->flushCompositingState(reasons, m_useSkia);
+    m_sceneState->flushCompositingState(reasons, m_useSkia);
 }
 
 void ThreadedCompositor::paintToCurrentGLContext(const TransformationMatrix& matrix, const IntSize& size, const OptionSet<CompositionReason>& reasons)

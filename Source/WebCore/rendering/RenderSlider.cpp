@@ -23,6 +23,7 @@
 
 #include "CSSPropertyNames.h"
 #include "Document.h"
+#include "ElementInlinesLight.h"
 #include "Event.h"
 #include "HTMLInputElement.h"
 #include "HTMLNames.h"
@@ -40,6 +41,7 @@
 #include "ShadowRoot.h"
 #include "SliderThumbElement.h"
 #include "StepRange.h"
+#include "StylePrimitiveNumericTypes+Evaluation.h"
 #include "StyleResolver.h"
 #include <wtf/MathExtras.h>
 #include <wtf/Ref.h>

@@ -54,7 +54,6 @@
 #import <WebKit/WKWebViewPrivateForTesting.h>
 #import <WebKit/WebKit.h>
 #import <WebKit/_WKContentWorldConfiguration.h>
-#import <WebKit/_WKJSHandle.h>
 #import <WebKit/_WKProcessPoolConfiguration.h>
 #import <WebKit/_WKTextPreview.h>
 #import <pal/spi/cocoa/WritingToolsSPI.h>
@@ -74,6 +73,10 @@
 
 @interface WKWebView (Staging_136152077)
 - (void)showWritingTools:(id)sender;
+@end
+
+@interface WKWebView (Staging_179113970)
+- (BOOL)allowsWritingToolsAffordance;
 @end
 
 @interface NSMenu (Extras)
@@ -3548,6 +3551,28 @@ TEST(WritingTools, AppMenuEditableEmpty)
             continue;
 
         EXPECT_EQ([webView validateUserInterfaceItem:subItem], subItem.tag == WTRequestedToolIndex || subItem.tag == WTRequestedToolCompose);
+    }
+}
+
+TEST(WritingTools, ShouldAllowAffordance)
+{
+    {
+        RetainPtr webView = adoptNS([[WritingToolsWKWebView alloc] initWithHTMLString:@"<body><input id='field' type='text' value='AAAA BBBB CCCC'></body>" writingToolsBehavior:CocoaWritingToolsBehaviorComplete]);
+        [webView stringByEvaluatingJavaScript:@"field.focus(); field.setSelectionRange(0, field.value.length)"];
+        [webView waitForNextPresentationUpdate];
+        EXPECT_FALSE([webView allowsWritingToolsAffordance]);
+    }
+    {
+        RetainPtr webView = adoptNS([[WritingToolsWKWebView alloc] initWithHTMLString:@"<body><textarea id='field'>AAAA BBBB CCCC</textarea></body>" writingToolsBehavior:CocoaWritingToolsBehaviorComplete]);
+        [webView stringByEvaluatingJavaScript:@"field.focus(); field.setSelectionRange(0, field.value.length)"];
+        [webView waitForNextPresentationUpdate];
+        EXPECT_TRUE([webView allowsWritingToolsAffordance]);
+    }
+    {
+        RetainPtr webView = adoptNS([[WritingToolsWKWebView alloc] initWithHTMLString:@"<body contenteditable><p>AAAA BBBB CCCC</p></body>" writingToolsBehavior:CocoaWritingToolsBehaviorComplete]);
+        [webView focusDocumentBodyAndSelectAll];
+        [webView waitForNextPresentationUpdate];
+        EXPECT_TRUE([webView allowsWritingToolsAffordance]);
     }
 }
 

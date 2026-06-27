@@ -625,7 +625,8 @@ static bool canCreateStackingContext(const RenderLayer& layer)
         || renderer.shouldApplyPaintContainment()
         || !renderer.style().usedZIndex().isAuto()
         || renderer.style().willChange().canCreateStackingContext()
-        || layer.establishesTopLayer();
+        || layer.establishesTopLayer()
+        || (renderer.isSVGLayerAwareRenderer() && renderer.document().settings().layerBasedSVGEngineEnabled());
 }
 
 bool RenderLayer::shouldBeNormalFlowOnly() const
@@ -1320,7 +1321,9 @@ void RenderLayer::recursiveUpdateLayerPositions(OptionSet<UpdateLayerPositionsFl
         }
 
         // Only the outermost <svg> and / <foreignObject> are potentially scrollable.
-        ASSERT_IMPLIES(is<RenderSVGModelObject>(renderer()) || is<RenderSVGText>(renderer()) || is<RenderSVGInline>(renderer()), !m_scrollableArea);
+        // An SVG renderer reused as the document element (e.g. after replaceChild) can
+        // scroll via normal block layout, so exclude that case.
+        ASSERT_IMPLIES((is<RenderSVGModelObject>(renderer()) || is<RenderSVGText>(renderer()) || is<RenderSVGInline>(renderer())) && !renderer().isDocumentElementRenderer(), !m_scrollableArea);
     }
 
     auto repaintIfNecessary = [&](bool checkForRepaint) {
@@ -2042,9 +2045,6 @@ void RenderLayer::updateDescendantDependentFlags()
 
 bool RenderLayer::computeHasVisibleContent() const
 {
-    if (renderer().isAnonymous() && is<RenderSVGViewportContainer>(renderer()))
-        return false;
-
     if (m_isHiddenByOverflowTruncation)
         return false;
 
@@ -2172,6 +2172,8 @@ bool RenderLayer::updateLayerPosition(OptionSet<UpdateLayerPositionsFlag>* flags
         while (ancestor && !ancestor->hasLayer()) {
             if (auto* boxRenderer = dynamicDowncast<RenderBox>(ancestor))
                 localPoint += boxRenderer->topLeftLocationOffset();
+            else if (auto* svgModelObject = dynamicDowncast<RenderSVGModelObject>(ancestor))
+                localPoint += svgModelObject->locationOffsetEquivalent();
             ancestor = ancestor->parent();
         }
     }
@@ -3906,40 +3908,6 @@ void RenderLayer::paintLayerContents(GraphicsContext& context, const LayerPainti
                 clipRectOptions.add(ClipRectsOption::Temporary);
             collectFragments(layerFragments, localPaintingInfo.rootLayer, paintDirtyRect, ExcludeCompositedPaginatedLayers, PaintingClipRects, clipRectOptions, offsetFromRoot);
             updatePaintingInfoForFragments(layerFragments, localPaintingInfo, localPaintFlags, shouldPaintContent, offsetFromRoot);
-
-            // When non-layer SVG ancestors (e.g. a transformed <g> without its own layer) have
-            // applied transforms to the graphics context, our fragment clip rects — computed in
-            // rootLayer coordinate space — must be inverse-mapped through the accumulated
-            // nonLayerSVGTransform so they end up in our local post-transform space, where the
-            // context is now drawing.
-            //
-            // Skip inverse mapping when rootLayer == this: a prior paintLayerByApplyingTransform
-            // promoted us to be our own rootLayer, so our clip rects (at offsetFromRoot=0 relative
-            // to self) are already in this local space; inverse-mapping would shift them incorrectly.
-            if (localPaintingInfo.nonLayerSVGTransform && localPaintingInfo.rootLayer != this) {
-                if (auto inverse = localPaintingInfo.nonLayerSVGTransform->inverse()) {
-                    float deviceScaleFactor = renderer().document().deviceScaleFactor();
-                    for (auto& fragment : layerFragments) {
-                        if (!fragment.rects.m_foregroundRect.isInfinite()) {
-                            auto mappedForegroundRect = LayoutRect(encloseRectToDevicePixels(inverse->mapRect(FloatRect(fragment.rects.m_foregroundRect.rect())), deviceScaleFactor));
-                            fragment.rects.m_foregroundRect = ClipRect(mappedForegroundRect);
-                        }
-                        if (!fragment.rects.m_backgroundRect.isInfinite()) {
-                            auto mappedBackgroundRect = LayoutRect(encloseRectToDevicePixels(inverse->mapRect(FloatRect(fragment.rects.m_backgroundRect.rect())), deviceScaleFactor));
-                            fragment.rects.m_backgroundRect = ClipRect(mappedBackgroundRect);
-                        }
-                    }
-                }
-            } else if (localPaintingInfo.nonLayerSVGTransform) {
-                // rootLayer == this: our fragment clip rects are at offsetFromRoot=0, already in
-                // this layer's local post-transform space, so the inverse mapping above is
-                // correctly skipped. Descendants will likewise compute their clip rects relative
-                // to rootLayer (=this), in this same local space. The inherited nonLayerSVGTransform
-                // — accumulated from non-layer SVG ancestors above the previous rootLayer — no
-                // longer applies; clear it so descendants do not inverse-map their clip rects
-                // through a stale transform.
-                localPaintingInfo.nonLayerSVGTransform = std::nullopt;
-            }
         }
         
         if (isPaintingCompositedBackground) {
@@ -6353,16 +6321,11 @@ Style::ComputedStyle RenderLayer::createReflectionStyle()
     
     auto reflection = renderer().style().boxReflect().tryReflection();
 
-    // FIXME: This should be removed when bare LengthPercentage<> is moved off of LengthWrapperBase.
-    auto toTranslateLengthPercentage = [](const auto& boxReflectOffset) {
-        return WTF::switchOn(boxReflectOffset, [](const auto& value) { return Style::TranslateLengthPercentage { value }; });
-    };
-
     switch (reflection->direction) {
     case ReflectionDirection::Below:
         newStyle.setTransform({
             { Style::TranslateTransformFunction::create(0_css_px, 100_css_percentage, Style::TransformFunctionType::Translate) },
-            { Style::TranslateTransformFunction::create(0_css_px, toTranslateLengthPercentage(reflection->offset), Style::TransformFunctionType::Translate) },
+            { Style::TranslateTransformFunction::create(0_css_px, reflection->offset, Style::TransformFunctionType::Translate) },
             { Style::ScaleTransformFunction::create(1_css_number, -1_css_number, Style::TransformFunctionType::Scale) },
         });
         break;
@@ -6370,13 +6333,13 @@ Style::ComputedStyle RenderLayer::createReflectionStyle()
         newStyle.setTransform({
             { Style::ScaleTransformFunction::create(1_css_number, -1_css_number, Style::TransformFunctionType::Scale) },
             { Style::TranslateTransformFunction::create(0_css_px, 100_css_percentage, Style::TransformFunctionType::Translate) },
-            { Style::TranslateTransformFunction::create(0_css_px, toTranslateLengthPercentage(reflection->offset), Style::TransformFunctionType::Translate) },
+            { Style::TranslateTransformFunction::create(0_css_px, reflection->offset, Style::TransformFunctionType::Translate) },
         });
         break;
     case ReflectionDirection::Right:
         newStyle.setTransform({
             { Style::TranslateTransformFunction::create(100_css_percentage, 0_css_px, Style::TransformFunctionType::Translate) },
-            { Style::TranslateTransformFunction::create(toTranslateLengthPercentage(reflection->offset), 0_css_px, Style::TransformFunctionType::Translate) },
+            { Style::TranslateTransformFunction::create(reflection->offset, 0_css_px, Style::TransformFunctionType::Translate) },
             { Style::ScaleTransformFunction::create(-1_css_number, 1_css_number, Style::TransformFunctionType::Scale) },
         });
         break;
@@ -6384,7 +6347,7 @@ Style::ComputedStyle RenderLayer::createReflectionStyle()
         newStyle.setTransform({
             { Style::ScaleTransformFunction::create(-1_css_number, 1_css_number, Style::TransformFunctionType::Scale) },
             { Style::TranslateTransformFunction::create(100_css_percentage, 0_css_px, Style::TransformFunctionType::Translate) },
-            { Style::TranslateTransformFunction::create(toTranslateLengthPercentage(reflection->offset), 0_css_px, Style::TransformFunctionType::Translate) },
+            { Style::TranslateTransformFunction::create(reflection->offset, 0_css_px, Style::TransformFunctionType::Translate) },
         });
         break;
     }

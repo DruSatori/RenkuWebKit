@@ -50,6 +50,7 @@
 #include "LoaderStrategy.h"
 #include "LocalFrame.h"
 #include "MatchResultCache.h"
+#include "NodeInlinesLight.h"
 #include "NodeRenderStyle.h"
 #include "Page.h"
 #include "PlatformStrategies.h"
@@ -1996,9 +1997,9 @@ unsigned TreeResolver::maximumRenderTreeDepth()
 {
     static unsigned maximum = [] {
 #if PLATFORM(IOS)
-        if (WTF::IOSApplication::isMaild()) {
-            static const unsigned maximumMaildRenderTreeDepth = 100;
-            return maximumMaildRenderTreeDepth;
+        if (WTF::IOSApplication::isMaild() || WTF::IOSApplication::isMobileMail()) {
+            static const unsigned maximumMailRenderTreeDepth = 100;
+            return maximumMailRenderTreeDepth;
         }
 #endif
         return Settings::defaultMaximumRenderTreeDepth;

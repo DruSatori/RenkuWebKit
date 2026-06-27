@@ -254,33 +254,6 @@ class TestExpectedBuildSteps(unittest.TestCase):
             'validate-change',
             'compile-webkit'
         ],
-        'macOS-Sequoia-Release-WK1-Tests-EWS': [
-            'configure-build',
-            'check-change-relevance',
-            'validate-change',
-            'configuration',
-            'clean-up-git-repo',
-            'prune-coresymbolicationd-cache-if-too-large',
-            'set-credential-helper',
-            'checkout-source',
-            'fetch-branch-references',
-            'checkout-specific-revision',
-            'get-test-expectations-baseline',
-            'show-identifier',
-            'apply-patch',
-            'checkout-pull-request',
-            'validate-change-content',
-            'get-updated-test-expectations',
-            'find-modified-layout-tests',
-            'kill-old-processes',
-            'download-built-product',
-            'extract-built-product',
-            'wait-for-crash-collection',
-            'run-layout-tests-in-stress-mode',
-            'layout-tests',
-            'trigger-crash-log-submission',
-            'set-build-summary'
-        ],
         'macOS-Sequoia-Release-WK2-Tests-EWS': [
             'configure-build',
             'validate-change',
@@ -705,7 +678,7 @@ class TestExpectedBuildSteps(unittest.TestCase):
             'compile-jsc',
             'jscore-test'
         ],
-        'JSC-Tests-EWS': [
+        'JSC-Tests-x86-64-EWS': [
             'configure-build',
             'check-change-relevance',
             'validate-change',
@@ -721,8 +694,8 @@ class TestExpectedBuildSteps(unittest.TestCase):
             'checkout-pull-request',
             'validate-change-content',
             'kill-old-processes',
-            'validate-change',
-            'compile-jsc',
+            'download-built-product',
+            'extract-built-product',
             'jscore-test'
         ],
         'JSC-ARMv7-32bits-Build-EWS': [

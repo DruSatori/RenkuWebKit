@@ -125,6 +125,7 @@ void WebSocketTask::didOpen(WebCore::CurlStreamID)
     m_handshake = makeUnique<WebCore::WebSocketHandshake>(m_request.url(), m_protocol, m_request.httpUserAgent(), m_request.httpHeaderField(WebCore::HTTPHeaderName::Origin), m_request.allowCookies(), false);
     m_handshake->reset();
     m_handshake->addExtensionProcessor(m_deflateFramer.createExtensionProcessor());
+    m_handshake->setClientHandshakeRequestHeaders(m_request.httpHeaderFields());
 
     String cookieHeaderField;
     if (m_request.allowCookies()) {
@@ -316,6 +317,10 @@ Expected<bool, String> WebSocketTask::validateOpeningHandshake()
 
     if (m_handshake->mode() != WebCore::WebSocketHandshake::Connected) {
         auto reason = m_handshake->failureReason();
+        if (!m_handshake->serverHandshakeResponse().isNull()) {
+            if (RefPtr channel = m_channel.get())
+                channel->didReceiveHandshakeResponse(WebCore::ResourceResponse(m_handshake->serverHandshakeResponse()));
+        }
         m_handshake = nullptr;
         return makeUnexpected(reason);
     }

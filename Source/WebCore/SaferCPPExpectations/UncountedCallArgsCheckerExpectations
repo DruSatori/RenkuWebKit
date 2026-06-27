@@ -122,7 +122,6 @@ bindings/js/JSSVGViewSpecCustom.cpp
 bindings/js/JSShadowRootCustom.cpp
 bindings/js/JSStaticRangeCustom.cpp
 bindings/js/JSStylePropertyMapReadOnlyCustom.cpp
-bindings/js/JSSubscriberCustom.cpp
 bindings/js/JSTextTrackCueCustom.cpp
 bindings/js/JSTrustedTypePolicyFactoryCustom.cpp
 bindings/js/JSWebAnimationCustom.cpp
@@ -562,7 +561,6 @@ rendering/RenderListMarker.cpp
 rendering/RenderMenuList.cpp
 rendering/RenderMultiColumnSet.cpp
 rendering/RenderObject.cpp
-rendering/RenderObjectNode.h
 rendering/RenderQuote.cpp
 rendering/RenderReplaced.cpp
 rendering/RenderReplica.cpp
@@ -666,7 +664,7 @@ style/values/images/kinds/StyleCursorImage.cpp
 style/values/images/kinds/StyleGeneratedImage.cpp
 style/values/images/kinds/StyleMultiImage.cpp
 style/values/images/kinds/StylePaintImage.cpp
-style/values/primitives/StyleLengthWrapperData.cpp
+style/values/primitives/StylePrimitiveData.cpp
 style/values/transforms/StyleRotate.cpp
 style/values/transforms/StyleRotate.h
 style/values/transforms/StyleScale.cpp

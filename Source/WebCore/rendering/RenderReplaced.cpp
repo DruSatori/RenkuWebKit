@@ -67,6 +67,7 @@
 #include "StyleComputedStyle+InitialInlines.h"
 #include "StyleComputedStyle+SettersInlines.h"
 #include "StylePrimitiveNumericTypes+Evaluation.h"
+#include "StylePrimitiveNumericTypes+EvaluationMinimum.h"
 #include "VisiblePosition.h"
 #include <wtf/StackStats.h>
 #include <wtf/TZoneMallocInlines.h>
@@ -841,34 +842,27 @@ std::pair<LayoutUnit, LayoutUnit> RenderReplaced::computeIntrinsicKeywordLogical
     return RenderBox::computeIntrinsicKeywordLogicalWidths();
 }
 
-static bool canDeriveIntrinsicWidthFromAspectRatio(const RenderReplaced& replacedRenderer)
+std::pair<LayoutUnit, LayoutUnit> RenderReplaced::computeAspectRatioAdjustedIntrinsicLogicalWidths() const
 {
-    // Determines whether a replaced element with a percentage width can derive its
-    // preferred width from its aspect ratio and a definite block size.
-    // This mirrors shouldComputeLogicalWidthFromAspectRatio() on RenderBox, but also
-    // covers replaced elements that have an intrinsic aspect ratio without a CSS
-    // aspect-ratio property (shouldIgnoreAspectRatio blocks those on the RenderBox path).
+    auto [minLogicalWidth, maxLogicalWidth] = computeIntrinsicLogicalWidths();
 
-    if (!replacedRenderer.hasIntrinsicAspectRatio())
-        return false;
+    if (!hasIntrinsicAspectRatio())
+        return { minLogicalWidth, maxLogicalWidth };
 
-    // Elements with a CSS aspect-ratio already go through shouldComputeLogicalWidthFromAspectRatio.
-    if (replacedRenderer.shouldComputeLogicalWidthFromAspectRatio())
-        return true;
+    auto& style = this->style();
+    auto computedAspectRatio = preferredAspectRatioAsSize().aspectRatioDouble();
+    auto computedIntrinsicLogicalWidth = minLogicalWidth;
 
-    // Flex/grid items may have an overriding cross-axis size set before preferred width computation.
-    if (replacedRenderer.overridingBorderBoxLogicalHeight())
-        return true;
+    if (auto fixedLogicalHeight = style.logicalHeight().tryFixed())
+        computedIntrinsicLogicalWidth = LayoutUnit { fixedLogicalHeight->resolveZoom(style.usedZoomForLength()) * computedAspectRatio };
 
-    // Fixed height is always definite regardless of layout context.
-    if (replacedRenderer.style().logicalHeight().isFixed())
-        return true;
+    if (auto fixedLogicalMaxHeight = style.logicalMaxHeight().tryFixed())
+        computedIntrinsicLogicalWidth = std::min(computedIntrinsicLogicalWidth, LayoutUnit { fixedLogicalMaxHeight->resolveZoom(style.usedZoomForLength()) * computedAspectRatio });
 
-    // Percentage height that resolves against a definite containing block (via flex/grid override).
-    if (replacedRenderer.style().logicalHeight().isPercentOrCalculated() && replacedRenderer.percentageLogicalHeightIsResolvable())
-        return true;
+    if (auto fixedLogicalMinHeight = style.logicalMinHeight().tryFixed())
+        computedIntrinsicLogicalWidth = std::max(computedIntrinsicLogicalWidth, LayoutUnit { fixedLogicalMinHeight->resolveZoom(style.usedZoomForLength()) * computedAspectRatio });
 
-    return false;
+    return { computedIntrinsicLogicalWidth, computedIntrinsicLogicalWidth };
 }
 
 void RenderReplaced::computeIntrinsicLogicalWidthContributions()
@@ -877,16 +871,9 @@ void RenderReplaced::computeIntrinsicLogicalWidthContributions()
 
     // We cannot resolve any percent logical width here as the available logical
     // width may not be set on our containing block.
-    if (style().logicalWidth().isPercentOrCalculated()) {
-        if (canDeriveIntrinsicWidthFromAspectRatio(*this)) {
-            m_maxContentLogicalWidthContribution = computeLogicalWidthFromAspectRatio() - borderAndPaddingLogicalWidth();
-            m_minContentLogicalWidthContribution = m_maxContentLogicalWidthContribution;
-        } else {
-            std::tie(m_minContentLogicalWidthContribution, m_maxContentLogicalWidthContribution) = computeIntrinsicLogicalWidths();
-            if (preferredAspectRatio())
-                applyTransferredMinMaxSizesFromAspectRatio(m_minContentLogicalWidthContribution, m_maxContentLogicalWidthContribution);
-        }
-    } else {
+    if (style().logicalWidth().isPercentOrCalculated())
+        std::tie(m_minContentLogicalWidthContribution, m_maxContentLogicalWidthContribution) = computeAspectRatioAdjustedIntrinsicLogicalWidths();
+    else {
         m_maxContentLogicalWidthContribution = computeReplacedLogicalWidth(ShouldComputePreferred::ComputePreferred);
         m_minContentLogicalWidthContribution = m_maxContentLogicalWidthContribution;
         if (preferredAspectRatio() && !style().logicalWidth().isFixed())
@@ -901,16 +888,18 @@ void RenderReplaced::computeIntrinsicLogicalWidthContributions()
         if (shouldIgnoreLogicalMinMaxWidthSizes())
             return;
 
-        if (auto fixedLogicalMinWidth = styleToUse.logicalMinWidth().tryFixed()) {
-            auto minWidth = adjustContentBoxLogicalWidthForBoxSizing(*fixedLogicalMinWidth);
-            m_maxContentLogicalWidthContribution = std::max(m_maxContentLogicalWidthContribution, minWidth);
-            m_minContentLogicalWidthContribution = std::max(m_minContentLogicalWidthContribution, minWidth);
-        }
-
+        // Apply max-width before min-width so that min-width wins when min > max, matching
+        // CSS 2.1 §10.4 and RenderBox::constrainIntrinsicLogicalWidthsByMinMax().
         if (auto fixedLogicalMaxWidth = styleToUse.logicalMaxWidth().tryFixed()) {
             auto maxWidth = adjustContentBoxLogicalWidthForBoxSizing(*fixedLogicalMaxWidth);
             m_maxContentLogicalWidthContribution = std::min(m_maxContentLogicalWidthContribution, maxWidth);
             m_minContentLogicalWidthContribution = std::min(m_minContentLogicalWidthContribution, maxWidth);
+        }
+
+        if (auto fixedLogicalMinWidth = styleToUse.logicalMinWidth().tryFixed()) {
+            auto minWidth = adjustContentBoxLogicalWidthForBoxSizing(*fixedLogicalMinWidth);
+            m_maxContentLogicalWidthContribution = std::max(m_maxContentLogicalWidthContribution, minWidth);
+            m_minContentLogicalWidthContribution = std::max(m_minContentLogicalWidthContribution, minWidth);
         }
     };
 

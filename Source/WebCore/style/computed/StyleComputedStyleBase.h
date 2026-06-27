@@ -307,6 +307,7 @@ struct OffsetPosition;
 struct OffsetRotate;
 struct Opacity;
 struct Orphans;
+struct ObjectViewBox;
 struct OutlineOffset;
 struct OverflowClipMargin;
 struct PaddingEdge;
@@ -856,6 +857,8 @@ protected:
     bool m_deletionHasBegun { false };
 #endif
 };
+
+std::optional<PseudoElementType> pseudoElementType(const ComputedStyleBase&);
 
 } // namespace Style
 } // namespace WebCore

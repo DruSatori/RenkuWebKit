@@ -266,6 +266,9 @@ typedef NS_ENUM(NSInteger, WKBridgeConstant) {
     WKBridgeConstantMatrix2f,
     WKBridgeConstantMatrix3f,
     WKBridgeConstantMatrix4f,
+    WKBridgeConstantMatrix2h,
+    WKBridgeConstantMatrix3h,
+    WKBridgeConstantMatrix4h,
     WKBridgeConstantQuatf,
     WKBridgeConstantQuath,
     WKBridgeConstantFloat2,
@@ -482,6 +485,8 @@ NS_SWIFT_SENDABLE
 - (instancetype)init NS_UNAVAILABLE;
 - (instancetype)initWithDevice:(id<MTLDevice>)device memoryOwner:(task_id_token_t)memoryOwner NS_DESIGNATED_INITIALIZER;
 
+@property (nonatomic) BOOL standardDynamicRange;
+
 - (void)makeStandaloneResourcesWithCompletionHandler:(void (^)(void))completionHandler;
 - (void)createMaterialCompiler;
 - (void)makeRendererResourcesWithCompletionHandler:(void (^)(void))completionHandler;
@@ -516,8 +521,8 @@ NS_SWIFT_SENDABLE
 - (double)currentTime;
 - (void)setCurrentTime:(double)newTime;
 - (double)duration;
-- (void)loadModelFrom:(NSURL *)url;
-- (BOOL)loadModel:(NSData *)data;
+- (BOOL)treatZAsUpAxis;
+- (BOOL)loadModel:(NSData *)data mimeType:(NSString *)mimeType;
 - (nullable WKBridgeUpdateTexture *)loadEnvironmentMap:(NSData *)data;
 - (void)update:(double)deltaTime;
 - (void)setLoop:(BOOL)loop;
@@ -676,6 +681,9 @@ enum class Constant : uint8_t {
     kMatrix2f,
     kMatrix3f,
     kMatrix4f,
+    kMatrix2h,
+    kMatrix3h,
+    kMatrix4h,
     kQuatf,
     kQuath,
     kFloat2,
@@ -831,6 +839,7 @@ typedef struct WebModelCreateMeshDescriptor {
     WebModel::ImageAsset&& diffuseTexture;
     WebModel::ImageAsset&& specularTexture;
     const WebCore::ProcessIdentity* processIdentity;
+    bool standardDynamicRange { false };
 } WebModelCreateMeshDescriptor;
 
 #endif

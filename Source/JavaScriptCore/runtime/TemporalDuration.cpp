@@ -484,11 +484,10 @@ static RelativeToRecord toRelativeTemporalObject(JSGlobalObject* globalObject, J
         if (!timeZoneValue.isUndefined()) {
             // Steps 8-9: compute offsetNs based on offsetBehaviour.
             // Steps 10-12: epochNs = InterpretISODateTimeOffset(...); return ZonedRelativeTo.
-            auto tzRecord = toTemporalTimeZoneIdentifier(globalObject, timeZoneValue);
+            auto timeZoneOpt = toTemporalTimeZoneIdentifier(globalObject, timeZoneValue);
             RETURN_IF_EXCEPTION(scope, { });
-            ASSERT(tzRecord);
-            TimeZone timeZone = tzRecord->timeZone;
-            String timeZoneId = WTF::move(tzRecord->identifier);
+            ASSERT(timeZoneOpt);
+            TimeZone timeZone = *timeZoneOpt;
 
             auto plainDate = resolvePlainDateFromFields(globalObject, calendarId,
                 calHasEras, era, eraYear, yearProperty.isUndefined(), year, month, day, otherMonth);
@@ -526,7 +525,7 @@ static RelativeToRecord toRelativeTemporalObject(JSGlobalObject* globalObject, J
                     throwRangeError(globalObject, scope, "offset does not agree with timezone for the given date/time"_s);
                     return { };
                 }
-                auto* zdt = TemporalZonedDateTime::create(vm, globalObject->zonedDateTimeStructure(), matchedEpoch, WTF::move(timeZone), WTF::move(timeZoneId), calendarId);
+                auto* zdt = TemporalZonedDateTime::create(vm, globalObject->zonedDateTimeStructure(), matchedEpoch, WTF::move(timeZone), calendarId);
                 return RelativeToRecord { zdt, { }, false };
             }
 
@@ -535,7 +534,7 @@ static RelativeToRecord toRelativeTemporalObject(JSGlobalObject* globalObject, J
             RETURN_IF_EXCEPTION(scope, { });
 
             // Steps 11-12: zonedRelativeTo = CreateTemporalZonedDateTime; return.
-            auto* zdt = TemporalZonedDateTime::create(vm, globalObject->zonedDateTimeStructure(), *epochNs, WTF::move(timeZone), WTF::move(timeZoneId), calendarId);
+            auto* zdt = TemporalZonedDateTime::create(vm, globalObject->zonedDateTimeStructure(), *epochNs, WTF::move(timeZone), calendarId);
             return RelativeToRecord { zdt, { }, false };
         }
 
@@ -553,36 +552,29 @@ static RelativeToRecord toRelativeTemporalObject(JSGlobalObject* globalObject, J
         return { };
     }
 
-    // Step 7: Let result be ? ParseISODateTime(value, «TemporalDateTimeString[+Zoned], TemporalDateTimeString[~Zoned]»).
+    // Step 7: Let result be ? ParseISODateTime(value, « TemporalDateTimeString[+Zoned], TemporalDateTimeString[~Zoned] »).
     String string = relativeToValue.toWTFString(globalObject);
     RETURN_IF_EXCEPTION(scope, { });
 
-    auto parsed = ISO8601::parseCalendarDateTime(string, TemporalDateFormat::Date);
+    auto parsed = ISO8601::parseISODateTime(string, { ISO8601::TemporalProduction::DateTimeZoned, ISO8601::TemporalProduction::DateTimeUnzoned });
     if (!parsed) [[unlikely]] {
         throwRangeError(globalObject, scope, makeString("'"_s, ellipsizeAt(200, string), "' is not a valid date or ZonedDateTime string"_s));
         return { };
     }
-    auto& [parsedDate, parsedTimeOpt, parsedTzOpt, parsedCalOpt] = *parsed;
+    auto& [parsedDateOpt, parsedTimeOpt, parsedTzOpt, parsedCalOpt, matched, isShortForm] = *parsed;
+    ASSERT(parsedDateOpt);
+    const auto& parsedDate = *parsedDateOpt;
 
     // Step 8: Let timeZone be result.[[TimeZone]].
-    // Steps 13-17 (ZDT path) vs step 12 (PlainDate path):
-    if (parsedTzOpt) {
-        bool hasBracket = std::holds_alternative<int64_t>(parsedTzOpt->m_nameOrOffset)
-            || !std::get<Vector<Latin1Character>>(parsedTzOpt->m_nameOrOffset).isEmpty();
-        if (hasBracket) {
-            // Bracket annotation present → steps 13-17 (ZDT): delegate to TemporalZonedDateTime::from
-            // which implements ToTemporalTimeZoneIdentifier + InterpretISODateTimeOffset.
-            auto* zdt = TemporalZonedDateTime::from(globalObject, relativeToValue, jsUndefined());
-            RETURN_IF_EXCEPTION(scope, { });
-            return RelativeToRecord { zdt, { }, false };
-        }
-        // Z without bracket: rejected — Z requires a bracket annotation per the grammar.
-        if (parsedTzOpt->m_z) [[unlikely]] {
-            throwRangeError(globalObject, scope, makeString("'"_s, ellipsizeAt(200, string), "' is not a valid relativeTo string: 'Z' designator requires a time zone annotation"_s));
-            return { };
-        }
-        // Bare numeric offset without bracket → annotation is ~empty~ → timeZone is ~unset~ → PlainDate.
+    // Steps 13-17 (ZDT path) vs step 12 (PlainDate path): DateTimeZoned matched → bracket present.
+    if (matched == ISO8601::TemporalProduction::DateTimeZoned) {
+        // Delegate to TemporalZonedDateTime::from which implements ToTemporalTimeZoneIdentifier
+        // + InterpretISODateTimeOffset.
+        auto* zdt = TemporalZonedDateTime::from(globalObject, relativeToValue, jsUndefined());
+        RETURN_IF_EXCEPTION(scope, { });
+        return RelativeToRecord { zdt, { }, false };
     }
+    // DateTimeUnzoned matched → no Z, no bracket required → PlainDate path.
 
     // Steps 9-11: calendar = result.[[Calendar]]; if ~empty~ → "iso8601"; CanonicalizeCalendar.
     CalendarID calendarId = iso8601CalendarID();
@@ -826,13 +818,6 @@ ISO8601::Duration TemporalDuration::subtract(JSGlobalObject* globalObject, JSVal
     auto largestUnit = std::min(TemporalCore::largestSubduration(m_duration), TemporalCore::largestSubduration(other));
     RELEASE_AND_RETURN(scope, addDurations(globalObject, AddOrSubtract::Subtract, other, largestUnit));
 }
-
-// https://tc39.es/proposal-temporal/#sec-temporal-combinedateandtimerecord
-std::tuple<ISO8601::PlainDate, ISO8601::PlainTime> TemporalDuration::combineISODateAndTimeRecord(ISO8601::PlainDate isoDate, ISO8601::PlainTime isoTime)
-{
-    return { isoDate, isoTime };
-}
-
 
 // RoundDuration ( years, months, weeks, days, hours, minutes, seconds, milliseconds, microseconds, nanoseconds, increment, unit, roundingMode [ , relativeTo ] )
 // https://tc39.es/proposal-temporal/#sec-temporal-roundduration

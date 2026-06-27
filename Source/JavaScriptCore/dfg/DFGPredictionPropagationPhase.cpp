@@ -1045,6 +1045,8 @@ private:
         case RegExpTestInline:
         case RegExpMatchFast:
         case RegExpMatchFastGlobal:
+        case RegExpSplitFast:
+        case RegExpStringIteratorNext:
         case StringReplace:
         case StringReplaceAll:
         case StringReplaceRegExp:
@@ -1159,7 +1161,10 @@ private:
             setPrediction(SpecInt32Only);
             break;
 
-        case MapIteratorNext:
+        case MapIteratorNext: {
+            setTuplePredictions(SpecCellOther, SpecInt32Only);
+            break;
+        }
         case GetRegExpFlag:
             setPrediction(SpecBoolean);
             break;
@@ -1578,6 +1583,11 @@ private:
 
         case StringIteratorNext: {
             setTuplePredictions(SpecString, SpecInt32Only);
+            break;
+        }
+
+        case StringIteratorNextWithUndefined: {
+            setTuplePredictions(SpecString | SpecOther, SpecInt32Only);
             break;
         }
 

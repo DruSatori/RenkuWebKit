@@ -58,6 +58,7 @@
 #endif
 #include <wtf/Markable.h>
 #include <wtf/TZoneMallocInlines.h>
+#include <wtf/UniqueRef.h>
 
 #define MESSAGE_CHECK(assertion) MESSAGE_CHECK_BASE(assertion, m_gpuConnectionToWebProcess.get()->connection())
 #define MESSAGE_CHECK_COMPLETION(assertion, completion) MESSAGE_CHECK_COMPLETION_BASE(assertion, m_gpuConnectionToWebProcess.get()->connection(), completion)
@@ -68,32 +69,21 @@ using namespace WebCore;
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(RemoteAudioVideoRendererProxyManager);
 
-void RemoteAudioVideoRendererProxyManager::updateContextSharedTimebase(const RendererContext& context)
-{
-    if (!context.sharedTimebase)
-        return;
-    context.sharedTimebase->storeSnapshot({
-        .currentTime = context.renderer->currentTime(),
-        .playbackRate = context.renderer->effectiveRate(),
-        .hostTime = MonotonicTime::now()
-    });
-}
-
 template<typename Message>
 void RemoteAudioVideoRendererProxyManager::publishAndSend(RemoteAudioVideoRendererIdentifier identifier, Message&& message)
 {
     auto iterator = m_renderers.find(identifier);
     if (iterator == m_renderers.end())
         return;
-    updateContextSharedTimebase(iterator->value);
     m_gpuConnectionToWebProcess.get()->connection().send(std::forward<Message>(message), identifier);
 }
 
-RefPtr<AudioVideoRenderer> RemoteAudioVideoRendererProxyManager::createRenderer()
+RefPtr<AudioVideoRenderer> RemoteAudioVideoRendererProxyManager::createRenderer(UniqueRef<SharedTimebase>&& sharedTimebase)
 {
 #if USE(AVFOUNDATION)
-    return AudioVideoRendererAVFObjC::create(Ref { m_gpuConnectionToWebProcess.get()->logger() }, LoggerHelper::uniqueLogIdentifier());
+    return AudioVideoRendererAVFObjC::create(Ref { m_gpuConnectionToWebProcess.get()->logger() }, LoggerHelper::uniqueLogIdentifier(), WTF::move(sharedTimebase));
 #else
+    UNUSED_PARAM(sharedTimebase);
     ASSERT_NOT_REACHED();
     return nullptr;
 #endif
@@ -121,43 +111,50 @@ void RemoteAudioVideoRendererProxyManager::deref() const
     m_gpuConnectionToWebProcess.get()->deref();
 }
 
+ThreadSafeWeakPtrControlBlock& RemoteAudioVideoRendererProxyManager::controlBlock() const
+{
+    return m_gpuConnectionToWebProcess.get()->controlBlock();
+}
+
 std::optional<SharedPreferencesForWebProcess> RemoteAudioVideoRendererProxyManager::sharedPreferencesForWebProcess() const
 {
-    if (RefPtr gpuConnectionToWebProcess = m_gpuConnectionToWebProcess.get())
-        return gpuConnectionToWebProcess->sharedPreferencesForWebProcess();
-
-    return std::nullopt;
+    return m_gpuConnectionToWebProcess.get()->sharedPreferencesForWebProcess();
 }
 
 void RemoteAudioVideoRendererProxyManager::create(RemoteAudioVideoRendererIdentifier identifier, WebCore::HTMLMediaElementIdentifier mediaElementIdentifier, WebCore::MediaPlayerIdentifier playerIdentifier, CompletionHandler<void(std::optional<WebCore::SharedTimebaseHandle>)>&& completionHandler)
 {
     MESSAGE_CHECK(!m_renderers.contains(identifier));
 
-    RefPtr renderer = createRenderer();
+    auto sharedTimebase = SharedTimebase::create();
+    if (!sharedTimebase) {
+        completionHandler(std::nullopt);
+        return;
+    }
+    auto handle = sharedTimebase->createHandle();
+    if (!handle) {
+        completionHandler(std::nullopt);
+        return;
+    }
+
+    RefPtr renderer = createRenderer(makeUniqueRefFromNonNullUniquePtr(WTF::move(sharedTimebase)));
     ASSERT(renderer);
     if (!renderer) {
         completionHandler(std::nullopt);
         return;
     }
 
-    auto sharedTimebase = SharedTimebase::create();
-    std::optional<SharedTimebaseHandle> handle;
-    if (sharedTimebase)
-        handle = sharedTimebase->createHandle();
-
     RendererContext context {
         .renderer = renderer.releaseNonNull(),
         .mediaElementIdentifier = mediaElementIdentifier,
         .playerIdentifier = playerIdentifier,
-        .sharedTimebase = WTF::move(sharedTimebase)
     };
 
-    context.renderer->notifyWhenErrorOccurs([weakThis = WeakPtr { *this }, identifier](PlatformMediaError error) {
+    context.renderer->notifyWhenErrorOccurs([weakThis = ThreadSafeWeakPtr { *this }, identifier](PlatformMediaError error) {
         if (RefPtr protectedThis = weakThis.get())
             protectedThis->publishAndSend(identifier, Messages::AudioVideoRendererRemoteMessageReceiver::ErrorOccurred(error));
     });
 
-    context.renderer->notifyFirstFrameAvailable([weakThis = WeakPtr { *this }, identifier] {
+    context.renderer->notifyFirstFrameAvailable([weakThis = ThreadSafeWeakPtr { *this }, identifier] {
         RefPtr protectedThis = weakThis.get();
         if (!protectedThis || !protectedThis->m_renderers.contains(identifier))
             return;
@@ -167,22 +164,22 @@ void RemoteAudioVideoRendererProxyManager::create(RemoteAudioVideoRendererIdenti
         protectedThis->publishAndSend(identifier, Messages::AudioVideoRendererRemoteMessageReceiver::FirstFrameAvailable(protectedThis->stateFor(identifier)));
     });
 
-    context.renderer->notifyWhenRequiresFlushToResume([weakThis = WeakPtr { *this }, identifier] {
+    context.renderer->notifyWhenRequiresFlushToResume([weakThis = ThreadSafeWeakPtr { *this }, identifier] {
         if (RefPtr protectedThis = weakThis.get())
             protectedThis->publishAndSend(identifier, Messages::AudioVideoRendererRemoteMessageReceiver::RequiresFlushToResume(protectedThis->stateFor(identifier)));
     });
 
-    context.renderer->notifyRenderingModeChanged([weakThis = WeakPtr { *this }, identifier] {
+    context.renderer->notifyRenderingModeChanged([weakThis = ThreadSafeWeakPtr { *this }, identifier] {
         if (RefPtr protectedThis = weakThis.get(); protectedThis && protectedThis->m_renderers.contains(identifier))
             protectedThis->rendereringModeChanged(identifier);
     });
 
-    context.renderer->notifySizeChanged([weakThis = WeakPtr { *this }, identifier](const MediaTime& time, FloatSize size) {
+    context.renderer->notifySizeChanged([weakThis = ThreadSafeWeakPtr { *this }, identifier](const MediaTime& time, FloatSize size) {
         if (RefPtr protectedThis = weakThis.get())
             protectedThis->publishAndSend(identifier, Messages::AudioVideoRendererRemoteMessageReceiver::SizeChanged(time, size, protectedThis->stateFor(identifier)));
     });
 
-    context.renderer->notifyEffectiveRateChanged([weakThis = WeakPtr { *this }, identifier](double) {
+    context.renderer->notifyEffectiveRateChanged([weakThis = ThreadSafeWeakPtr { *this }, identifier](double) {
         if (RefPtr protectedThis = weakThis.get())
             protectedThis->publishAndSend(identifier, Messages::AudioVideoRendererRemoteMessageReceiver::EffectiveRateChanged(protectedThis->stateFor(identifier)));
     });
@@ -193,8 +190,6 @@ void RemoteAudioVideoRendererProxyManager::create(RemoteAudioVideoRendererIdenti
 #endif
 
     m_renderers.set(identifier, WTF::move(context));
-
-    installTimeObserver(identifier, remoteAudioVideoRendererUpdateInterval);
 
     publishAndSend(identifier, Messages::AudioVideoRendererRemoteMessageReceiver::StateUpdate(stateFor(identifier)));
     completionHandler(WTF::move(handle));
@@ -256,7 +251,7 @@ void RemoteAudioVideoRendererProxyManager::addTrack(RemoteAudioVideoRendererIden
         return;
     }
     if (auto trackIdentifier = renderer->addTrack(type)) {
-        renderer->notifyTrackNeedsReenqueuing(*trackIdentifier, [weakThis = WeakPtr { *this }, identifier](TrackIdentifier trackIdentifier, const MediaTime& time) {
+        renderer->notifyTrackNeedsReenqueuing(*trackIdentifier, [weakThis = ThreadSafeWeakPtr { *this }, identifier](TrackIdentifier trackIdentifier, const MediaTime& time) {
             if (RefPtr protectedThis = weakThis.get())
                 protectedThis->publishAndSend(identifier, Messages::AudioVideoRendererRemoteMessageReceiver::TrackNeedsReenqueuing(trackIdentifier, time, protectedThis->stateFor(identifier)));
         });
@@ -278,7 +273,7 @@ void RemoteAudioVideoRendererProxyManager::requestMediaDataWhenReady(RemoteAudio
     RefPtr renderer = rendererFor(identifier);
     if (!renderer)
         return;
-    renderer->requestMediaDataWhenReady(trackIdentifier)->whenSettled(RunLoop::mainSingleton(), [identifier, trackIdentifier, weakThis = WeakPtr { *this }](auto result) {
+    renderer->requestMediaDataWhenReady(trackIdentifier)->whenSettled(RunLoop::mainSingleton(), [identifier, trackIdentifier, weakThis = ThreadSafeWeakPtr { *this }](auto result) {
         RefPtr protectedThis = weakThis.get();
         if (!protectedThis || !result)
             return;
@@ -316,15 +311,13 @@ void RemoteAudioVideoRendererProxyManager::enqueueSample(RemoteAudioVideoRendere
     completionHandler(false);
 }
 
-void RemoteAudioVideoRendererProxyManager::notifyTimeReachedAndStall(RemoteAudioVideoRendererIdentifier identifier, const MediaTime& time)
+void RemoteAudioVideoRendererProxyManager::notifyTimeReachedAndStall(RemoteAudioVideoRendererIdentifier identifier, const MediaTime& time, CompletionHandler<void(WebCore::MediaTimePromise::Result&&)>&& completionHandler)
 {
-    RefPtr renderer = rendererFor(identifier);
-    if (!renderer)
+    if (RefPtr renderer = rendererFor(identifier)) {
+        renderer->notifyTimeReachedAndStall(time)->whenSettled(RunLoop::mainSingleton(), WTF::move(completionHandler));
         return;
-    renderer->notifyTimeReachedAndStall(time, [weakThis = WeakPtr { *this }, identifier](auto& time) {
-        if (RefPtr protectedThis = weakThis.get())
-            protectedThis->publishAndSend(identifier, Messages::AudioVideoRendererRemoteMessageReceiver::StallTimeReached(time, protectedThis->stateFor(identifier)));
-    });
+    }
+    completionHandler(makeUnexpected(PlatformMediaError::NotSupportedError));
 }
 
 void RemoteAudioVideoRendererProxyManager::cancelTimeReachedAction(RemoteAudioVideoRendererIdentifier identifier)
@@ -338,7 +331,7 @@ void RemoteAudioVideoRendererProxyManager::performTaskAtTime(RemoteAudioVideoRen
     RefPtr renderer = rendererFor(identifier);
     if (!renderer)
         return;
-    renderer->performTaskAtTime(time, [weakThis = WeakPtr { *this }, time, identifier](auto) {
+    renderer->performTaskAtTime(time, [weakThis = ThreadSafeWeakPtr { *this }, time, identifier](auto) {
         if (RefPtr protectedThis = weakThis.get())
             protectedThis->publishAndSend(identifier, Messages::AudioVideoRendererRemoteMessageReceiver::TaskTimeReached(time, protectedThis->stateFor(identifier)));
     });
@@ -391,16 +384,13 @@ void RemoteAudioVideoRendererProxyManager::installTimeObserver(RemoteAudioVideoR
     if (iterator == m_renderers.end())
         return;
     auto& context = iterator->value;
-    context.renderer->setTimeObserver(interval, [weakThis = WeakPtr { *this }, identifier](const MediaTime&) {
+    context.renderer->setTimeObserver(interval, [weakThis = ThreadSafeWeakPtr { *this }, identifier](const MediaTime&) {
         RefPtr protectedThis = weakThis.get();
         if (!protectedThis)
             return;
-        auto iterator = protectedThis->m_renderers.find(identifier);
-        if (iterator == protectedThis->m_renderers.end())
+        if (!protectedThis->m_renderers.contains(identifier))
             return;
-        auto& context = iterator->value;
         protectedThis->maybeUpdateCachedVideoMetrics(identifier);
-        protectedThis->updateContextSharedTimebase(context);
     });
 }
 
@@ -414,7 +404,6 @@ void RemoteAudioVideoRendererProxyManager::play(RemoteAudioVideoRendererIdentifi
     auto& context = iterator->value;
 
     context.renderer->play(hostTime);
-    updateContextSharedTimebase(context);
 }
 
 void RemoteAudioVideoRendererProxyManager::pause(RemoteAudioVideoRendererIdentifier identifier, std::optional<MonotonicTime> hostTime)
@@ -426,7 +415,6 @@ void RemoteAudioVideoRendererProxyManager::pause(RemoteAudioVideoRendererIdentif
     auto& context = iterator->value;
 
     context.renderer->pause(hostTime);
-    updateContextSharedTimebase(context);
 }
 
 void RemoteAudioVideoRendererProxyManager::setRate(RemoteAudioVideoRendererIdentifier identifier, double rate)
@@ -438,7 +426,6 @@ void RemoteAudioVideoRendererProxyManager::setRate(RemoteAudioVideoRendererIdent
     auto& context = iterator->value;
 
     context.renderer->setRate(rate);
-    updateContextSharedTimebase(context);
 }
 
 void RemoteAudioVideoRendererProxyManager::stall(RemoteAudioVideoRendererIdentifier identifier)
@@ -448,7 +435,6 @@ void RemoteAudioVideoRendererProxyManager::stall(RemoteAudioVideoRendererIdentif
     auto& context = iterator->value;
 
     context.renderer->stall();
-    updateContextSharedTimebase(context);
 }
 
 void RemoteAudioVideoRendererProxyManager::prepareToSeek(RemoteAudioVideoRendererIdentifier identifier, const MediaTime& seekTime, CompletionHandler<void(WebCore::MediaTimePromise::Result&&)>&& completionHandler)
@@ -458,7 +444,7 @@ void RemoteAudioVideoRendererProxyManager::prepareToSeek(RemoteAudioVideoRendere
         completionHandler(makeUnexpected(PlatformMediaError::NotSupportedError));
         return;
     }
-    renderer->prepareToSeek(seekTime)->whenSettled(RunLoop::mainSingleton(), [weakThis = WeakPtr { *this }, identifier, completionHandler = WTF::move(completionHandler)](auto&& result) mutable {
+    renderer->prepareToSeek(seekTime)->whenSettled(RunLoop::mainSingleton(), [weakThis = ThreadSafeWeakPtr { *this }, identifier, completionHandler = WTF::move(completionHandler)](auto&& result) mutable {
         if (RefPtr protectedThis = weakThis.get())
             protectedThis->publishAndSend(identifier, Messages::AudioVideoRendererRemoteMessageReceiver::StateUpdate(protectedThis->stateFor(identifier)));
         completionHandler(WTF::move(result));
@@ -472,7 +458,7 @@ void RemoteAudioVideoRendererProxyManager::finishSeek(RemoteAudioVideoRendererId
         completionHandler(makeUnexpected(GenericPromise::RejectValueType { }));
         return;
     }
-    renderer->finishSeek(time)->whenSettled(RunLoop::mainSingleton(), [weakThis = WeakPtr { *this }, identifier, completionHandler = WTF::move(completionHandler)](auto&& result) mutable {
+    renderer->finishSeek(time)->whenSettled(RunLoop::mainSingleton(), [weakThis = ThreadSafeWeakPtr { *this }, identifier, completionHandler = WTF::move(completionHandler)](auto&& result) mutable {
         if (RefPtr protectedThis = weakThis.get())
             protectedThis->publishAndSend(identifier, Messages::AudioVideoRendererRemoteMessageReceiver::StateUpdate(protectedThis->stateFor(identifier)));
         completionHandler(WTF::move(result));
@@ -551,7 +537,7 @@ void RemoteAudioVideoRendererProxyManager::notifyWhenHasAvailableVideoFrame(WebK
         renderer->notifyWhenHasAvailableVideoFrame({ });
         return;
     }
-    renderer->notifyWhenHasAvailableVideoFrame([weakThis = WeakPtr { *this }, identifier](auto presentationTime, auto clockTime) {
+    renderer->notifyWhenHasAvailableVideoFrame([weakThis = ThreadSafeWeakPtr { *this }, identifier](auto presentationTime, auto clockTime) {
         RefPtr protectedThis = weakThis.get();
         if (!protectedThis || !protectedThis->m_renderers.contains(identifier))
             return;
@@ -599,6 +585,13 @@ void RemoteAudioVideoRendererProxyManager::setVideoPlaybackMetricsUpdateInterval
     updateCachedVideoMetrics(identifier);
     context.videoPlaybackMetricsUpdateInterval = Seconds(interval);
     context.nextPlaybackQualityMetricsUpdateTime = MonotonicTime::now() + Seconds(interval) - metricsAdvanceUpdate;
+
+    // The metrics push is the only consumer of the periodic time observer; install it on
+    // demand and tear it down when no longer needed.
+    if (interval > 0)
+        installTimeObserver(identifier, metricsAdvanceUpdate);
+    else
+        context.renderer->setTimeObserver(0_s, { });
 }
 
 void RemoteAudioVideoRendererProxyManager::maybeUpdateCachedVideoMetrics(RemoteAudioVideoRendererIdentifier identifier)
