@@ -5934,7 +5934,7 @@ NavigatorWebDriverActivePolicy:
   status: embedder
   defaultValue:
     WebKitLegacy:
-      default: static_cast<uint32_t>(WebCore::NavigatorWebDriverActivePolicy::Auto)
+      default: NavigatorWebDriverActivePolicy::Auto
     WebKit:
       default: static_cast<uint32_t>(WebCore::NavigatorWebDriverActivePolicy::Auto)
     WebCore:
