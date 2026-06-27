@@ -59,7 +59,6 @@ exclude Source/cmake/OptionsPlayStation.cmake$
 exclude Source/cmake/OptionsWin.cmake$
 exclude Source/cmake/OptionsGTK.cmake$
 exclude Source/cmake/OptionsWPE.cmake$
-exclude Source/WebInspectorUI/Tools
 exclude Source/WebKit/Resources
 exclude Source/ThirdParty
 directory Source/ThirdParty/unifdef
@@ -87,8 +86,8 @@ directory Tools/DumpRenderTree
 file Tools/Scripts/rewrite-compile-commands
 file Tools/Scripts/swift/swiftc-wrapper.sh
 
-# stuff that is probably wrong... Maybe some of this stuff can be removed
-# ninja: error: '/boot/home/proj/test/haikuwebkit/Configurations/Version.xcconfig', needed by 'WebKitLegacy/DerivedSources/WebKitVersion.h', missing and no known rule to
+# This specifies the webkit version,
+# it is not used by us directly but the version is extracted from it
 file Configurations/Version.xcconfig
 
 file Source/WebInspectorUI/Localizations/en.lproj/localizedStrings.js
