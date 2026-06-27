@@ -275,10 +275,8 @@ WK_SPRINGBOARDSERVICES_LDFLAGS_iphonesimulator = -framework SpringBoardServices;
 WK_UIKITMACHELPER_LDFLAGS = $(WK_UIKITMACHELPER_LDFLAGS_$(WK_PLATFORM_NAME));
 WK_UIKITMACHELPER_LDFLAGS_maccatalyst = -framework UIKitMacHelper;
 
-WK_TEXT_EXTRACTION_FILTER_LDFLAGS = $(WK_TEXT_EXTRACTION_FILTER_LDFLAGS_$(USE_INTERNAL_SDK))
-WK_TEXT_EXTRACTION_FILTER_LDFLAGS_NO =
-WK_TEXT_EXTRACTION_FILTER_LDFLAGS_YES = -weak_framework CoreML -weak_framework NaturalLanguage
-WK_TEXT_EXTRACTION_FILTER_LDFLAGS_YES[sdk=watch*] =
+WK_TEXT_EXTRACTION_FILTER_LDFLAGS = -weak_framework CoreML -weak_framework NaturalLanguage
+WK_TEXT_EXTRACTION_FILTER_LDFLAGS[sdk=watch*] =
 
 // FIXME: Remove GameControllerUI linkage once rdar://141183512 is fixed.
 WK_GAMECONTROLLERUI_LDFLAGS = $(WK_GAMECONTROLLERUI_LDFLAGS_$(WK_PLATFORM_NAME));
@@ -321,7 +319,7 @@ WK_EXCLUDED_WEBPUSHD_SANDBOX_NO = com.apple.WebKit.webpushd.relocatable.mac.sb
 WK_EXCLUDED_WEBPUSHD_SANDBOX_YES = com.apple.WebKit.webpushd.mac.sb
 
 WK_EXCLUDED_SWIFT_IN_FILE_NAMES = $(WK_EXCLUDED_SWIFT_IN_FILE_NAMES_$(USE_INTERNAL_SDK));
-WK_EXCLUDED_SWIFT_IN_FILE_NAMES_ = NSGlassEffectView+Extras.swift UIWindowScene+Extras.swift WKDeferringGestureRecognizerExtras.swift WKWebView+WKBannerViewOverlay.swift WKWebView+SystemTextExtraction.swift TestWebKitAPILibraryAdditions.swift GPUProcess/graphics/Model/*.swift;
+WK_EXCLUDED_SWIFT_IN_FILE_NAMES_ = UIWindowScene+Extras.swift WKDeferringGestureRecognizerExtras.swift WKWebView+SystemTextExtraction.swift TestWebKitAPILibraryAdditions.swift GPUProcess/graphics/Model/*.swift;
 
 EXCLUDED_EXTENSION_SOURCE_FILE_NAMES = Shared/AuxiliaryProcessExtensions/*;
 
@@ -378,9 +376,8 @@ GENERATE_SINGLE_SWIFT_INTEROP_FILE_ = ;
 GENERATE_SINGLE_SWIFT_INTEROP_FILE_YES = GENERATE_SINGLE_SWIFT_INTEROP_FILE;
 
 // FIXME: (rdar://149474443) Swift/Cxx interop does not respect CLANG_CXX_LANGUAGE_STANDARD = "c++2b";
-// FIXME: (rdar://103177280) "-no-verify-emitted-module-interface;" is needed to workaround a SwiftVerifyEmittedModuleInterface bug
 OTHER_SWIFT_FLAGS = $(inherited) $(OTHER_SWIFT_FLAGS_SUPPORTS_SWIFT_OBJCXX_INTEROP_$(WK_SUPPORTS_SWIFT_OBJCXX_INTEROP)) $(OTHER_SWIFT_FLAGS_MARK_FOUNDATION_AS_OBJC_$(WK_GENERATE_SINGLE_SWIFT_INTEROP_FILE);
-OTHER_SWIFT_FLAGS_SUPPORTS_SWIFT_OBJCXX_INTEROP_YES = -Xcc -std=c++2b -no-verify-emitted-module-interface $(OTHER_SWIFT_FLAGS_MIN_ACCESS);
+OTHER_SWIFT_FLAGS_SUPPORTS_SWIFT_OBJCXX_INTEROP_YES = -Xcc -std=c++2b $(OTHER_SWIFT_FLAGS_MIN_ACCESS);
 OTHER_SWIFT_FLAGS_SUPPORTS_SWIFT_OBJCXX_INTEROP_NO = ;
 OTHER_SWIFT_FLAGS_MARK_FOUNDATION_AS_OBJC_YES = -enable-experimental-feature RequiresObjC=Foundation;
 OTHER_SWIFT_FLAGS_MARK_FOUNDATION_AS_OBJC_NO = ;
