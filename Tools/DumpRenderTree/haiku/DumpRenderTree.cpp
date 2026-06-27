@@ -612,12 +612,9 @@ void DumpRenderTreeApp::MessageReceived(BMessage* message)
 #endif
         }
 
-        if (!done && gTestRunner->dumpResourceResponseMIMETypes()) {
+        if (!done) {
             BString mimeType = message->FindString("mimeType");
-            BString url = message->FindString("url");
-            printf("%s has MIME type %s\n",
-                WTF::URL({ }, String::fromUTF8(url.String())).lastPathComponent().utf8().data(),
-                mimeType.String());
+            gTestRunner->dumpResourceResponseMIMETypes(mimeType.String());
         }
         break;
     }

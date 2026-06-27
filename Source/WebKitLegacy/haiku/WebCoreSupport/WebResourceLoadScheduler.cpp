@@ -58,6 +58,11 @@ WebCore::ResourceError WebResourceLoadScheduler::blockedErrorFromRequest(const W
     return WebCore::blockedError(request);
 }
 
+bool WebResourceLoadScheduler::isBlockedError(const WebCore::ResourceError& error) const
+{
+    return false;
+}
+
 WebCore::ResourceError WebResourceLoadScheduler::blockedByContentBlockerError(const WebCore::ResourceRequest& request) const
 {
     RELEASE_ASSERT_NOT_REACHED(); // Content blockers are not enabled in WebKit1.

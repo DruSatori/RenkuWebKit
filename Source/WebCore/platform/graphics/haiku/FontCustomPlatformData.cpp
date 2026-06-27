@@ -35,7 +35,7 @@ FontCustomPlatformData::~FontCustomPlatformData()
 	delete_area(m_area);
 }
 
-FontPlatformData FontCustomPlatformData::fontPlatformData(const FontDescription& description, bool italic, const FontCreationContext&)
+FontPlatformData FontCustomPlatformData::fontPlatformData(const FontDescription& description, const FontCreationContext&)
 {
     return FontPlatformData(m_font, description);
 }
