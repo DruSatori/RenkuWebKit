@@ -4095,6 +4095,7 @@ InputTypeColorEnabled:
   humanReadableDescription: "Enable input elements of type color"
   defaultValue:
     WebKitLegacy:
+      "PLATFORM(HAIKU)": true
       default: false
     WebKit:
       "PLATFORM(COCOA) && !PLATFORM(WATCHOS) || PLATFORM(GTK)": true
@@ -4127,7 +4128,7 @@ InputTypeDateEnabled:
   humanReadableDescription: "Enable input elements of type date"
   defaultValue:
     WebKitLegacy:
-      "PLATFORM(IOS_FAMILY)": true
+      "PLATFORM(IOS_FAMILY) || PLATFORM(HAIKU)": true
       default: false
     WebKit:
       "PLATFORM(COCOA) || PLATFORM(GTK)": true
@@ -4143,7 +4144,7 @@ InputTypeDateTimeLocalEnabled:
   humanReadableDescription: "Enable input elements of type datetime-local"
   defaultValue:
     WebKitLegacy:
-      "PLATFORM(IOS_FAMILY)": true
+      "PLATFORM(IOS_FAMILY) || PLATFORM(HAIKU)": true
       default: false
     WebKit:
       "PLATFORM(COCOA) || PLATFORM(GTK)": true
