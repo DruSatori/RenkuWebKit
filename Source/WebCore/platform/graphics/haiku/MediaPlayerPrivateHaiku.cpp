@@ -95,8 +95,6 @@ MediaPlayerPrivate::MediaPlayerPrivate(MediaPlayer& player)
 
 MediaPlayerPrivate::~MediaPlayerPrivate()
 {
-    delete m_soundPlayer;
-
     m_mediaLock.Lock();
 
     cancelLoad();
