@@ -112,22 +112,7 @@ class HaikuPort(Port):
         self._run_script("run-minibrowser", [path.abspath_to_uri(self.host.platform, results_filename)])
 
     def _uses_apache(self):
-        return False
-
-    def _path_to_lighttpd(self):
-        return "/system/bin/lighttpd"
-
-    def _path_to_lighttpd_modules(self):
-        if os.path.exists("/system/lib/lighttpd"):
-            return "/system/lib/lighttpd"
-        else:
-            return "/system/lib/x86/lighttpd"
-
-    def _path_to_lighttpd_php(self):
-        return "/system/bin/php-cgi"
-
-    def _path_to_lighttpd_env(self):
-        return "/bin/env"
+        return True
 
     def check_sys_deps(self):
         return super(HaikuPort, self).check_sys_deps() and self._driver_class().check_driver(self)

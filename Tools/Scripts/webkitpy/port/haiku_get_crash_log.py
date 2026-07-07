@@ -35,12 +35,12 @@ class HaikuCrashLogGenerator(object):
         self._filesystem = filesystem
         self._path_to_driver = path_to_driver
 
-    def _get_debugger_output(self, coredump_path):
+    def _get_debugger_output(self, debugger_report_path):
         result = None
         try:
-            with open(coredump_path, 'rb') as corefile:
+            with open(debugger_report_path, 'rb') as corefile:
                 result = corefile.read().decode('utf8', 'ignore')
-            os.unlink(coredump_path)
+            os.unlink(debugger_report_path)
         except IOError:
             result = None
         return result
@@ -61,11 +61,10 @@ class HaikuCrashLogGenerator(object):
 
         dumps = self._filesystem.files_under(log_directory, file_filter=match_filename)
         if dumps:
-            # Get the most recent coredump matching the pid and/or process name.
-            coredump_path = list(reversed(sorted(dumps)))[0]
-            if not self.newer_than or self._filesystem.mtime(coredump_path) > self.newer_than:
-                crash_log = self._get_debugger_output(coredump_path)
-        core_pattern = os.path.join(log_directory, expected_crash_dump_filename)
+            # Get the most recent debug report matching the pid and/or process name.
+            debug_report_path = list(reversed(sorted(dumps)))[0]
+            if not self.newer_than or self._filesystem.mtime(debug_report_path) > self.newer_than:
+                crash_log = self._get_debugger_output(debug_report_path)
 
         if not crash_log:
             crash_log = """\
