@@ -3493,12 +3493,26 @@ GetUserMediaRequiresFocus:
     WebCore:
       default: true
 
-GlobalPrivacyControlEnabled:
+GlobalPrivacyControlFeatureEnabled:
   type: bool
   status: testable
   category: privacy
-  humanReadableName: "Global Privacy Control"
-  humanReadableDescription: "Enable Global Privacy Control (GPC) signal"
+  humanReadableName: "Global Privacy Control Feature"
+  humanReadableDescription: "Enable Global Privacy Control (GPC) Feature"
+  defaultValue:
+    WebKitLegacy:
+      default: false
+    WebKit:
+      default: false
+    WebCore:
+      default: false
+
+GlobalPrivacyControlStatus:
+  type: bool
+  status: developer
+  category: privacy
+  humanReadableName: "Global Privacy Control API"
+  humanReadableDescription: "Expose the status of Global Privacy Control (GPC) API (navigtor.gloabalPrivacyControl)"
   defaultValue:
     WebKitLegacy:
       default: false
@@ -5252,22 +5266,6 @@ MediaContainerTypesAllowedInLockdownMode:
   defaultValue:
     WebKit:
       default: '"video/mp4,audio/mp4,video/x-m4v,audio/x-m4a,audio/mp3,application/x-mpegURL,application/vnd.apple.mpegURL,video/mp2t,video/iso.segment,audio/aac,audio/mpeg,audio/ac3,audio/eac3,video/mpeg2,text/vtt"_str'
-
-MediaContainmentEnabled:
-  type: bool
-  status: stable
-  category: media
-  humanReadableName: "Media Containment"
-  humanReadableDescription: "Process complex media types in the web process"
-  condition: PLATFORM(COCOA) && ENABLE(VIDEO)
-  defaultValue:
-    WebKitLegacy:
-      default: false
-    WebKit:
-      default: true
-    WebCore:
-      default: true
-  sharedPreferenceForWebProcess: true
 
 MediaContentTypesRequiringHardwareSupport:
   type: String

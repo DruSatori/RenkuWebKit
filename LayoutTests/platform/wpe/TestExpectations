@@ -1207,7 +1207,6 @@ webkit.org/b/310411 [ arm64 ] fast/events/event-timing-back-forward-cache-durati
 webkit.org/b/309627 [ arm64 ] fast/forms/textarea/textarea-placeholder-paint-order-2.html [ Pass ImageOnlyFailure ]
 
 webkit.org/b/309369 [ arm64 ] svg/custom/use-on-symbol-inside-pattern.svg [ Failure ]
-webkit.org/b/309369 [ arm64 ] svg/W3C-SVG-1.1/extend-namespace-01-f.svg [ Failure ]
 webkit.org/b/309369 [ arm64 ] svg/W3C-SVG-1.1/metadata-example-01-b.svg [ Failure ]
 
 webkit.org/b/309369 [ arm64 ] imported/w3c/web-platform-tests/css/motion/offset-path-ray-contain-003.html [ ImageOnlyFailure ]
@@ -1223,11 +1222,9 @@ webkit.org/b/309376 [ arm64 ] compositing/animation/animation-backing.html [ Fai
 
 webkit.org/b/310413 [ arm64 ] compositing/backing/animate-into-view.html [ Failure Pass ]
 
-webkit.org/b/309381 [ arm64 ] webgl/2.0.y/conformance2/rendering/blitframebuffer-filter-srgb.html [ Failure ]
-
 webkit.org/b/309382 [ arm64 ] fast/canvas/2d.text.draw.fill.maxWidth.gradient.html [ Failure Pass ]
 
-webkit.org/b/310415 [ arm64 ] fast/canvas/canvas-createPattern-fillRect-shadow.html [ Failure Pass ]
+webkit.org/b/310415 fast/canvas/canvas-createPattern-fillRect-shadow.html [ Failure Pass ]
 
 webkit.org/b/309633 [ arm64 ] fast/text/hyphenate-locale.html [ Failure ]
 
@@ -1241,9 +1238,6 @@ webkit.org/b/309863 [ arm64 ] media/video-seek-have-nothing.html [ Pass Failure 
 
 webkit.org/b/312150 [ arm64 ] imported/w3c/web-platform-tests/encoding/textdecoder-mistakes.any.html [ Failure ]
 webkit.org/b/312150 [ arm64 ] imported/w3c/web-platform-tests/encoding/textdecoder-mistakes.any.worker.html [ Failure ]
-
-webkit.org/b/315145 [ arm64 ] fast/images/animated-avif.html [ ImageOnlyFailure ]
-webkit.org/b/315145 [ arm64 ] imported/w3c/web-platform-tests/css/filter-effects/backdrop-filter-image-size-filter-size-mismatch.html [ ImageOnlyFailure ]
 
 [ arm64 ] imported/w3c/web-platform-tests/content-security-policy/frame-ancestors/frame-ancestors-none-block.html [ Failure Pass ]
 
@@ -1314,14 +1308,12 @@ webkit.org/b/315758 imported/w3c/web-platform-tests/webrtc/simulcast/vp8.https.h
 webkit.org/b/315758 imported/w3c/web-platform-tests/webrtc/simulcast/av1.https.html [ Crash Pass ]
 
 webkit.org/b/316572 [ x86_64 ] webaudio/require-transient-activation.html [ Pass Crash ]
-webkit.org/b/316574 [ x86_64 ] fast/parser/entities-in-html.html [ Pass Timeout ]
+webkit.org/b/316574 fast/parser/entities-in-html.html [ Pass Timeout ]
 
 webkit.org/b/316709 scrollbars/scrollbar-drag-thumb-with-large-content.html [ Failure ]
 
 webkit.org/b/309744 [ arm64 ] fast/events/monotonic-event-time.html [ Pass Failure ]
 webkit.org/b/311654 [ arm64 ] imported/w3c/web-platform-tests/event-timing/gap-keydown-keyup.html [ Pass Failure ]
-webkit.org/b/317019 [ arm64 ] imported/w3c/web-platform-tests/svg/path/property/d-interpolation-relative-absolute.svg [ Failure ]
-webkit.org/b/317019 [ arm64 ] imported/w3c/web-platform-tests/svg/path/property/d-interpolation-single.svg [ Failure ]
 webkit.org/b/317020 [ arm64 ] fast/events/site-isolation/event-timing-back-forward-cache-duration.html [ Pass Failure ]
 webkit.org/b/252878 [ arm64 ] fast/frames/lots-of-objects.html [ Pass Timeout ]
 webkit.org/b/317021 [ arm64 ] fast/parser/elementstack-nesting-depth.html [ Pass Timeout ]
@@ -1337,3 +1329,18 @@ webkit.org/b/315455 fast/dom/Range/detach-range-during-deletecontents.html [ Tim
 webkit.org/b/315455 http/tests/IndexedDB/transaction-commit-pending-requests-stop.html [ Pass Failure ]
 webkit.org/b/315455 http/tests/IndexedDB/transaction-stop-during-request-dispatch.html [ Pass Failure ]
 webkit.org/b/315455 webgl/1.0.x/conformance/extensions/ext-sRGB.html [ Failure ]
+
+webkit.org/b/317967 [ x86_64 ] fast/scrolling/scroll-animator-overlay-scrollbars-clicked.html [ Pass Failure ]
+webkit.org/b/317969 [ x86_64 ] imported/w3c/web-platform-tests/webrtc/RTCDataChannel-send-close-blob-negotiated.window.html [ Pass Failure ]
+webkit.org/b/317970 [ x86_64 ] imported/w3c/web-platform-tests/css/css-anchor-position/scroll-to-anchored-fixed-000.html [ ImageOnlyFailure Pass ]
+webkit.org/b/317971 [ x86_64 ] media/media-source/media-source-real-play-after-eos.html [ Crash Pass ]
+webkit.org/b/317972 [ x86_64 ] streams/pipeTo-unhandled-promise.html [ Crash Pass ]
+webkit.org/b/305514 [ x86_64 ] fast/images/imagebitmap-memory.html [ ImageOnlyFailure Pass Timeout ]
+webkit.org/b/313055 [ x86_64 ] fast/canvas/image-buffer-backend-variants.html [ Failure ]
+webkit.org/b/317973 [ arm64 ] fast/visual-viewport/client-rects-relative-to-layout-viewport-zoomed.html [ Failure ]
+webkit.org/b/317974 [ arm64 ] imported/w3c/web-platform-tests/largest-contentful-paint/cross-origin-image.sub.html [ Failure Pass ]
+webkit.org/b/317975 [ arm64 ] fast/dom/HTMLImageElement/sizes/image-sizes-js-innerhtml.html [ Failure Pass ]
+webkit.org/b/317976 [ arm64 ] imported/w3c/web-platform-tests/largest-contentful-paint/observe-svg-data-uri-image.html [ Failure Pass ]
+
+# Gardening 2026-06-27 (WPE x86_64, builder 40) https://bugs.webkit.org/show_bug.cgi?id=318036
+webkit.org/b/318034 [ x86_64 ] fast/canvas/image-potential-subsample.html [ Failure Pass ]

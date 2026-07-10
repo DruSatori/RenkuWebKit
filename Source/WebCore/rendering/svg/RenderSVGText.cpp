@@ -350,7 +350,7 @@ void RenderSVGText::layout()
         ASSERT(m_layoutAttributes.isEmpty());
         collectLayoutAttributes(this, m_layoutAttributes);
         updateFontInAllDescendants(*this);
-        m_layoutAttributesBuilder.buildLayoutAttributesForForSubtree(*this);
+        m_layoutAttributesBuilder.buildLayoutAttributesForSubtree(*this);
 
         m_needsReordering = true;
         m_needsTextMetricsUpdate = false;
@@ -361,7 +361,7 @@ void RenderSVGText::layout()
         // update the on-screen font objects as well in all descendants.
         if (m_needsTextMetricsUpdate)
             updateFontInAllDescendants(*this);
-        m_layoutAttributesBuilder.buildLayoutAttributesForForSubtree(*this);
+        m_layoutAttributesBuilder.buildLayoutAttributesForSubtree(*this);
         m_needsReordering = true;
         m_needsTextMetricsUpdate = false;
         m_needsPositioningValuesUpdate = false;
@@ -1019,7 +1019,7 @@ void RenderSVGText::updatePositionAndOverflow(const FloatRect& boundaries)
 
         auto boundingRect = enclosingLayoutRect(m_objectBoundingBox);
         setLocation(boundingRect.location());
-        setSize(boundingRect.size());
+        setBorderBoxSize(boundingRect.size());
 
         auto overflowRect = visualOverflowRectEquivalent();
         if (auto& textShadow = style().textShadow(); !textShadow.isNone())
@@ -1031,7 +1031,7 @@ void RenderSVGText::updatePositionAndOverflow(const FloatRect& boundaries)
 
     auto boundingRect = enclosingLayoutRect(boundaries);
     setLocation(boundingRect.location());
-    setSize(boundingRect.size());
+    setBorderBoxSize(boundingRect.size());
     m_objectBoundingBox = boundingRect;
     ASSERT(m_objectBoundingBox == frameRect());
 }

@@ -331,18 +331,6 @@ static void buildMediaEnginesVector() WTF_REQUIRES_LOCK(mediaEngineVectorLock)
     ASSERT(mediaEngineVectorLock.isLocked());
 
 #if USE(AVFOUNDATION)
-#if ENABLE(MEDIA_SOURCE)
-    // Mock mode disables AVFoundation, so this branch sits outside the
-    // isAVFoundationEnabled() gate. When MediaPlayerPrivateMediaSourceAVFObjC would run in
-    // the GPU process (i.e. MSE is not using a remote renderer), register MockMSE as a
-    // remote proxy so MockMSE runs in the same process as MSE and inherits the same
-    // registration policy.
-    if (hasPlatformStrategies()
-        && platformStrategies()->mediaStrategy()->mockMediaSourceEnabled()
-        && !platformStrategies()->mediaStrategy()->hasRemoteRendererFor(MediaPlayerMediaEngineIdentifier::AVFoundationMSE))
-        RemoteMediaPlayerSupport::registerRemoteEngineIfAvailable(addMediaEngine, MediaPlayerEnums::MediaEngineIdentifier::MockMSE, PlatformMediaDecodingType::MediaSource);
-#endif
-
     if (DeprecatedGlobalSettings::isAVFoundationEnabled()) {
         MediaPlayerPrivateAVFoundationObjC::registerMediaEngine(addMediaEngine);
 #if ENABLE(MEDIA_SOURCE)
@@ -418,6 +406,11 @@ MediaPlayerPrivateInterface* MediaPlayer::playerPrivate()
     return m_private.get();
 }
 
+static MediaPlayerScope effectiveSelectedScope(const MediaPlayerEngineSelection& selection)
+{
+    return selection.scope.value_or(hasPlatformStrategies() ? MediaPlayerScope::Playback : MediaPlayerScope::Supports);
+}
+
 static bool engineScopeMatchesSelection(MediaPlayerScope engineScope, MediaPlayerScope selectionScope)
 {
     if (selectionScope == MediaPlayerScope::Playback)
@@ -435,7 +428,7 @@ const MediaPlayerFactory* MediaPlayer::mediaEngine(const MediaPlayerEngineSelect
     auto& engines = installedMediaEngines();
     auto currentIndex = engines.findIf([&] (auto& engine) {
         return engine->identifier() == *selection.identifier
-            && engineScopeMatchesSelection(engine->supportedScope(selection.mediaContainmentEnabled), selection.scope);
+            && engineScopeMatchesSelection(engine->supportedScope(), effectiveSelectedScope(selection));
     });
 
     if (currentIndex == notFound) {
@@ -464,7 +457,7 @@ static const MediaPlayerFactory* bestMediaEngineForSupportParameters(const Media
     const MediaPlayerFactory* foundEngine = nullptr;
     MediaPlayer::SupportsType supported = MediaPlayer::SupportsType::IsNotSupported;
     for (auto& engine : installedMediaEngines()) {
-        if (!engineScopeMatchesSelection(engine->supportedScope(selection.mediaContainmentEnabled), selection.scope))
+        if (!engineScopeMatchesSelection(engine->supportedScope(), effectiveSelectedScope(selection)))
             continue;
         if (current) {
             if (current == engine.get())
@@ -590,10 +583,6 @@ bool MediaPlayer::load(const URL& url, const LoadOptions& options, MediaSourcePr
     m_mediaSource = mediaSource;
     m_url = url;
     m_loadOptions = options;
-#if USE(AVFOUNDATION)
-    if (DeprecatedGlobalSettings::isAVFoundationEnabled() && hasPlatformStrategies() && platformStrategies()->mediaStrategy()->hasRemoteRendererFor(MediaPlayerMediaEngineIdentifier::AVFoundationMSE))
-        m_activeEngineIdentifier = MediaPlayerMediaEngineIdentifier::AVFoundationMSE;
-#endif
     loadWithNextMediaEngine(nullptr);
     return static_cast<bool>(m_currentMediaEngine);
 }

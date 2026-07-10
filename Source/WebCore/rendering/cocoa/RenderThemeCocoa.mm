@@ -53,7 +53,7 @@
 #import "RenderBoxInlines.h"
 #import "RenderBoxModelObjectInlines.h"
 #import "RenderButton.h"
-#import "RenderMenulist.h"
+#import "RenderMenuList.h"
 #import "RenderMeter.h"
 #import "RenderObjectInlines.h"
 #import "RenderProgress.h"
@@ -201,7 +201,7 @@ static Color colorWithTargetLuminance(Color color, float targetLuminance)
 
     const auto [x, y, z, alpha] = color.toColorTypeLossy<XYZA<float, WhitePoint::D65>>().resolved();
 
-    targetLuminance = std::clamp(0.f, targetLuminance, 1.f);
+    targetLuminance = std::clamp(targetLuminance, 0.f, 1.f);
     if (y > 0.0f) {
         const auto scale = targetLuminance / y;
         return Color(XYZA<float, WhitePoint::D65> { x * scale, targetLuminance, z * scale, alpha });
@@ -2992,7 +2992,7 @@ static float cornerRadiusForConcentricTextBasedControl(const RenderElement& box,
         canBeConcentric = WTF::areEssentiallyEqual(inlineDistance, leftDistance) && WTF::areEssentiallyEqual(inlineDistance, rightDistance);
     } else {
         inlineDistance = isInlineFlipped ? leftDistance : rightDistance;
-        canBeConcentric = WTF::areEssentiallyEqual(inlineDistance, topDistance) && WTF::areEssentiallyEqual(inlineDistance, topDistance);
+        canBeConcentric = WTF::areEssentiallyEqual(inlineDistance, topDistance) && WTF::areEssentiallyEqual(inlineDistance, bottomDistance);
     }
 
     if (canBeConcentric) {
