@@ -69,52 +69,6 @@
 #define WK_APPKIT_GESTURE_CONTROLLER_RELEASE_LOG_DEBUG(pageID, fmt, ...) RELEASE_LOG_DEBUG(ViewGestures, "[pageProxyID=%llu] %s: " fmt, pageID, std::source_location::current().function_name(), ##__VA_ARGS__)
 #define WK_APPKIT_GESTURE_CONTROLLER_RELEASE_LOG_ERROR(pageID, fmt, ...) RELEASE_LOG_ERROR(ViewGestures, "[pageProxyID=%llu] %s: " fmt, pageID, std::source_location::current().function_name(), ##__VA_ARGS__)
 
-@interface WKPanGestureRecognizer : NSPanGestureRecognizer
-
-@end
-
-@implementation WKPanGestureRecognizer {
-    WeakPtr<WebKit::WebPageProxy> _page;
-}
-
-- (instancetype)initWithPage:(WebKit::WebPageProxy&)page target:(id)target action:(SEL)action
-{
-    if (!(self = [super initWithTarget:target action:action]))
-        return nil;
-
-    _page = page;
-
-    return self;
-}
-
-- (BOOL)shouldRecognizeForDelta:(NSPoint)delta
-{
-    RefPtr page = _page.get();
-    if (!page)
-        return NO;
-
-    if (![page->cocoaView() enclosingScrollView])
-        return YES;
-
-    auto pinnedState = page->pinnedStateIncludingAncestorsAtPoint([self locationInView:page->cocoaView().get()]);
-
-    if (std::fabs(delta.x) > std::fabs(delta.y)) {
-        if (delta.x < 0 && pinnedState.right())
-            return NO;
-        if (delta.x > 0 && pinnedState.left())
-            return NO;
-    } else {
-        if (delta.y < 0 && pinnedState.top())
-            return NO;
-        if (delta.y > 0 && pinnedState.bottom())
-            return NO;
-    }
-
-    return YES;
-}
-
-@end
-
 static WebCore::FloatSize translationInView(NSPanGestureRecognizer *gesture, WKWebView *view)
 {
     auto translation = WebCore::toFloatSize(WebCore::FloatPoint { [gesture translationInView:view] });
@@ -168,13 +122,9 @@ static bool representsDraggableElement(const WebKit::InteractionInformationAtPos
     return info.isLink || info.isImage || info.isAttachment || info.isDHTMLDraggable || info.isColorInput || info.prefersDraggingOverTextSelection;
 }
 
-static NSString *gestureLogName(NSGestureRecognizer *gesture)
+static NSString *gestureLogDescription(NSGestureRecognizer *gesture)
 {
-    if (!gesture)
-        return @"(null)";
-    if (RetainPtr<NSString> name = gesture.name)
-        return name.autorelease();
-    return NSStringFromClass(gesture.class);
+    return [WKAppKitGestureController loggingDescriptionForGestureRecognizer:gesture];
 }
 
 @interface WKAppKitGestureController () <NSGestureRecognizerDelegatePrivate, WKDeferringGestureRecognizerDelegate>
@@ -189,7 +139,7 @@ static NSString *gestureLogName(NSGestureRecognizer *gesture)
     RetainPtr<NSPressGestureRecognizer> _singleClickGestureRecognizer;
     RetainPtr<NSClickGestureRecognizer> _doubleClickGestureRecognizer;
 
-    //  Auxiliary gesture recognizers to support context menus.
+    // Auxiliary gesture recognizers to support context menus.
     RetainPtr<NSPressGestureRecognizer> _secondaryClickGestureRecognizer;
     RetainPtr<WKDeferringGestureRecognizer> _secondaryClickDeferringGestureRecognizer;
 
@@ -249,6 +199,29 @@ static NSString *gestureLogName(NSGestureRecognizer *gesture)
     return self;
 }
 
+- (WKWebView *)webView
+{
+    CheckedPtr viewImpl = _viewImpl.get();
+    if (!viewImpl)
+        return nil;
+
+    RetainPtr webView = viewImpl->view();
+    if (!webView)
+        return nil;
+
+    return webView.getAutoreleased();
+}
+
+- (NSPanGestureRecognizer *)panGestureRecognizer
+{
+    return _panGestureRecognizer.get();
+}
+
+- (void)setPanGestureRecognizer:(NSPanGestureRecognizer *)recognizer
+{
+    _panGestureRecognizer = recognizer;
+}
+
 - (void)setUpGestureRecognizers
 {
     [self setUpPanGestureRecognizer];
@@ -261,18 +234,6 @@ static NSString *gestureLogName(NSGestureRecognizer *gesture)
 
     [self setUpDragPressGestureRecognizer];
     [self setUpDragDeferringGestureRecognizer];
-}
-
-- (void)setUpPanGestureRecognizer
-{
-    RefPtr page = _page.get();
-    if (!page)
-        return;
-
-    _panGestureRecognizer = adoptNS([[WKPanGestureRecognizer alloc] initWithPage:*page target:self action:@selector(panGestureRecognized:)]);
-    [self configureForScrolling:_panGestureRecognizer.get()];
-    [_panGestureRecognizer setDelegate:self];
-    [_panGestureRecognizer setName:@"WKPanGesture"];
 }
 
 - (void)setUpMouseTrackingGestureRecognizer
@@ -388,7 +349,7 @@ static NSString *gestureLogName(NSGestureRecognizer *gesture)
     if (!page)
         return;
     bool gestureEnabled = protect(page->preferences())->useAppKitGestures();
-    WK_APPKIT_GESTURE_CONTROLLER_RELEASE_LOG(page->logIdentifier(), "%@ setEnabled:%d", gestureLogName(gesture), static_cast<int>(gestureEnabled));
+    WK_APPKIT_GESTURE_CONTROLLER_RELEASE_LOG(page->logIdentifier(), "%@ setEnabled:%d", gestureLogDescription(gesture), static_cast<int>(gestureEnabled));
     [gesture setEnabled:gestureEnabled];
 }
 
@@ -433,7 +394,7 @@ static NSString *gestureLogName(NSGestureRecognizer *gesture)
     if (!page)
         return;
 
-    WK_APPKIT_GESTURE_CONTROLLER_RELEASE_LOG_DEBUG(page->logIdentifier(), "%@ state=%ld", gestureLogName(gesture), static_cast<long>(gesture.state));
+    WK_APPKIT_GESTURE_CONTROLLER_RELEASE_LOG_DEBUG(page->logIdentifier(), "%@", gestureLogDescription(gesture));
 
     RELEASE_ASSERT(_panGestureRecognizer == gesture);
 
@@ -477,7 +438,7 @@ static NSString *gestureLogName(NSGestureRecognizer *gesture)
     if (!page)
         return;
 
-    WK_APPKIT_GESTURE_CONTROLLER_RELEASE_LOG_DEBUG(page->logIdentifier(), "%@ state=%ld", gestureLogName(gesture), static_cast<long>(gesture.state));
+    WK_APPKIT_GESTURE_CONTROLLER_RELEASE_LOG_DEBUG(page->logIdentifier(), "%@", gestureLogDescription(gesture));
 
     RELEASE_ASSERT(_singleClickGestureRecognizer == gesture);
 
@@ -540,7 +501,7 @@ static NSString *gestureLogName(NSGestureRecognizer *gesture)
     if (!page)
         return;
 
-    WK_APPKIT_GESTURE_CONTROLLER_RELEASE_LOG_DEBUG(page->logIdentifier(), "%@ state=%ld", gestureLogName(gesture), static_cast<long>(gesture.state));
+    WK_APPKIT_GESTURE_CONTROLLER_RELEASE_LOG_DEBUG(page->logIdentifier(), "%@", gestureLogDescription(gesture));
 
     RELEASE_ASSERT(_doubleClickGestureRecognizer == gesture);
 
@@ -564,7 +525,7 @@ static NSString *gestureLogName(NSGestureRecognizer *gesture)
     if (!page)
         return;
 
-    WK_APPKIT_GESTURE_CONTROLLER_RELEASE_LOG_DEBUG(page->logIdentifier(), "%@ state=%ld", gestureLogName(gesture), static_cast<long>(gesture.state));
+    WK_APPKIT_GESTURE_CONTROLLER_RELEASE_LOG_DEBUG(page->logIdentifier(), "%@", gestureLogDescription(gesture));
 
     RELEASE_ASSERT(_secondaryClickGestureRecognizer == gesture);
 
@@ -609,7 +570,7 @@ ALLOW_NEW_API_WITHOUT_GUARDS_END
         return;
     }
 
-    WK_APPKIT_GESTURE_CONTROLLER_RELEASE_LOG_DEBUG(page->logIdentifier(), "%@ state=%ld", gestureLogName(gesture), static_cast<long>(gesture.state));
+    WK_APPKIT_GESTURE_CONTROLLER_RELEASE_LOG_DEBUG(page->logIdentifier(), "%@", gestureLogDescription(gesture));
 
     if (_dragGestureHasSentMouseDown) {
         WK_APPKIT_GESTURE_CONTROLLER_RELEASE_LOG_DEBUG(page->logIdentifier(), "Exiting early because _dragGestureHasSentMouseDown is true");
@@ -641,6 +602,19 @@ ALLOW_NEW_API_WITHOUT_GUARDS_END
 
     case NSGestureRecognizerStateChanged: {
         if (!_mouseTrackingHasSentMouseDown) {
+            // Either the synthetic single-click path or this mouse-tracking path delivers a mouse
+            // down for a given interaction, but never both. An event that stays within the single-click
+            // gesture's allowable movement is a click: that gesture stays alive and, when it ends, the
+            // synthetic click path delivers the mouse down, mouse up, and click (plus pointer events).
+            // Only once the event moves past that threshold — at which point the single-click gesture
+            // cancels and this becomes a drag — does mouse tracking take over event delivery. Sending a
+            // mouse down here for a stationary click would deliver a second mouse down to the content,
+            // which should be avoided.
+            auto movementInWindow = locationInWindow - _mouseTrackingStartLocationInWindow;
+            auto allowableMovement = [_singleClickGestureRecognizer allowableMovement];
+            if (std::abs(movementInWindow.width()) <= allowableMovement && std::abs(movementInWindow.height()) <= allowableMovement)
+                break;
+
             RetainPtr mouseDown = [NSEvent mouseEventWithType:NSEventTypeLeftMouseDown
                 location:_mouseTrackingStartLocationInWindow
                 modifierFlags:modifierFlags
@@ -972,7 +946,7 @@ ALLOW_NEW_API_WITHOUT_GUARDS_END
     if (!page)
         return;
 
-    WK_APPKIT_GESTURE_CONTROLLER_RELEASE_LOG_DEBUG(page->logIdentifier(), "%@ state=%ld", gestureLogName(gesture), static_cast<long>(gesture.state));
+    WK_APPKIT_GESTURE_CONTROLLER_RELEASE_LOG_DEBUG(page->logIdentifier(), "%@", gestureLogDescription(gesture));
 
     if (_dragPressGestureRecognizer != gesture)
         return;
@@ -1338,6 +1312,7 @@ ALLOW_NEW_API_WITHOUT_GUARDS_END
 - (void)didEndSyntheticMomentumScrolling
 {
     _isMomentumActive = false;
+    [self _resetCaughtDeceleratingScroll];
 }
 
 - (void)_resetCaughtDeceleratingScroll
@@ -1362,7 +1337,7 @@ ALLOW_NEW_API_WITHOUT_GUARDS_END
     if (_textSelectionDragGesture) {
         WK_APPKIT_GESTURE_CONTROLLER_RELEASE_LOG_ERROR(RefPtr { _page.get() }->logIdentifier(),
             "Replacing prior text-selection drag gesture %@ (completion handler set: %d); prior drag never reached setGestureDraggingSession:",
-            gestureLogName(_textSelectionDragGesture), !!_textSelectionDragCompletionHandler);
+            gestureLogDescription(_textSelectionDragGesture), !!_textSelectionDragCompletionHandler);
         ASSERT_NOT_REACHED();
     }
 
@@ -1419,7 +1394,7 @@ static inline bool isSamePair(NSGestureRecognizer *a, NSGestureRecognizer *b, NS
 
 - (BOOL)gestureRecognizer:(NSGestureRecognizer *)gestureRecognizer shouldRecognizeSimultaneouslyWithGestureRecognizer:(NSGestureRecognizer *)otherGestureRecognizer
 {
-    WK_APPKIT_GESTURE_CONTROLLER_RELEASE_LOG_DEBUG(RefPtr { _page.get() }->logIdentifier(), "Gesture: %@, Other gesture: %@", gestureLogName(gestureRecognizer), gestureLogName(otherGestureRecognizer));
+    WK_APPKIT_GESTURE_CONTROLLER_RELEASE_LOG_DEBUG(RefPtr { _page.get() }->logIdentifier(), "Gesture: %@, Other gesture: %@", gestureLogDescription(gestureRecognizer), gestureLogDescription(otherGestureRecognizer));
 
     if (isSamePair(gestureRecognizer, otherGestureRecognizer, _singleClickGestureRecognizer.get(), _panGestureRecognizer.get()))
         return YES;
@@ -1463,7 +1438,7 @@ static inline bool isSamePair(NSGestureRecognizer *a, NSGestureRecognizer *b, NS
 
 - (BOOL)gestureRecognizer:(NSGestureRecognizer *)gestureRecognizer shouldBeRequiredToFailByGestureRecognizer:(NSGestureRecognizer *)otherGestureRecognizer
 {
-    WK_APPKIT_GESTURE_CONTROLLER_RELEASE_LOG_DEBUG(RefPtr { _page.get() }->logIdentifier(), "Gesture: %@, Other gesture: %@", gestureLogName(gestureRecognizer), gestureLogName(otherGestureRecognizer));
+    WK_APPKIT_GESTURE_CONTROLLER_RELEASE_LOG_DEBUG(RefPtr { _page.get() }->logIdentifier(), "Gesture: %@, Other gesture: %@", gestureLogDescription(gestureRecognizer), gestureLogDescription(otherGestureRecognizer));
 
     CheckedPtr viewImpl = _viewImpl.get();
     if (!viewImpl)
@@ -1487,7 +1462,7 @@ static inline bool isSamePair(NSGestureRecognizer *a, NSGestureRecognizer *b, NS
 
 - (BOOL)gestureRecognizer:(NSGestureRecognizer *)gestureRecognizer shouldRequireFailureOfGestureRecognizer:(NSGestureRecognizer *)otherGestureRecognizer
 {
-    WK_APPKIT_GESTURE_CONTROLLER_RELEASE_LOG_DEBUG(RefPtr { _page.get() }->logIdentifier(), "Gesture: %@, Other gesture: %@", gestureLogName(gestureRecognizer), gestureLogName(otherGestureRecognizer));
+    WK_APPKIT_GESTURE_CONTROLLER_RELEASE_LOG_DEBUG(RefPtr { _page.get() }->logIdentifier(), "Gesture: %@, Other gesture: %@", gestureLogDescription(gestureRecognizer), gestureLogDescription(otherGestureRecognizer));
 
     CheckedPtr viewImpl = _viewImpl.get();
     if (!viewImpl)
@@ -1511,7 +1486,7 @@ static inline bool isSamePair(NSGestureRecognizer *a, NSGestureRecognizer *b, NS
 
 - (BOOL)gestureRecognizerShouldBegin:(NSGestureRecognizer *)gestureRecognizer
 {
-    WK_APPKIT_GESTURE_CONTROLLER_RELEASE_LOG_DEBUG(RefPtr { _page.get() }->logIdentifier(), "Gesture: %@", gestureLogName(gestureRecognizer));
+    WK_APPKIT_GESTURE_CONTROLLER_RELEASE_LOG_DEBUG(RefPtr { _page.get() }->logIdentifier(), "Gesture: %@", gestureLogDescription(gestureRecognizer));
 
     CheckedPtr viewImpl = _viewImpl.get();
     if (!viewImpl)
@@ -1561,7 +1536,7 @@ static inline bool isSamePair(NSGestureRecognizer *a, NSGestureRecognizer *b, NS
 
 - (BOOL)_gestureRecognizer:(NSGestureRecognizer *)preventingGestureRecognizer canPreventGestureRecognizer:(NSGestureRecognizer *)preventedGestureRecognizer
 {
-    WK_APPKIT_GESTURE_CONTROLLER_RELEASE_LOG_DEBUG(RefPtr { _page.get() }->logIdentifier(), "Preventing gesture: %@, Prevented gesture: %@", gestureLogName(preventingGestureRecognizer), gestureLogName(preventedGestureRecognizer));
+    WK_APPKIT_GESTURE_CONTROLLER_RELEASE_LOG_DEBUG(RefPtr { _page.get() }->logIdentifier(), "Preventing gesture: %@, Prevented gesture: %@", gestureLogDescription(preventingGestureRecognizer), gestureLogDescription(preventedGestureRecognizer));
 
     CheckedPtr viewImpl = _viewImpl.get();
     if (!viewImpl)
@@ -1602,10 +1577,6 @@ static inline bool isSamePair(NSGestureRecognizer *a, NSGestureRecognizer *b, NS
 }
 
 @end
-
-#if __has_include(<WebKitAdditions/WKAppKitGestureControllerAdditionsAfter.mm>)
-#import <WebKitAdditions/WKAppKitGestureControllerAdditionsAfter.mm>
-#endif
 
 #undef WK_APPKIT_GESTURE_CONTROLLER_RELEASE_LOG_ERROR
 #undef WK_APPKIT_GESTURE_CONTROLLER_RELEASE_LOG_DEBUG

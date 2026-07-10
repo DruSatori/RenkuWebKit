@@ -641,7 +641,7 @@ void RenderMultiColumnSet::paintColumnRules(PaintInfo& paintInfo, const LayoutPo
         return;
 
     auto ruleColor = blockStyle.visitedDependentColumnRuleColorApplyingColorFilter();
-    auto ruleThickness = Style::evaluate<LayoutUnit>(blockStyle.usedColumnRuleWidth(), Style::ZoomNeeded { });
+    auto ruleThickness = Style::evaluate<LayoutUnit>(blockStyle.usedColumnRuleWidth(), blockStyle.usedZoomForLength(), blockStyle.deviceScaleFactor());
     auto colGap = columnGap();
 
     bool antialias = BorderPainter::shouldAntialiasLines(paintInfo.context());
@@ -688,9 +688,9 @@ void RenderMultiColumnSet::paintColumnRules(PaintInfo& paintInfo, const LayoutPo
 
         if (!topToBottom) {
             if (isHorizontalWritingMode())
-                ruleRect.setY(height() - ruleRect.maxY());
+                ruleRect.setY(borderBoxHeight() - ruleRect.maxY());
             else
-                ruleRect.setX(width() - ruleRect.maxX());
+                ruleRect.setX(borderBoxWidth() - ruleRect.maxX());
         }
 
         ruleRect.moveBy(paintOffset);
@@ -823,7 +823,7 @@ void RenderMultiColumnSet::collectLayerFragments(LayerFragments& fragments, cons
     //
     // All other rectangles in this method are slightly less physical, when it comes to how they are
     // used with different writing modes, but they aren't really logical either. They are just like
-    // RenderBox::frameRect(). More precisely, the sizes are physical, and the inline direction
+    // RenderBox::borderBoxRectInContainer(). More precisely, the sizes are physical, and the inline direction
     // coordinate is too, but the block direction coordinate is always "logical top". These
     // rectangles also pretend that there's only one long column, i.e. they are for the flow thread.
     //

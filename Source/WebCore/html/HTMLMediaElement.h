@@ -237,7 +237,9 @@ public:
     using PlayPromiseVector = Vector<DOMPromiseDeferred<void>>;
     void rejectPendingPlayPromises(PlayPromiseVector&&, Ref<DOMException>&&);
     void resolvePendingPlayPromises(PlayPromiseVector&&);
-    void scheduleNotifyAboutPlaying();
+    void scheduleNotifyAboutPlaying(bool deferWhileSeeking = true);
+    void maybeFirePendingPlaying();
+    void handlePlaybackPositionChanged();
     void notifyAboutPlaying(PlayPromiseVector&&);
     void durationChanged();
     
@@ -784,7 +786,7 @@ protected:
     bool showPosterFlag() const { return m_showPoster; }
     void setShowPosterFlag(bool);
 
-    void setChangingVideoFullscreenMode(bool value) { m_changingVideoFullscreenMode = value; }
+    void setChangingVideoFullscreenMode(bool);
     bool isChangingVideoFullscreenMode() const { return m_changingVideoFullscreenMode; }
 
     void mediaPlayerEngineUpdated() override;
@@ -794,7 +796,6 @@ protected:
     void mediaPlayerTimeChanged() final;
     void mediaPlayerVolumeChanged() final;
     void mediaPlayerMuteChanged() final;
-    void mediaPlayerSeeked(const MediaTime&) final;
     void mediaPlayerDurationChanged() final;
     void mediaPlayerRateChanged() final;
     void mediaPlayerPlaybackStateChanged() final;
@@ -815,6 +816,8 @@ protected:
 
     SoundStageSize soundStageSize() const { return m_soundStageSize; }
     void setSoundStageSize(SoundStageSize);
+
+    void scheduleUpdateAcceleratedRenderingState();
 
 protected:
     // ActiveDOMObject
@@ -1002,7 +1005,8 @@ private:
     void pauseInternal();
     void completePlayInternal();
 
-    void prepareForLoad();
+    enum class IsExplicitLoad : bool { No, Yes };
+    void prepareForLoad(IsExplicitLoad = IsExplicitLoad::No);
     void allowVideoRendering();
 
     bool processingMediaPlayerCallback() const { return m_processingMediaPlayerCallback > 0; }
@@ -1209,10 +1213,12 @@ private:
     TaskCancellationGroup m_updatePlayStateTaskCancellationGroup;
     TaskCancellationGroup m_resumeTaskCancellationGroup;
     TaskCancellationGroup m_seekTaskCancellationGroup;
+    const Ref<NativePromiseRequest> m_seekRequest;
     TaskCancellationGroup m_playbackControlsManagerBehaviorRestrictionsTaskCancellationGroup;
     TaskCancellationGroup m_bufferedTimeRangesChangedTaskCancellationGroup;
     TaskCancellationGroup m_resourceSelectionTaskCancellationGroup;
     TaskCancellationGroup m_updateShouldAutoplayTaskCancellationGroup;
+    TaskCancellationGroup m_updateAcceleratedRenderingStateTaskCancellationGroup;
     RefPtr<TimeRanges> m_playedTimeRanges;
     TaskCancellationGroup m_asyncEventsCancellationGroup;
     TaskCancellationGroup m_periodicTimeupdateCancellationGroup;
@@ -1327,8 +1333,8 @@ private:
     bool m_seeking : 1;
     bool m_buffering : 1;
     bool m_stalled : 1;
-    bool m_seekRequested : 1;
     bool m_wasPlayingBeforeSeeking : 1;
+    bool m_pendingNotifyAboutPlaying : 1;
 
     // data has not been loaded since sending a "stalled" event
     bool m_sentStalledEvent : 1;
@@ -1337,6 +1343,18 @@ private:
     bool m_sentEndEvent : 1;
 
     bool m_pausedInternal : 1;
+
+    // True between playInternal()'s clientWillBeginPlayback call and its
+    // completion handler. While set, pauseInternal() suppresses
+    // scheduleRejectPendingPlayPromises() so that an in-flight play()'s
+    // pending promises are not rejected with AbortError when (e.g.) the
+    // play event handler synchronously calls pause(), or the player's
+    // mediaPlayerTimeChanged ended-path triggers setPaused(true) +
+    // clientWillPausePlayback. The play promise is resolved by
+    // scheduleNotifyAboutPlaying (queued from setReadyState's natural
+    // transition or from the admission completion handler) on success,
+    // or rejected by the admission completion handler's denial path.
+    bool m_canBeginPlaybackInFlight : 1 { false };
 
     bool m_closedCaptionsVisible : 1;
     bool m_completelyLoaded : 1;

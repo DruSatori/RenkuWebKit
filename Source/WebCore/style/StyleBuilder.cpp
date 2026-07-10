@@ -51,6 +51,7 @@
 #include "StyleComputedStyle+GettersInlines.h"
 #include "StyleComputedStyle+InitialInlines.h"
 #include "StyleComputedStyle+SettersInlines.h"
+#include "StyleCustomIdent.h"
 #include "StyleCustomProperty.h"
 #include "StyleCustomPropertyData.h"
 #include "StyleCustomPropertyRegistry.h"
@@ -97,6 +98,11 @@ inline bool NODELETE isValidVisitedLinkProperty(CSSPropertyID id)
 static const StyleProperties* NODELETE positionTryFallbackProperties(const BuilderContext& context)
 {
     return context.positionTryFallback ? context.positionTryFallback->properties.get() : nullptr;
+}
+
+static bool isInheritedCustomProperty(const CSSRegisteredCustomProperty* registered)
+{
+    return !registered || registered->inherits;
 }
 
 Builder::Builder(Style::ComputedStyle& style, BuilderContext&& context, const MatchResult& matchResult, PropertyCascade::IncludedProperties&& includedProperties, const HashMap<AnimatableCSSProperty, EnumSet<PropertyCascade::AnimationSource>>* animatedProperties)
@@ -220,10 +226,32 @@ void Builder::applyCustomProperty(const AtomString& name)
         return;
 
     auto iterator = m_cascade.customProperties().find(name);
-    if (iterator == m_cascade.customProperties().end())
+    if (iterator == m_cascade.customProperties().end()) {
+        // A property missing from this cascade is resolved against the function evaluation context, if any.
+        if (m_state->callingContextBuilder())
+            applyCustomPropertyFromCallingContext(name);
         return;
+    }
 
     applyCustomPropertyImpl(name, iterator->value);
+}
+
+// A custom property absent from a function's cascade is either a parameter (locally registered: it
+// shadows inheritance and resolves to its registered value) or one inherited from the calling context
+// (resolved lazily). https://drafts.csswg.org/css-mixins/#evaluating-custom-functions
+void Builder::applyCustomPropertyFromCallingContext(const AtomString& name)
+{
+    auto* callingContextBuilder = m_state->callingContextBuilder();
+    ASSERT(callingContextBuilder);
+
+    if (m_state->registeredProperty(name))
+        applyCustomProperty(name, CSSWideKeyword::Initial);
+    else {
+        callingContextBuilder->applyCustomProperty(name);
+        if (RefPtr value = callingContextBuilder->state().style().customPropertyValue(name))
+            m_state->style().setCustomPropertyValue(value.releaseNonNull(), isInheritedCustomProperty(m_state->registeredProperty(name)));
+    }
+    m_state->m_appliedCustomProperties.add(name);
 }
 
 void Builder::applyCustomPropertyImpl(const AtomString& name, const PropertyCascade::Property& property)
@@ -239,13 +267,18 @@ void Builder::applyCustomPropertyImpl(const AtomString& name, const PropertyCasc
     if (guard.isCyclicContext())
         return;
 
-    auto createInvalidOrUnset = [&] -> Variant<Ref<const Style::CustomProperty>, CSSWideKeyword> {
+    auto createInvalidOrUnset = [&] -> CustomPropertyOrKeyword {
         // https://drafts.csswg.org/css-variables-2/#invalid-variables
         auto* registered = m_state->registeredProperty(name);
         // The property is a non-registered custom property:
         // The property is a registered custom property with universal syntax:
         // The computed value is the guaranteed-invalid value.
         if (!registered || registered->syntax.isUniversal())
+            return CustomProperty::createForGuaranteedInvalid(name);
+        // For a custom function's hypothetical element, an invalid value resolves to the guaranteed-invalid
+        // value (the parameter overrides inheritance), not unset.
+        // https://drafts.csswg.org/css-mixins/#evaluating-custom-functions
+        if (m_state->callingContextBuilder())
             return CustomProperty::createForGuaranteedInvalid(name);
         // Otherwise:
         // ...as if the property’s value had been specified as the unset keyword.
@@ -407,7 +440,7 @@ void Builder::applyProperty(CSSPropertyID id, CSSValue& value, SelectorChecker::
         style.setHasExplicitlyInheritedProperties();
 
     if (RefPtr paintImageValue = dynamicDowncast<CSSPaintImageValue>(valueToApply.get())) {
-        auto& name = paintImageValue->name().value;
+        auto name = toStyle(paintImageValue->name(), m_state).value;
         if (RefPtr paintWorklet = const_cast<Document&>(m_state->document()).paintWorkletGlobalScopeForName(name)) {
             Locker locker { paintWorklet->paintDefinitionLock() };
             if (auto* registration = paintWorklet->paintDefinitionMap().get(name)) {
@@ -437,15 +470,14 @@ void Builder::applyProperty(CSSPropertyID id, CSSValue& value, SelectorChecker::
     }
 }
 
-void Builder::applyCustomProperty(const AtomString& name, Variant<Ref<const Style::CustomProperty>, CSSWideKeyword>&& parsedCustomProperty)
+void Builder::applyCustomProperty(const AtomString& name, CustomPropertyOrKeyword&& parsedCustomProperty)
 {
     auto& style = m_state->style();
 
     auto registeredCustomProperty = m_state->registeredProperty(name);
 
     auto applyValue = [&](Ref<const CustomProperty>&& valueToApply) {
-        bool isInherited = !registeredCustomProperty || registeredCustomProperty->inherits;
-        state().style().setCustomPropertyValue(WTF::move(valueToApply), isInherited);
+        state().style().setCustomPropertyValue(WTF::move(valueToApply), isInheritedCustomProperty(registeredCustomProperty));
     };
 
     auto applyInitial = [&] {
@@ -457,8 +489,12 @@ void Builder::applyCustomProperty(const AtomString& name, Variant<Ref<const Styl
     };
 
     auto applyInherit = [&] {
+        // For a custom function's hypothetical element, the inherited value comes from the calling
+        // context, whose custom properties are resolved lazily. Ensure this one is resolved there.
+        if (auto* callingContextBuilder = m_state->callingContextBuilder())
+            callingContextBuilder->applyCustomProperty(name);
         RefPtr parentValue = protect(state().parentStyle().inheritedCustomProperties())->get(name);
-        if (parentValue && !(registeredCustomProperty && !registeredCustomProperty->inherits)) {
+        if (parentValue && isInheritedCustomProperty(registeredCustomProperty)) {
             applyValue(*parentValue);
             return;
         }
@@ -476,14 +512,10 @@ void Builder::applyCustomProperty(const AtomString& name, Variant<Ref<const Styl
             bool isRevertLayer = false;
             bool isRevertRule = false;
 
-            auto isInheritedProperty = [&] {
-                return registeredCustomProperty ? registeredCustomProperty->inherits : true;
-            };
-
             auto unsetValueType = [&] {
                 // https://drafts.csswg.org/css-cascade-4/#inherit-initial
                 // The unset CSS-wide keyword acts as either inherit or initial, depending on whether the property is inherited or not.
-                return isInheritedProperty() ? ApplyValueType::Inherit : ApplyValueType::Initial;
+                return isInheritedCustomProperty(registeredCustomProperty) ? ApplyValueType::Inherit : ApplyValueType::Initial;
             };
 
             switch (keyword) {
@@ -541,7 +573,7 @@ void Builder::applyCustomProperty(const AtomString& name, Variant<Ref<const Styl
                 return;
             }
 
-            if (valueType == ApplyValueType::Inherit && !isInheritedProperty())
+            if (valueType == ApplyValueType::Inherit && !isInheritedCustomProperty(registeredCustomProperty))
                 style.setHasExplicitlyInheritedProperties();
 
             switch (valueType) {
@@ -597,7 +629,7 @@ RefPtr<const CustomProperty> Builder::resolveCustomPropertyForContainerQueries(c
         [&](const CSSWideKeyword& keyword) -> RefPtr<const CustomProperty> {
             auto name = value.name();
             auto* registered = m_state->registeredProperty(name);
-            bool isInherited = !registered || registered->inherits;
+            bool isInherited = isInheritedCustomProperty(registered);
 
             auto initial = [&]() -> RefPtr<const CustomProperty> {
                 if (registered)
@@ -639,25 +671,31 @@ RefPtr<const CustomProperty> Builder::resolveCustomPropertyForContainerQueries(c
     );
 }
 
-RefPtr<const CustomProperty> Builder::resolveFunctionResult(const CSSCustomPropertyValue& value)
+std::optional<Builder::CustomPropertyOrKeyword> Builder::resolveFunctionResult()
 {
+    // resolveFunctionResult is only called while evaluating a custom function.
+    ASSERT(m_state->callingContextBuilder());
+
+    if (!m_cascade.hasNormalProperty(CSSPropertyResult))
+        return { };
+
     SetForScope resultScope(m_state->m_currentProperty, &m_cascade.functionResultProperty());
 
-    auto resolvedValue = resolveCustomPropertyValue(const_cast<CSSCustomPropertyValue&>(value));
-    if (!resolvedValue)
-        return nullptr;
+    // Apply all local variables, not just those reached by result. A local can be in a cycle with the
+    // function even when result never references it.
+    // https://drafts.csswg.org/css-mixins/#evaluating-custom-functions
+    applyCustomProperties();
 
-    return WTF::switchOn(*resolvedValue,
-        [&](const CSSWideKeyword&) -> RefPtr<const CustomProperty> {
-            return nullptr;
-        },
-        [](const Ref<const CustomProperty>& resolved) -> RefPtr<const CustomProperty> {
-            return resolved.copyRef();
-        }
-    );
+    RefPtr resultValue = dynamicDowncast<CSSCustomPropertyValue>(m_cascade.functionResultProperty().cssValue[SelectorChecker::MatchDefault]);
+    if (!resultValue)
+        return { };
+
+    // The caller (custom function evaluation) handles a CSS-wide keyword result, which per spec is
+    // left unresolved. https://drafts.csswg.org/css-mixins/#evaluating-custom-functions
+    return resolveCustomPropertyValue(*resultValue);
 }
 
-std::optional<Variant<Ref<const Style::CustomProperty>, CSSWideKeyword>> Builder::resolveCustomPropertyValue(CSSCustomPropertyValue& value)
+std::optional<Builder::CustomPropertyOrKeyword> Builder::resolveCustomPropertyValue(CSSCustomPropertyValue& value)
 {
     auto name = value.name();
 
@@ -666,15 +704,15 @@ std::optional<Variant<Ref<const Style::CustomProperty>, CSSWideKeyword>> Builder
 
     auto* registered = m_state->registeredProperty(name);
     auto preResolved = switchOn(value.value(),
-        [&](const Ref<CSSSubstitutionValue>&) -> std::optional<Variant<Ref<const Style::CustomProperty>, CSSWideKeyword>> {
+        [&](const Ref<CSSSubstitutionValue>&) -> std::optional<CustomPropertyOrKeyword> {
             return { };
         },
-        [&](const Ref<CSSVariableData>& data) -> std::optional<Variant<Ref<const Style::CustomProperty>, CSSWideKeyword>> {
+        [&](const Ref<CSSVariableData>& data) -> std::optional<CustomPropertyOrKeyword> {
             if (!registered)
                 return { { CustomProperty::createForVariableData(name, data.copyRef()) } };
             return { };
         },
-        [&](const CSSWideKeyword& keyword) -> std::optional<Variant<Ref<const Style::CustomProperty>, CSSWideKeyword>> {
+        [&](const CSSWideKeyword& keyword) -> std::optional<CustomPropertyOrKeyword> {
             if (!registered)
                 return { { keyword } };
             return { };
@@ -685,7 +723,7 @@ std::optional<Variant<Ref<const Style::CustomProperty>, CSSWideKeyword>> Builder
 
     auto resolvedData = switchOn(value.value(),
         [&](const Ref<CSSSubstitutionValue>& substitutionValue) -> RefPtr<CSSVariableData> {
-            SubstitutionResolver substitutionResolver(*this);
+            SubstitutionResolver substitutionResolver(*this, registered);
             return substitutionResolver.substitute(substitutionValue.get());
         },
         [&](const Ref<CSSVariableData>& data) -> RefPtr<CSSVariableData> {
@@ -699,15 +737,15 @@ std::optional<Variant<Ref<const Style::CustomProperty>, CSSWideKeyword>> Builder
     if (!resolvedData)
         return { };
 
-    if (!registered) {
-        // CSS-wide keywords are allowed in var() fallbacks of unregistered properties.
-        auto tokens = resolvedData->tokenRange();
-        tokens.consumeWhitespace();
-        if (auto keyword = CSSPropertyParserHelpers::consumeCSSWideKeyword(tokens))
-            return { { *keyword } };
+    // A CSS-wide keyword can surface after substitution, e.g. from a var() fallback or a custom
+    // function result. https://drafts.csswg.org/css-mixins/#evaluating-custom-functions
+    auto keywordTokens = resolvedData->tokenRange();
+    keywordTokens.consumeWhitespace();
+    if (auto keyword = CSSPropertyParserHelpers::consumeCSSWideKeyword(keywordTokens))
+        return { { *keyword } };
 
+    if (!registered)
         return { { CustomProperty::createForVariableData(name, *resolvedData) } };
-    }
 
     auto dependencies = CSSPropertyParser::collectParsedCustomPropertyValueDependencies(registered->syntax, resolvedData->tokens(), resolvedData->context());
 

@@ -55,14 +55,14 @@ RenderReplica::~RenderReplica() = default;
 void RenderReplica::layout()
 {
     StackStats::LayoutCheckPoint layoutCheckPoint;
-    setFrameRect(parentBox()->borderBoxRect());
+    setBorderBoxInContainer(parentBox()->borderBoxRect());
     updateLayerTransform();
     clearNeedsLayout();
 }
 
 void RenderReplica::computeIntrinsicLogicalWidthContributions()
 {
-    m_minContentLogicalWidthContribution = parentBox()->width();
+    m_minContentLogicalWidthContribution = parentBox()->borderBoxWidth();
     m_maxContentLogicalWidthContribution = m_minContentLogicalWidthContribution;
     clearContentLogicalWidthsInvalidation();
 }

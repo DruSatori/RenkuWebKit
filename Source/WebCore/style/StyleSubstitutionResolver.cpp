@@ -26,12 +26,17 @@
 #include "config.h"
 #include "StyleSubstitutionResolver.h"
 
+#include "CSSCalcRandomCachingKey.h"
 #include "CSSCustomPropertySyntax.h"
 #include "CSSCustomPropertyValue.h"
 #include "CSSPrimitiveValue.h"
 #include "CSSPropertyNames.h"
 #include "CSSPropertyParser.h"
+#include "CSSPropertyParserConsumer+Ident.h"
+#include "CSSPropertyParserConsumer+MetaConsumer.h"
+#include "CSSPropertyParserConsumer+NumberDefinitions.h"
 #include "CSSPropertyParserConsumer+Primitives.h"
+#include "CSSPropertyParserState.h"
 #include "CSSRegisteredCustomProperty.h"
 #include "CSSSelectorParser.h"
 #include "CSSSerializationContext.h"
@@ -41,7 +46,9 @@
 #include "CSSUnits.h"
 #include "CSSValueKeywords.h"
 #include "CSSVariableData.h"
+#include "CSSWideKeyword.h"
 #include "ConstantPropertyMap.h"
+#include "ContainerQueryEvaluator.h"
 #include "CustomFunctionRegistry.h"
 #include "Document.h"
 #include "Element.h"
@@ -56,11 +63,17 @@
 #include "StyleCustomProperty.h"
 #include "StyleCustomPropertyRegistry.h"
 #include "StyleLocalPropertyRegistry.h"
+#include "StylePrimitiveNumericTypes+Conversions.h"
 #include "StyleResolver.h"
 #include "StyleScope.h"
+#include <wtf/IndexedRange.h>
 
 namespace WebCore {
 namespace Style {
+
+// The maximum number of tokens that may be produced by a substitution function reference or fallback value.
+// https://drafts.csswg.org/css-variables/#long-variables
+static constexpr size_t maxSubstitutionTokens = 65536;
 
 static bool containsURLTokens(std::span<const CSSParserToken> tokens)
 {
@@ -73,6 +86,38 @@ static bool containsURLTokens(std::span<const CSSParserToken> tokens)
     return false;
 }
 
+// A comma-containing value can be passed as a single free-form-production argument by wrapping it in
+// curly braces. The braces are syntactic and the argument is the block's contents.
+// https://drafts.csswg.org/css-values-5/#component-function-commas
+static CSSParserTokenRange unwrapArgumentBraces(CSSParserTokenRange argument)
+{
+    auto range = argument;
+    range.consumeWhitespace();
+    if (range.peek().type() != LeftBraceToken)
+        return argument;
+    auto contents = range.consumeBlock();
+    range.consumeWhitespace();
+    return range.atEnd() ? contents : argument;
+}
+
+static Ref<CSSVariableData> createFirstValidVariableData(std::span<const std::span<const CSSParserToken>> candidates, const CSSParserContext& context)
+{
+    // Uses the internal -internal-first-valid name rather than the public first-valid(). The public
+    // function must validate against any property's grammar, which is not implemented yet. See the
+    // FIXME on substituteFirstValid().
+    Vector<CSSParserToken> tokens;
+    tokens.append(CSSParserToken(FunctionToken, "-internal-first-valid"_s, CSSParserToken::BlockStart));
+    bool isFirst = true;
+    for (auto& candidate : candidates) {
+        if (!isFirst)
+            tokens.append(CSSParserToken(CommaToken));
+        isFirst = false;
+        tokens.append(candidate);
+    }
+    tokens.append(CSSParserToken(RightParenthesisToken, CSSParserToken::BlockEnd));
+    return CSSVariableData::create(CSSParserTokenRange { tokens }, context);
+}
+
 void SubstitutionResolver::propagateAttrTaint(IsAttrTainted isAttrTainted, std::span<const CSSParserToken> tokens)
 {
     if (isAttrTainted != IsAttrTainted::Yes)
@@ -82,40 +127,10 @@ void SubstitutionResolver::propagateAttrTaint(IsAttrTainted isAttrTainted, std::
         m_hasTaintedURL = true;
 }
 
-SubstitutionResolver::SubstitutionResolver(Builder& builder)
+SubstitutionResolver::SubstitutionResolver(Builder& builder, const CSSRegisteredCustomProperty* registration)
     : m_styleBuilder(builder)
+    , m_registration(registration)
 {
-}
-
-auto SubstitutionResolver::substituteVariableFallback(const AtomString& variableName, CSSParserTokenRange range, CSSValueID functionId, const CSSParserContext& context) -> std::pair<FallbackResult, Vector<CSSParserToken>> {
-    if (!range.atEnd() && range.peek().type() != CommaToken)
-        return { FallbackResult::Invalid, { } };
-
-    if (range.atEnd())
-        return { FallbackResult::None, { } };
-
-    range.consumeIncludingWhitespace();
-    range.trimTrailingWhitespace();
-
-    auto tokens = substituteTokenRange(range, context);
-
-    if (functionId == CSSValueVar) {
-        auto* registered = m_styleBuilder.state().registeredProperty(variableName);
-        if (registered && !registered->syntax.isUniversal()) {
-            // https://drafts.css-houdini.org/css-properties-values-api/#fallbacks-in-var-references
-            // The fallback value must match the syntax definition of the custom property being referenced,
-            // otherwise the declaration is invalid at computed-value time
-            if (!tokens || !CSSPropertyParser::isValidCustomPropertyValueForSyntax(registered->syntax, *tokens, context))
-                return { FallbackResult::Invalid, { } };
-
-            return { FallbackResult::Valid, WTF::move(*tokens) };
-        }
-    }
-
-    if (!tokens)
-        return { FallbackResult::None, { } };
-
-    return { FallbackResult::Valid, WTF::move(*tokens) };
 }
 
 RefPtr<const CustomProperty> SubstitutionResolver::propertyValueForVariableName(const AtomString& variableName, CSSValueID functionId)
@@ -131,10 +146,6 @@ RefPtr<const CustomProperty> SubstitutionResolver::propertyValueForVariableName(
 
 bool SubstitutionResolver::substituteVariableFunction(CSSParserTokenRange range, CSSValueID functionId, Vector<CSSParserToken>& tokens, const CSSParserContext& context)
 {
-    // The maximum number of tokens that may be produced by a substitution function reference or fallback value.
-    // https://drafts.csswg.org/css-variables/#long-variables
-    static constexpr size_t maxSubstitutionTokens = 65536;
-
     ASSERT(functionId == CSSValueVar || functionId == CSSValueEnv);
 
     range.consumeWhitespace();
@@ -142,41 +153,90 @@ bool SubstitutionResolver::substituteVariableFunction(CSSParserTokenRange range,
         return false;
     auto variableName = range.consumeIncludingWhitespace().value().toAtomString();
 
-    // Fallback has to be resolved even when not used to detect cycles and invalid syntax.
-    auto [fallbackResult, fallbackTokens] = substituteVariableFallback(variableName, range, functionId, context);
-    if (fallbackResult == FallbackResult::Invalid)
-        return false;
+    // Substitute the optional `, <fallback>` only when the referenced value is guaranteed-invalid.
+    // https://drafts.csswg.org/css-variables-2/#replace-a-var-function
+    std::optional<CSSParserTokenRange> fallbackRange;
+    if (!range.atEnd()) {
+        if (range.peek().type() != CommaToken)
+            return false;
+        range.consumeIncludingWhitespace();
+        range.trimTrailingWhitespace();
+        fallbackRange = range;
+    }
 
     RefPtr property = propertyValueForVariableName(variableName, functionId);
 
-    if (!property || property->isGuaranteedInvalid()) {
-        if (fallbackTokens.size() > maxSubstitutionTokens)
+    if (property && !property->isGuaranteedInvalid()) {
+        if (property->tokens().size() > maxSubstitutionTokens)
             return false;
 
-        if (fallbackResult == FallbackResult::Valid) {
-            tokens.appendVector(fallbackTokens);
-            return true;
-        }
-        return false;
+        // https://drafts.csswg.org/css-values-5/#attr-security
+        // Propagate attr()-taint through var() references.
+        propagateAttrTaint(property->isAttrTainted(), property->tokens());
+
+        tokens.appendVector(property->tokens());
+        return true;
     }
 
-    if (property->tokens().size() > maxSubstitutionTokens)
-        return false;
+    if (fallbackRange) {
+        auto fallbackTokens = substituteTokenRange(*fallbackRange, context);
+        if (!fallbackTokens || fallbackTokens->size() > maxSubstitutionTokens)
+            return false;
 
-    // https://drafts.csswg.org/css-values-5/#attr-security
-    // Propagate attr()-taint through var() references.
-    propagateAttrTaint(property->isAttrTainted(), property->tokens());
+        if (functionId == CSSValueVar) {
+            auto* registered = m_styleBuilder.state().registeredProperty(variableName);
+            // https://drafts.css-houdini.org/css-properties-values-api/#fallbacks-in-var-references
+            // A used fallback must match the referenced registered property's syntax.
+            if (registered && !registered->syntax.isUniversal()
+                && !CSSPropertyParser::isValidCustomPropertyValueForSyntax(registered->syntax, *fallbackTokens, context))
+                return false;
+        }
 
-    tokens.appendVector(property->tokens());
-    return true;
+        tokens.appendVector(*fallbackTokens);
+        return true;
+    }
+
+    return false;
+}
+
+// https://drafts.csswg.org/css-values-5/#first-valid
+// FIXME: This only validates against a custom property's registered syntax. The real, author-exposed
+// first-valid() is a <whole-value> usable on any property, so candidates must be validated against the
+// target property's grammar (e.g. by feeding them to the property parser) rather than only a registration.
+bool SubstitutionResolver::substituteFirstValid(CSSParserTokenRange range, Vector<CSSParserToken>& tokens, const CSSParserContext& context)
+{
+    for (unsigned i = 0; !range.atEnd(); ++i) {
+        auto candidateRange = CSSPropertyParserHelpers::consumeArgument(range, i);
+        if (!candidateRange)
+            break;
+
+        auto substituted = substituteTokenRange(*candidateRange, context);
+        if (!substituted || substituted->isEmpty())
+            continue;
+
+        if (m_registration && !m_registration->syntax.isUniversal()
+            && !CSSPropertyParser::isValidCustomPropertyValueForSyntax(m_registration->syntax, CSSParserTokenRange { *substituted }, context))
+            continue;
+
+        tokens.appendVector(*substituted);
+        return true;
+    }
+    return false;
 }
 
 // https://drafts.csswg.org/css-mixins/#evaluate-a-custom-function
 // Registers each parameter with its type, resolves argument styles, then updates registrations
 // to universal syntax with resolved values as initial values.
 // Returns resolved argument properties to prepend to the body rule, or nullptr on failure.
-RefPtr<MutableStyleProperties> SubstitutionResolver::resolveAndRegisterDashedFunctionArguments(const Vector<StyleRuleFunction::Parameter>& parameters, const Vector<Vector<CSSParserToken>>& arguments, LocalPropertyRegistry& registrations)
+RefPtr<MutableStyleProperties> SubstitutionResolver::resolveAndRegisterDashedFunctionArguments(const Vector<StyleRuleFunction::Parameter>& parameters, const Vector<Vector<CSSParserToken>>& arguments, LocalPropertyRegistry& registrations, ScopeOrdinal definitionScope)
 {
+    // A parameter without a default requires a corresponding argument. A missing one makes the whole
+    // invocation guaranteed-invalid (unlike a supplied-but-invalid argument, which defaults below).
+    for (auto [i, parameter] : indexedRange(parameters)) {
+        if (!parameter.defaultValue && i >= arguments.size())
+            return nullptr;
+    }
+
     // "For each function parameter, create a custom property registration with the parameter's type."
     auto argumentRegistrations = LocalPropertyRegistry { };
     for (auto& parameter : parameters) {
@@ -189,32 +249,57 @@ RefPtr<MutableStyleProperties> SubstitutionResolver::resolveAndRegisterDashedFun
 
     // "Let argument rule be an initially empty style rule" with first-valid(arg value, default value) for each parameter.
     auto argumentRule = MutableStyleProperties::create();
-    for (unsigned i = 0; i < parameters.size(); ++i) {
-        auto& parameter = parameters[i];
-        auto argumentData = [&] -> RefPtr<CSSVariableData> {
-            if (i < arguments.size() && !arguments[i].isEmpty())
-                return CSSVariableData::create(CSSParserTokenRange { arguments[i] }, m_substitutionValue->context());
-            return parameter.defaultValue;
-        }();
-        if (!argumentData)
-            return nullptr;
+    for (auto [i, parameter] : indexedRange(parameters)) {
+        bool hasArgument = i < arguments.size() && !arguments[i].isEmpty();
 
-        auto value = CSSCustomPropertyValue::createSyntaxAll(parameter.name, argumentData.releaseNonNull());
+        // first-valid(arg value, default value). A parameter with neither is omitted from the rule,
+        // resolving to the guaranteed-invalid value via its (valueless) registration.
+        auto candidates = [&] {
+            Vector<std::span<const CSSParserToken>, 2> candidates;
+            if (hasArgument)
+                candidates.append(arguments[i].span());
+            if (parameter.defaultValue)
+                candidates.append(parameter.defaultValue->tokens().span());
+            return candidates;
+        }();
+        if (candidates.isEmpty())
+            continue;
+
+        // A bare CSS-wide keyword (e.g. a parameter defaulting to `inherit`) keeps its keyword semantics
+        // rather than becoming a literal value. https://drafts.csswg.org/css-mixins/#evaluating-custom-functions
+        auto primaryTokens = CSSParserTokenRange { candidates.first() };
+        primaryTokens.consumeWhitespace();
+        if (auto keyword = CSSPropertyParserHelpers::consumeCSSWideKeyword(primaryTokens); keyword && primaryTokens.atEnd()) {
+            argumentRule->addParsedProperty({ CSSPropertyCustom, CSSCustomPropertyValue::createWithCSSWideKeyword(parameter.name, *keyword) });
+            continue;
+        }
+
+        // Fast path: an untyped parameter with an argument needs no first-valid(). The argument is
+        // already substituted and, being non-empty, is always valid for the universal syntax, so it
+        // wins outright and the default is irrelevant.
+        if (hasArgument && parameter.type.isUniversal()) {
+            auto value = CSSCustomPropertyValue::createSyntaxAll(parameter.name, CSSVariableData::create(arguments[i], m_substitutionValue->context()));
+            argumentRule->addParsedProperty({ CSSPropertyCustom, WTF::move(value) });
+            continue;
+        }
+
+        auto firstValidData = createFirstValidVariableData(candidates.span(), m_substitutionValue->context());
+        auto value = CSSCustomPropertyValue::createUnresolved(parameter.name, CSSSubstitutionValue::create(WTF::move(firstValidData)));
         argumentRule->addParsedProperty({ CSSPropertyCustom, WTF::move(value) });
     }
 
     // "Resolve function styles using custom function, argument rule, registrations, and calling context."
-    Ref parentMatchResult = m_styleBuilder.matchResult();
-
+    // The hypothetical element acts as a child of the calling element, inheriting its computed custom
+    // properties on demand, so defaults like `var(--caller-prop)` or `inherit` resolve against it.
     auto argumentMatchResult = MatchResult::create();
-    argumentMatchResult->copyDeclarationsFrom(parentMatchResult);
-    argumentMatchResult->authorDeclarations.append({ WTF::move(argumentRule) });
+    argumentMatchResult->authorDeclarations.append({ .properties = WTF::move(argumentRule), .styleScopeOrdinal = definitionScope });
 
     auto builderContext = BuilderContext {
         .document = m_styleBuilder.state().document(),
         .parentStyle = &m_styleBuilder.state().renderStyle(),
         .element = m_styleBuilder.state().element(),
-        .localPropertyRegistry = &argumentRegistrations
+        .localPropertyRegistry = &argumentRegistrations,
+        .callingContextBuilder = &m_styleBuilder
     };
 
     auto argumentStyles = Style::ComputedStyle::createPtr();
@@ -228,7 +313,6 @@ RefPtr<MutableStyleProperties> SubstitutionResolver::resolveAndRegisterDashedFun
     auto resolvedArgumentProperties = MutableStyleProperties::create();
     for (auto& parameter : parameters) {
         RefPtr resolvedValue = argumentStyles->customPropertyValue(parameter.name);
-
         registrations.add({
             .name = AtomString { parameter.name },
             .syntax = CSSCustomPropertySyntax::universal(),
@@ -237,7 +321,7 @@ RefPtr<MutableStyleProperties> SubstitutionResolver::resolveAndRegisterDashedFun
         });
 
         if (resolvedValue && !resolvedValue->isGuaranteedInvalid()) {
-            auto tokenData = CSSVariableData::create(CSSParserTokenRange { resolvedValue->tokens() });
+            auto tokenData = CSSVariableData::create(CSSParserTokenRange { resolvedValue->tokens() }, resolvedValue->isAttrTainted(), m_substitutionValue->context());
             auto value = CSSCustomPropertyValue::createSyntaxAll(parameter.name, WTF::move(tokenData));
             resolvedArgumentProperties->addParsedProperty({ CSSPropertyCustom, WTF::move(value) });
         }
@@ -256,16 +340,21 @@ bool SubstitutionResolver::substituteDashedFunction(StringView functionName, CSS
     auto scopedFunctionName = ScopedName { functionName.toAtomString(), m_styleBuilder.state().styleScopeOrdinal() };
 
     CheckedPtr element = m_styleBuilder.state().element();
-    auto customFunction = Scope::resolveTreeScopedReference(*element, scopedFunctionName, [](const Scope& scope, const AtomString& name) -> CheckedPtr<const CustomFunction> {
+    auto resolved = resolveTreeScopedReference(*element, scopedFunctionName, [](const Scope& scope, const ScopedName& scopedName) -> std::optional<std::pair<CheckedRef<const CustomFunction>, ScopeOrdinal>> {
         RefPtr resolver = scope.resolverIfExists();
         CheckedPtr registry = resolver ? resolver->customFunctionRegistry() : nullptr;
-        return registry ? registry->functionForName(name) : nullptr;
+        CheckedPtr function = registry ? registry->functionForName(scopedName.name) : nullptr;
+        if (!function)
+            return { };
+        return std::pair { function.releaseNonNull(), scopedName.scopeOrdinal };
     });
 
-    if (!customFunction)
+    if (!resolved)
         return false;
 
-    auto guard = m_styleBuilder.state().guardSubstitutionContext({ SubstitutionContext::Type::Function, scopedFunctionName.name });
+    auto& [customFunction, foundScopeOrdinal] = *resolved;
+
+    auto guard = m_styleBuilder.state().guardSubstitutionContext({ SubstitutionContext::Type::Function, scopedFunctionName.name, foundScopeOrdinal });
 
     if (guard.isCyclicContext())
         return false;
@@ -279,10 +368,10 @@ bool SubstitutionResolver::substituteDashedFunction(StringView functionName, CSS
             auto argumentRange = CSSPropertyParserHelpers::consumeArgument(range, i);
             if (!argumentRange)
                 break;
-            auto substituted = substituteTokenRange(*argumentRange, m_substitutionValue->context());
-            if (!substituted)
-                return { };
-            result.append(WTF::move(*substituted));
+            auto substituted = substituteTokenRange(unwrapArgumentBraces(*argumentRange), m_substitutionValue->context());
+            // A failed substitution leaves the argument guaranteed-invalid (empty) so it defaults via
+            // first-valid(), rather than aborting. https://drafts.csswg.org/css-mixins/#replace-a-dashed-function
+            result.append(substituted.value_or(Vector<CSSParserToken> { }));
         }
         if (result.size() > parameters.size())
             return { };
@@ -292,14 +381,10 @@ bool SubstitutionResolver::substituteDashedFunction(StringView functionName, CSS
     if (!substitutedArguments)
         return false;
 
-    auto resultValue = dynamicDowncast<CSSCustomPropertyValue>(protect(customFunction->properties)->getPropertyCSSValue(CSSPropertyResult));
-    if (!resultValue)
-        return false;
-
     // "Let registrations be an initially empty set of custom property registrations."
     auto registrations = LocalPropertyRegistry { };
 
-    auto resolvedArgumentProperties = resolveAndRegisterDashedFunctionArguments(parameters, *substitutedArguments, registrations);
+    auto resolvedArgumentProperties = resolveAndRegisterDashedFunctionArguments(parameters, *substitutedArguments, registrations, foundScopeOrdinal);
     if (!resolvedArgumentProperties)
         return false;
 
@@ -313,19 +398,47 @@ bool SubstitutionResolver::substituteDashedFunction(StringView functionName, CSS
     }
 
     // "Let body rule be the function body."
-    Ref parentMatchResult = m_styleBuilder.matchResult();
+    // The body resolves tree-scoped references (var(), nested dashed-functions) relative to the scope
+    // where the function was defined, not the calling element's scope.
+    // Merge the body's declaration blocks now, dropping blocks whose @container conditions do not
+    // match the calling element. https://drafts.csswg.org/css-mixins/#evaluating-custom-functions
+    auto bodyProperties = [&]() -> Ref<const StyleProperties> {
+        auto& blocks = customFunction->declarationBlocks;
+
+        // The common case is a single block with no container queries.
+        if (blocks.size() == 1 && blocks.first().containerQueries.isEmpty())
+            return blocks.first().properties;
+
+        ContainerQueryEvaluator evaluator(*element, ContainerQueryEvaluator::SelectionMode::Element, foundScopeOrdinal, nullptr);
+        auto containerQueriesMatch = [&](const auto& chain) {
+            for (auto& containerRule : chain) {
+                if (!evaluator.evaluate(containerRule->containerQuery()))
+                    return false;
+            }
+            return true;
+        };
+
+        auto mutableProperties = MutableStyleProperties::create();
+        for (auto& block : blocks) {
+            if (containerQueriesMatch(block.containerQueries))
+                mutableProperties->mergeAndOverrideOnConflict(block.properties.get());
+        }
+        return mutableProperties;
+    }();
 
     auto bodyMatchResult = MatchResult::create();
-    bodyMatchResult->copyDeclarationsFrom(parentMatchResult);
     bodyMatchResult->authorDeclarations.append({ *resolvedArgumentProperties });
-    bodyMatchResult->authorDeclarations.append({ customFunction->properties });
+    bodyMatchResult->authorDeclarations.append({ .properties = bodyProperties, .styleScopeOrdinal = foundScopeOrdinal });
 
     // "Resolve function styles using custom function, body rule, registrations, and calling context."
+    // The hypothetical element acts as a child of the calling element, inheriting its computed custom
+    // properties on demand via the calling context's builder (https://drafts.csswg.org/css-mixins/#evaluating-custom-functions).
     auto builderContext = BuilderContext {
         .document = m_styleBuilder.state().document(),
         .parentStyle = &m_styleBuilder.state().renderStyle(),
         .element = m_styleBuilder.state().element(),
-        .localPropertyRegistry = &registrations
+        .localPropertyRegistry = &registrations,
+        .callingContextBuilder = &m_styleBuilder
     };
 
     auto bodyStyles = Style::ComputedStyle::createPtr();
@@ -333,7 +446,7 @@ bool SubstitutionResolver::substituteDashedFunction(StringView functionName, CSS
     bodyBuilder.state().addGuardedFunctionContexts(m_styleBuilder.state());
 
     // "Return the value of the result property in body styles."
-    auto resolvedResult = bodyBuilder.resolveFunctionResult(*resultValue);
+    auto resolvedResult = bodyBuilder.resolveFunctionResult();
     if (!resolvedResult)
         return false;
 
@@ -341,10 +454,26 @@ bool SubstitutionResolver::substituteDashedFunction(StringView functionName, CSS
     if (guard.isCyclicContext())
         return false;
 
-    // Tokens reference resolvedResult's string backing; keep it alive until CSSVariableData re-captures.
-    tokens.appendVector(resolvedResult->tokens());
-    m_intermediateCustomProperties.append(WTF::move(resolvedResult));
-    return true;
+    return WTF::switchOn(*resolvedResult,
+        [&](const Ref<const CustomProperty>& result) {
+            // https://drafts.csswg.org/css-values-5/#attr-security
+            // Propagate attr()-taint from the function result into the calling context.
+            propagateAttrTaint(result->isAttrTainted(), result->tokens());
+            // Tokens reference result's string backing; keep it alive until CSSVariableData re-captures.
+            tokens.appendVector(result->tokens());
+            m_intermediateCustomProperties.append(result.copyRef());
+            return true;
+        },
+        [&](CSSWideKeyword keyword) {
+            // https://drafts.csswg.org/css-mixins/#evaluating-custom-functions
+            // CSS-wide keywords are left unresolved on result: the function evaluates to the keyword
+            // itself (e.g. result: inherit makes the dashed-function evaluate to the inherit keyword).
+            // A declared (typed) return type cannot be a CSS-wide keyword, so it is invalid then.
+            if (!customFunction->returnType.isUniversal())
+                return false;
+            tokens.append(CSSParserToken { IdentToken, nameLiteral(toValueID(keyword)) });
+            return true;
+        });
 }
 
 auto SubstitutionResolver::substituteAttrArgumentGrammar(CSSParserTokenRange range, const CSSParserContext& context) -> std::optional<AttrArgumentGrammarSubstitution>
@@ -634,17 +763,146 @@ bool SubstitutionResolver::substituteInternalAutoBaseFunction(CSSParserTokenRang
 
     auto selectedRange = isBaseAppearance() ? *secondArgRange : *firstArgRange;
 
-    // Strip outer braces if present, allowing comma-containing values like:
-    // -internal-auto-base({value1, value2}, {value3, value4})
-    if (!selectedRange.atEnd() && selectedRange.peek().type() == LeftBraceToken)
-        selectedRange = selectedRange.consumeBlock();
-
-    auto selectedTokens = substituteTokenRange(selectedRange, context);
+    auto selectedTokens = substituteTokenRange(unwrapArgumentBraces(selectedRange), context);
     if (!selectedTokens)
         return false;
 
     tokens.appendVector(*selectedTokens);
     return true;
+}
+
+bool SubstitutionResolver::substituteRandomItemFunction(CSSParserTokenRange range, Vector<CSSParserToken>& tokens, const CSSParserContext& context)
+{
+    // https://drafts.csswg.org/css-values-5/#funcdef-random-item
+    //
+    // The argument grammar is validated at parse time:
+    //   <random-item-args> = random-item( <declaration-value>, [ <declaration-value>? ]# )
+    // Here the full grammar is applied: substitute the argument grammar first, then parse the
+    // first argument as <random-key> and select an item. This follows substituteAttrFunction.
+
+    range.consumeWhitespace();
+
+    // Split at the first literal comma: the first argument is the <random-key>, the rest are items.
+    auto randomKeyStart = range;
+    while (!range.atEnd() && range.peek().type() != CommaToken)
+        range.consumeComponentValue();
+    auto randomKeyRange = randomKeyStart.rangeUntil(range);
+
+    if (!CSSPropertyParserHelpers::consumeCommaIncludingWhitespace(range))
+        return false;
+
+    // Collect the item ranges. Each item is a (possibly empty) <declaration-value>; a {}-wrapped
+    // block groups internal commas and is unwrapped when the selected item is substituted below.
+    Vector<CSSParserTokenRange> items;
+    do {
+        auto itemStart = range;
+        while (!range.atEnd() && range.peek().type() != CommaToken)
+            range.consumeComponentValue();
+        items.append(itemStart.rangeUntil(range));
+    } while (CSSPropertyParserHelpers::consumeCommaIncludingWhitespace(range));
+
+    if (items.isEmpty())
+        return false;
+
+    // <random-key> may itself contain arbitrary substitution functions (var(), attr(), ...);
+    // substitute them before parsing it as a <random-key>.
+    auto substitutedRandomKey = substituteTokenRange(randomKeyRange, context);
+    if (!substitutedRandomKey)
+        return false;
+
+    auto baseValue = randomItemBaseValue(WTF::move(*substitutedRandomKey));
+    if (!baseValue)
+        return false;
+
+    // https://drafts.csswg.org/css-values-5/#random-item
+    // "Let index be a random integer less than N (the number of items), given the base value R:
+    //  round(down, R * N, 1)." fixed accepts the closed range [0, 1], so R can be exactly 1,
+    // which makes R * N == N; the clamp below is required to keep the index in range.
+    auto index = static_cast<size_t>(*baseValue * items.size());
+    if (index >= items.size())
+        index = items.size() - 1;
+
+    auto selectedTokens = substituteTokenRange(unwrapArgumentBraces(items[index]), context);
+    if (!selectedTokens)
+        return false;
+
+    // https://drafts.csswg.org/css-variables/#long-variables
+    if (selectedTokens->size() > maxSubstitutionTokens)
+        return false;
+
+    tokens.appendVector(*selectedTokens);
+    return true;
+}
+
+std::optional<double> SubstitutionResolver::randomItemBaseValue(Vector<CSSParserToken> randomKey)
+{
+    // <random-key> = auto | <random-cache-key> | fixed <number [0,1]>
+    // The subset supported here matches random()'s current support:
+    //   [ [ auto | <dashed-ident> ] || element-scoped ] | fixed <number [0,1]>
+    // property-scoped / property-index-scoped / <random-ua-ident> are a follow-up, in sync with random().
+    CSSParserTokenRange randomKeyRange { randomKey };
+    randomKeyRange.consumeWhitespace();
+    if (randomKeyRange.atEnd())
+        return { };
+
+    if (randomKeyRange.peek().id() == CSSValueFixed) {
+        randomKeyRange.consumeIncludingWhitespace();
+        // fixed <number [0,1]>, reusing random()'s number consumer so calc()/var()-derived numbers
+        // are accepted identically.
+        auto numberParsingState = CSS::PropertyParserState { .context = m_substitutionValue->context() };
+        auto number = CSSPropertyParserHelpers::MetaConsumer<CSS::Number<CSS::ClosedUnitRange>>::consume(randomKeyRange, numberParsingState);
+        if (!number || !randomKeyRange.atEnd())
+            return { };
+        return Style::toStyle(*number, m_styleBuilder.state()).value;
+    }
+
+    std::optional<CSS::Keyword::ElementScoped> elementScoped;
+    std::optional<AtomString> dashedIdent;
+    bool isAuto = false;
+
+    while (!randomKeyRange.atEnd()) {
+        auto& token = randomKeyRange.peek();
+        if (!elementScoped && token.id() == CSSValueElementScoped) {
+            elementScoped = CSS::Keyword::ElementScoped { };
+            randomKeyRange.consumeIncludingWhitespace();
+            continue;
+        }
+        if (!isAuto && !dashedIdent && token.id() == CSSValueAuto) {
+            isAuto = true;
+            randomKeyRange.consumeIncludingWhitespace();
+            continue;
+        }
+        if (!isAuto && !dashedIdent && token.type() == IdentToken && isCustomPropertyName(token.value())) {
+            dashedIdent = token.value().toAtomString();
+            randomKeyRange.consumeIncludingWhitespace();
+            continue;
+        }
+        break;
+    }
+
+    if (!randomKeyRange.atEnd())
+        return { };
+
+    if (elementScoped && !m_styleBuilder.state().element())
+        return { };
+
+    if (dashedIdent)
+        return m_styleBuilder.state().lookupCSSRandomBaseValue(CSSCalc::RandomCachingKey { Style::CustomIdent { *dashedIdent } }, elementScoped);
+
+    // "auto" (or an omitted identifier alongside element-scoped) keys on the current property,
+    // disambiguated by a per-resolver index so independent auto instances in one declaration select
+    // independently.
+    //
+    // FIXME: This index is counted here, at substitution time, in a separate space from random()'s
+    // parse-time cssRandomFunctionCount. An auto random-item() and an auto random() in the same
+    // property value can therefore land on the same RandomCachingKey and share a base value, and the
+    // index follows the selected branch rather than parse position. Unifying this with random()'s
+    // counter is the job of the shared <random-key> helper follow-up.
+    auto autoKey = CSSCalc::RandomSharingOptions::Auto {
+        .property = m_styleBuilder.state().cssPropertyID(),
+        .index = m_randomItemAutoIndex++
+    };
+    return m_styleBuilder.state().lookupCSSRandomBaseValue(CSSCalc::RandomCachingKey { autoKey }, elementScoped);
 }
 
 std::optional<Vector<CSSParserToken>> SubstitutionResolver::substituteTokenRange(CSSParserTokenRange range, const CSSParserContext& context)
@@ -671,6 +929,16 @@ std::optional<Vector<CSSParserToken>> SubstitutionResolver::substituteTokenRange
             }
             if (functionId == CSSValueInternalAutoBase) {
                 if (!substituteInternalAutoBaseFunction(range.consumeBlock(), tokens, context))
+                    success = false;
+                continue;
+            }
+            if (token.value() == "-internal-first-valid"_s) {
+                if (!substituteFirstValid(range.consumeBlock(), tokens, context))
+                    success = false;
+                continue;
+            }
+            if (functionId == CSSValueRandomItem) {
+                if (!substituteRandomItemFunction(range.consumeBlock(), tokens, context))
                     success = false;
                 continue;
             }
@@ -738,6 +1006,7 @@ RefPtr<CSSVariableData> SubstitutionResolver::substitute(const CSSSubstitutionVa
 {
     m_isAttrTainted = false;
     m_hasTaintedURL = false;
+    m_randomItemAutoIndex = 0;
     m_substitutionValue = &value;
 
     if (auto data = trySimpleSubstitution(value)) {

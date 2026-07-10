@@ -166,13 +166,16 @@ void IPIntPlan::didCompleteCompilation()
 void IPIntPlan::completeInStreaming()
 {
     Locker locker { m_lock };
+    if (failIfMixedExceptionHandlingProposals())
+        return;
     complete();
 }
 
 void IPIntPlan::didCompileFunctionInStreaming()
 {
     Locker locker { m_lock };
-    moveToState(EntryPlan::State::Compiled);
+    if (hasWork())
+        moveToState(EntryPlan::State::Compiled);
 }
 
 void IPIntPlan::didFailInStreaming(String&& message)

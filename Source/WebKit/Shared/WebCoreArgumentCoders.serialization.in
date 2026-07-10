@@ -149,6 +149,7 @@ enum class WebCore::PermissionName : uint8_t {
     Push,
     ScreenWakeLock,
     SpeakerSelection
+    StorageAccess
 };
 
 header: <WebCore/PermissionQuerySource.h>
@@ -1065,8 +1066,6 @@ struct WebCore::ClientOrigin {
 };
 
 enum class WebCore::AdjustViewSize : bool;
-
-enum class WebCore::UseLosslessCompression : bool;
 
 [RefCounted] class WebCore::TextIndicator {
     WebCore::TextIndicatorData data();
@@ -2267,7 +2266,7 @@ enum class WebCore::StorageAccessWasGranted : uint8_t {
 
 enum class WebCore::StorageAccessPromptWasShown : bool
 
-enum class WebCore::HasOrShouldIgnoreUserGesture : bool
+enum class WebCore::HasUserGestureOrNoUserGestureRequired : bool
 
 enum class WebCore::StorageAccessScope : bool
 
@@ -2477,11 +2476,13 @@ enum class WebCore::AllowsContentJavaScript : bool
 enum class WebCore::ViolationReportType : uint8_t {
     COEPInheritenceViolation,
     CORPViolation,
+    CSPHashReport
     ContentSecurityPolicy,
     CrossOriginOpenerPolicy,
     Deprecation,
     StandardReportingAPIViolation,
     Test
+    IntegrityPolicy
 };
 
 enum class WebCore::COEPDisposition : bool;
@@ -2832,6 +2833,7 @@ header: <WebCore/TextExtractionTypes.h>
 [CustomHeader] struct WebCore::TextExtraction::InteractionDescription {
     String description;
     Vector<String> stringsToValidate;
+    bool didFindTargetNode;
 };
 
 header: <WebCore/TextExtractionTypes.h>
@@ -2902,6 +2904,7 @@ header: <WebCore/TextExtractionTypes.h>
     URL completedURL;
     String shortenedURLString;
     bool linksToCurrentURL;
+    String shortenedSelfLinkURLString;
 };
 
 header: <WebCore/TextExtractionTypes.h>
@@ -3823,6 +3826,7 @@ enum class WebCore::ShouldRestoreFromBackForwardCache : uint8_t {
 enum class WebCore::RestoredFromBackForwardCache : bool
 
 enum class WebCore::WillInternallyHandleFailure : bool
+enum class WebCore::IsInitialAboutBlank : bool
 enum class WebCore::ShouldSample : bool
 enum class WebCore::FromDownloadAttribute : bool
 enum class WebCore::RequiresScriptTrackingPrivacy : bool
@@ -3989,7 +3993,7 @@ header: <WebCore/DocumentClasses.h>
 #if ENABLE(MODEL_ELEMENT)
     Model,
 #endif
-    PDF
+    PDFJS
 };
 
 #if ENABLE(MODEL_PROCESS)

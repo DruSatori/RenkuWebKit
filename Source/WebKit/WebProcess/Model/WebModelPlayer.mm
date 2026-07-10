@@ -88,7 +88,7 @@ public:
         } else
             layer.clearContents();
 
-        if (RefPtr player = m_modelPlayer.get())
+        if (RefPtr player = m_modelPlayer)
             player->scheduleUpdateIfNeeded();
     }
     WebCore::GraphicsLayer::CompositingCoordinatesOrientation orientation() const final
@@ -110,6 +110,10 @@ public:
     void setContentsFormat(WebCore::ContentsFormat contentsFormat)
     {
         m_contentsFormat = contentsFormat;
+    }
+    void setModelPlayer(WebModelPlayer& modelPlayer)
+    {
+        m_modelPlayer = modelPlayer;
     }
 private:
     ModelDisplayBufferDisplayDelegate(WebModelPlayer& modelPlayer, float contentsScale)
@@ -142,7 +146,7 @@ WebModelPlayer::WebModelPlayer(WebCore::Page& page, WebCore::ModelPlayerClient& 
 
     if (RefPtr document = page.localTopDocument()) {
         m_screenPropertiesChangedObserver = ScreenPropertiesChangedObserver::create([weakThis = ThreadSafeWeakPtr { *this }](WebCore::PlatformDisplayID displayID) {
-            RefPtr protectedThis = weakThis.get();
+            RefPtr protectedThis { weakThis };
             if (!protectedThis)
                 return;
             auto platformScreen = WebCore::PlatformScreen::singleton();
@@ -192,7 +196,7 @@ static WebCore::ContentsFormat contentsFormatForDynamicRange(bool isStandard)
 
 void WebModelPlayer::load(WebCore::Model& modelSource, WebCore::LayoutSize size, bool)
 {
-    RefPtr corePage = m_page.get();
+    RefPtr corePage { m_page };
     if (!corePage)
         return;
     m_modelLoader = nil;
@@ -201,6 +205,7 @@ void WebModelPlayer::load(WebCore::Model& modelSource, WebCore::LayoutSize size,
     m_displayTextureIndex = 0;
     m_hasRenderedFrame = false;
     m_isUpdateLoopRunning = false;
+    m_pendingClientFinishLoadingNotification = false;
     RefPtr document = corePage->localTopDocument();
     if (!document)
         return;
@@ -262,18 +267,11 @@ void WebModelPlayer::load(WebCore::Model& modelSource, WebCore::LayoutSize size,
             if (!model)
                 return;
 
-            if (RefPtr client = protectedThis->m_client.get(); client && !protectedThis->m_didFinishLoading) {
+            if (RefPtr client = protectedThis->m_client; client && !protectedThis->m_didFinishLoading) {
                 protectedThis->m_didFinishLoading = true;
                 [protectedThis->m_modelLoader setLoop:protectedThis->m_isLooping];
                 protectedThis->m_cachedAnimationState = protectedThis->currentAnimationState();
-
-                client->didFinishLoading(protectedThis.get());
-                auto [center, extents] = protectedThis->boundingBoxCenterAndExtents();
-                client->didUpdateBoundingBox(protectedThis.get(), center, extents);
-                protectedThis->notifyEntityTransformUpdated();
-
-                if (auto environmentMap = protectedThis->m_environmentMap)
-                    protectedThis->setEnvironmentMap(WTF::move(*environmentMap));
+                protectedThis->m_pendingClientFinishLoadingNotification = true;
             }
             protectedThis->startUpdateLoopIfNeeded();
         });
@@ -312,14 +310,14 @@ void WebModelPlayer::load(WebCore::Model& modelSource, WebCore::LayoutSize size,
     m_retainedData = modelSource.data()->createNSData();
     if ([m_modelLoader loadModel:m_retainedData.get() mimeType:modelSource.mimeType().createNSString().get()])
         startUpdateLoopIfNeeded();
-    else if (RefPtr client = m_client.get())
+    else if (RefPtr client = m_client)
         client->didFailLoading(protectedThis.get(), { });
 }
 
 void WebModelPlayer::notifyEntityTransformUpdated()
 {
     RefPtr model = m_currentModel;
-    RefPtr client = m_client.get();
+    RefPtr client { m_client };
     if (!model || !client || !model->entityTransform())
         return;
 
@@ -333,7 +331,7 @@ void WebModelPlayer::sizeDidChange(WebCore::LayoutSize size)
     if (!currentModel)
         return;
 
-    RefPtr corePage = m_page.get();
+    RefPtr corePage { m_page };
     if (!corePage)
         return;
     RefPtr document = corePage->localTopDocument();
@@ -492,6 +490,20 @@ void WebModelPlayer::configureGraphicsLayer(WebCore::GraphicsLayer& graphicsLaye
     graphicsLayer.setContentsDisplayDelegate(contentsDisplayDelegate(), WebCore::GraphicsLayer::ContentsLayerPurpose::Canvas);
 }
 
+void WebModelPlayer::adoptContentsDisplayDelegateFrom(WebCore::ModelPlayer& previousPlayer)
+{
+    auto* webPrevious = dynamicDowncast<WebModelPlayer>(previousPlayer);
+    if (!webPrevious)
+        return;
+
+    RefPtr delegate = std::exchange(webPrevious->m_contentsDisplayDelegate, nullptr);
+    if (!delegate)
+        return;
+
+    delegate->setModelPlayer(*this);
+    m_contentsDisplayDelegate = WTF::move(delegate);
+}
+
 const MachSendRight* WebModelPlayer::displayBuffer() const
 {
     if (m_displayTextureIndex >= m_displayBuffers.size())
@@ -506,7 +518,7 @@ RefPtr<WebCore::ImageBuffer> WebModelPlayer::snapshotCurrentFrame(const WebCore:
     if (!currentModel || !m_hasRenderedFrame || m_displayTextureIndex >= m_displayBuffers.size())
         return nullptr;
 
-    RefPtr corePage { m_page.get() };
+    RefPtr corePage { m_page };
     if (!corePage)
         return nullptr;
 
@@ -580,7 +592,7 @@ void WebModelPlayer::scheduleUpdateIfNeeded()
     if (!m_isUpdateLoopRunning || m_isUpdateScheduled)
         return;
 
-    RefPtr corePage = m_page.get();
+    RefPtr corePage { m_page };
     if (!corePage)
         return;
 
@@ -667,6 +679,7 @@ bool WebModelPlayer::render()
                 protectedThis->updateScreenHeadroomFromPage();
             }
 
+            protectedThis->notifyClientDidFinishLoading();
             protectedThis->scheduleDisplayUpdate();
         });
     });
@@ -676,8 +689,32 @@ bool WebModelPlayer::render()
 
 void WebModelPlayer::scheduleDisplayUpdate()
 {
-    if (RefPtr graphicsLayer = m_graphicsLayer.get())
+    if (RefPtr graphicsLayer = m_graphicsLayer)
         graphicsLayer->setContentsNeedsDisplay();
+}
+
+void WebModelPlayer::notifyClientDidFinishLoading()
+{
+    if (!m_pendingClientFinishLoadingNotification)
+        return;
+
+    RefPtr client { m_client };
+    if (!client)
+        return;
+
+    m_pendingClientFinishLoadingNotification = false;
+
+    Ref protectedThis { *this };
+    client->didFinishLoading(protectedThis);
+
+    if (m_currentModel) {
+        auto [center, extents] = boundingBoxCenterAndExtents();
+        client->didUpdateBoundingBox(protectedThis, center, extents);
+    }
+    notifyEntityTransformUpdated();
+
+    if (auto environmentMap = m_environmentMap)
+        setEnvironmentMap(WTF::move(*environmentMap));
 }
 
 bool WebModelPlayer::supportsTransform(WebCore::TransformationMatrix transformationMatrix)
@@ -746,9 +783,11 @@ bool WebModelPlayer::paused() const
 
 Seconds WebModelPlayer::currentTime() const
 {
+    if (m_modelLoader)
+        return Seconds([m_modelLoader currentTime]);
     if (m_cachedAnimationState)
         return m_cachedAnimationState->currentTime();
-    return Seconds([m_modelLoader currentTime]);
+    return 0_s;
 }
 
 void WebModelPlayer::updateClockTimeOnAnimationState()
@@ -817,7 +856,7 @@ void WebModelPlayer::setEnvironmentMap(Ref<WebCore::SharedBuffer>&& data)
     }
     startUpdateLoopIfNeeded();
 
-    if (RefPtr client = m_client.get())
+    if (RefPtr client = m_client)
         client->didFinishEnvironmentMapLoading(*this, success);
 }
 
@@ -827,11 +866,27 @@ static bool disableReloading()
     return disableReloading;
 }
 
+void WebModelPlayer::releaseModelResources()
+{
+    m_currentModel = nullptr;
+    m_retainedData = nil;
+    m_didFinishLoading = false;
+    m_modelLoader = nil;
+    m_displayBuffers.clear();
+    m_environmentMap = std::nullopt;
+    m_isUpdateLoopRunning = false;
+    m_isUpdateScheduled = false;
+    m_isUpdating = false;
+    m_displayTextureIndex = 0;
+    m_hasRenderedFrame = false;
+    m_pendingClientFinishLoadingNotification = false;
+}
+
 void WebModelPlayer::visibilityStateDidChange()
 {
     // When the model becomes invisible, release memory-intensive resources.
     // When it becomes visible again, HTMLModelElement will trigger a reload through startLoadModelTimer().
-    RefPtr client = m_client.get();
+    RefPtr client { m_client };
     if (!client || disableReloading())
         return;
 
@@ -840,17 +895,7 @@ void WebModelPlayer::visibilityStateDidChange()
         m_cachedTransformState = currentTransformState();
 
         // Model is no longer visible - release resources to save memory
-        m_currentModel = nullptr;
-        m_retainedData = nil;
-        m_didFinishLoading = false;
-        m_modelLoader = nil;
-        m_displayBuffers.clear();
-        m_environmentMap = std::nullopt;
-        m_isUpdateLoopRunning = false;
-        m_isUpdateScheduled = false;
-        m_isUpdating = false;
-        m_displayTextureIndex = 0;
-        m_hasRenderedFrame = false;
+        releaseModelResources();
 #if HAVE(SUPPORT_HDR_DISPLAY) && ENABLE(PIXEL_FORMAT_RGBA16F)
         m_cachedModelSource = nullptr;
 #endif
@@ -966,7 +1011,7 @@ void WebModelPlayer::updateContentsHeadroom()
 
 void WebModelPlayer::updateScreenHeadroomFromPage()
 {
-    RefPtr page = m_page.get();
+    RefPtr page { m_page };
     if (!page)
         return;
 

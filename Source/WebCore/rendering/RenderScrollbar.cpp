@@ -64,8 +64,8 @@ RenderScrollbar::RenderScrollbar(ScrollableArea& scrollableArea, ScrollbarOrient
     updateScrollbarPart(ScrollbarBGPart);
     if (CheckedPtr part = m_parts.get(ScrollbarBGPart)) {
         part->layout();
-        width = part->width();
-        height = part->height();
+        width = part->borderBoxWidth();
+        height = part->borderBoxHeight();
     } else if (this->orientation() == ScrollbarOrientation::Horizontal)
         width = this->width();
     else
@@ -190,7 +190,7 @@ void RenderScrollbar::updateScrollbarParts()
     int newThickness = 0;
     if (CheckedPtr part = m_parts.get(ScrollbarBGPart)) {
         part->layout();
-        newThickness = isHorizontal ? part->height() : part->width();
+        newThickness = isHorizontal ? part->borderBoxHeight() : part->borderBoxWidth();
     }
 
     if (newThickness != oldThickness) {
@@ -286,7 +286,7 @@ IntRect RenderScrollbar::buttonRect(ScrollbarPart partType) const
     partRenderer->layout();
     
     bool isHorizontal = orientation() == ScrollbarOrientation::Horizontal;
-    IntSize pixelSnappedIntSize = snappedIntRect(partRenderer->frameRect()).size();
+    IntSize pixelSnappedIntSize = snappedIntRect(partRenderer->borderBoxRectInContainer()).size();
     if (partType == BackButtonStartPart)
         return IntRect(location(), IntSize(isHorizontal ? pixelSnappedIntSize.width() : width(), isHorizontal ? height() : pixelSnappedIntSize.height()));
     if (partType == ForwardButtonEndPart)
@@ -358,7 +358,7 @@ int RenderScrollbar::minimumThumbLength() const
     if (!partRenderer)
         return 0;    
     partRenderer->layout();
-    return orientation() == ScrollbarOrientation::Horizontal ? partRenderer->width() : partRenderer->height();
+    return orientation() == ScrollbarOrientation::Horizontal ? partRenderer->borderBoxWidth() : partRenderer->borderBoxHeight();
 }
 
 float RenderScrollbar::opacity() const

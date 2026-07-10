@@ -82,7 +82,6 @@
 
 #if USE(CG)
 #include "PDFDocumentImage.h"
-#include "Settings.h"
 #endif
 
 #if ENABLE(SPATIAL_IMAGE_CONTROLS)
@@ -112,16 +111,16 @@ void RenderImage::collectSelectionGeometries(Vector<SelectionGeometry>& geometri
     auto run = InlineIterator::boxFor(*this);
     if (!run) {
         // This is a block image.
-        imageRect = IntRect(0, 0, width(), height());
+        imageRect = IntRect(0, 0, borderBoxWidth(), borderBoxHeight());
         isFirstOnLine = true;
         isLastOnLine = true;
         lineExtentRect = imageRect;
         if (containingBlock->isHorizontalWritingMode()) {
             lineExtentRect.setX(containingBlock->x());
-            lineExtentRect.setWidth(containingBlock->width());
+            lineExtentRect.setWidth(containingBlock->borderBoxWidth());
         } else {
             lineExtentRect.setY(containingBlock->y());
-            lineExtentRect.setHeight(containingBlock->height());
+            lineExtentRect.setHeight(containingBlock->borderBoxHeight());
         }
     } else {
         auto selectionLogicalRect = LineSelection::logicalRect(*run->lineBox());
@@ -291,11 +290,11 @@ bool RenderImage::shouldCollapseToEmpty() const
     return document().inNoQuirksMode() || (style().logicalWidth().isAuto() && style().logicalHeight().isAuto());
 }
 
-LayoutUnit RenderImage::computeReplacedLogicalWidth(ShouldComputePreferred shouldComputePreferred) const
+LayoutUnit RenderImage::computeReplacedLogicalWidth(IsComputingIntrinsicSize isComputingIntrinsicSize) const
 {
     if (shouldCollapseToEmpty())
         return { };
-    return RenderReplaced::computeReplacedLogicalWidth(shouldComputePreferred);
+    return RenderReplaced::computeReplacedLogicalWidth(isComputingIntrinsicSize);
 }
 
 LayoutUnit RenderImage::computeReplacedLogicalHeight(std::optional<LayoutUnit> estimatedUsedWidth) const
@@ -739,7 +738,7 @@ void RenderImage::paintAreaElementFocusRing(PaintInfo& paintInfo, const LayoutPo
     if (!areaElementStyle)
         return;
 
-    auto outlineWidth = Style::evaluate<float>(areaElementStyle->usedOutlineWidth(), Style::ZoomNeeded { });
+    auto outlineWidth = Style::evaluate<float>(areaElementStyle->usedOutlineWidth(), areaElementStyle->usedZoomForLength(), areaElementStyle->deviceScaleFactor());
     if (!outlineWidth)
         return;
 
