@@ -333,7 +333,7 @@ WTF::MediaTime MediaPlayerPrivate::currentTime() const
     return WTF::MediaTime::createWithDouble(m_currentTime);
 }
 
-void MediaPlayerPrivate::seekToTarget(const SeekTarget& time)
+Ref<MediaTimePromise> MediaPlayerPrivate::seekToTarget(const SeekTarget& time)
 {
     m_mediaLock.Lock();
     bigtime_t newTime = (bigtime_t)(time.time.toDouble() * 1000000);
@@ -357,12 +357,6 @@ void MediaPlayerPrivate::seekToTarget(const SeekTarget& time)
     m_mediaLock.Unlock();
 }
 
-
-bool MediaPlayerPrivate::seeking() const
-{
-    notImplemented();
-    return false;
-}
 
 bool MediaPlayerPrivate::paused() const
 {

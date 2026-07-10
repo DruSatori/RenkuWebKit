@@ -100,17 +100,6 @@ void WebSettingsPrivate::apply()
 	    settings->setDefaultTextEncodingName(ASCIILiteral::fromLiteralUnsafe("UTF-8"));
         settings->setNeedsSiteSpecificQuirks(true);
 
-        char path[256];
-        status_t result = find_path(B_CURRENT_IMAGE_SYMBOL,
-            B_FIND_PATH_DATA_DIRECTORY,
-            "/WebKit/Directory Listing Template.html", path, 256);
-        if (result != B_OK) {
-            find_directory(B_SYSTEM_NONPACKAGED_DATA_DIRECTORY, 0, false, path,
-				256);
-            strcat(path, "/WebKit/Directory Listing Template.html");
-        }
-        settings->setFTPDirectoryTemplatePath(String::fromUTF8(path));
-
 //      settings->setShowDebugBorders(true);
 
 	    // Apply local or global settings

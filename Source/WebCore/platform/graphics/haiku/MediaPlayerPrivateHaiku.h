@@ -80,8 +80,7 @@ public:
         WTF::MediaTime duration() const override;
         WTF::MediaTime currentTime() const override;
 
-        void seekToTarget(const SeekTarget&) final;
-        bool seeking() const override;
+        Ref<MediaTimePromise> seekToTarget(const SeekTarget&) final;
         bool paused() const override;
 
         void setVolume(float) override;
