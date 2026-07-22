@@ -188,17 +188,9 @@ std::pair<String, FileHandle> openTemporaryFile(StringView prefix, StringView su
     snprintf(buffer.mutableSpan().data(), length, "%s/%s-XXXXXX", directory, prefixUTF8.data());
     IGNORE_CLANG_WARNINGS_END
 
-#if OS(HAIKU)
-    // Currently missing mkostemp (added in R1 beta 6)
-    auto handle = FileHandle::adopt(mkstemp(buffer.mutableSpan().data()));
-    if (!handle)
-        return { String(), FileHandle() };
-    fcntl(handle.platformHandle(), F_SETFD, FD_CLOEXEC);
-#else
     auto handle = FileHandle::adopt(mkostemp(buffer.mutableSpan().data(), O_CLOEXEC));
     if (!handle)
         return { String(), FileHandle() };
-#endif
 
     return { String::fromUTF8(buffer.span().data()), WTF::move(handle) };
 }
