@@ -52,8 +52,7 @@
 
 // Although it's available on Darwin, SOCK_SEQPACKET seems to work differently
 // than in traditional Unix so fallback to DGRAM on that platform.
-// Haiku doesn't support SOCK_SEQPACKET.
-#if defined(SOCK_SEQPACKET) && !OS(DARWIN) && !OS(HAIKU)
+#if defined(SOCK_SEQPACKET) && !OS(DARWIN)
 #define SOCKET_TYPE SOCK_SEQPACKET
 #else
 #define SOCKET_TYPE SOCK_DGRAM

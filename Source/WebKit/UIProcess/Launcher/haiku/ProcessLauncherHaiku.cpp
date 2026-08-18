@@ -30,6 +30,7 @@
 #include "ProcessExecutablePath.h"
 
 #include <assert.h>
+#include <fcntl.h>
 #include <Logging.h>
 #include <Roster.h>
 #include <String.h>
@@ -44,7 +45,7 @@ namespace WebKit {
 
 void ProcessLauncher::launchProcess()
 {
-    IPC::SocketPair socketPair = IPC::createPlatformConnection(SOCK_DGRAM, 
+    IPC::SocketPair socketPair = IPC::createPlatformConnection(SOCK_SEQPACKET,
         IPC::PlatformConnectionOptions::SetCloexecOnClient | IPC::PlatformConnectionOptions::SetCloexecOnServer);
 
     BString executablePath;
@@ -110,6 +111,7 @@ void ProcessLauncher::terminateProcess()
 
 void ProcessLauncher::platformInvalidate()
 {
+    m_processID = 0;
 }
 
 } // namespace WebKit
