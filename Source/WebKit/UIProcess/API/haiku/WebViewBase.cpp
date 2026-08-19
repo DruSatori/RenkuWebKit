@@ -62,10 +62,9 @@ WebViewBase::WebViewBase(const char* name, BRect rect, BWindow* parentWindow,
     fPage = processPool.createWebPage(*fPageClient, std::move(config));
     fPage->initializeWebPage(Site(aboutBlankURL()), {}, {});
 
-    if (fPage->drawingArea()) {
-        fPage->drawingArea()->setSize(IntSize(rect.right - rect.left,
-            rect.top - rect.bottom));
-    }
+    IntSize initialSize(rect.right - rect.left, rect.bottom - rect.top);
+    if (fPage->drawingArea())
+        fPage->drawingArea()->setSize(initialSize);
 
     SetViewColor(B_TRANSPARENT_COLOR);
 }
