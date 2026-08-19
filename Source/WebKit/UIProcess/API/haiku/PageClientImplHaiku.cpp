@@ -142,9 +142,11 @@ WebCore::FloatPoint PageClientImpl::viewScrollPosition()
 
 WebCore::IntSize PageClientImpl::viewSize()
 {
-    fWebView.Window()->Lock();
+    // Case where fWebView isn't attached to a BWindow (its BLooper)
+    if (!fWebView.LockLooper())
+        return IntSize();
     BRect rect = fWebView.Frame();
-    fWebView.Window()->Unlock();
+    fWebView.UnlockLooper();
     return IntSize(rect.right - rect.left, rect.bottom - rect.top);
 }
 
