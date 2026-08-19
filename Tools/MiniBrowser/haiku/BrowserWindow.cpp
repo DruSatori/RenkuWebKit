@@ -249,9 +249,10 @@ void BrowserWindow::CloseTab(int32 index)
 
 	BWebView* webView = fWebViews[index];
 
-	// Detach the tab without deleting it
-	webView->detach();
+    // Order matters: detaching first would desync BTabView's BCardLayout
+    // index and evict the wrong tab's view
 	fTabView->RemoveTab(index);
+	webView->detach();
 	fWebViews.erase(fWebViews.begin() + index);
 
 	UpdateUIForActiveTab();
