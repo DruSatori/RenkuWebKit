@@ -29,6 +29,7 @@
 #include <Application.h>
 #include <errno.h>
 #include <Handler.h>
+#include <MessageQueue.h>
 #include <MessageRunner.h>
 #include <OS.h>
 #include <stdio.h>
@@ -164,11 +165,12 @@ void RunLoop::wakeUp()
 RunLoop::TimerBase::TimerBase(WTF::Ref<RunLoop>&& runLoop, WTF::ASCIILiteral)
     : m_runLoop(runLoop)
 {
-    m_messageRunner = NULL;
+    m_messageRunner = nullptr;
 }
 
 RunLoop::TimerBase::~TimerBase()
 {
+    assertIsCurrent(m_runLoop.get());
     stop();
 }
 
@@ -210,8 +212,27 @@ bool RunLoop::TimerBase::isActive() const
 
 void RunLoop::TimerBase::stop()
 {
+    assertIsCurrent(m_runLoop.get());
+
     delete m_messageRunner;
-    m_messageRunner = NULL;
+    m_messageRunner = nullptr;
+
+    // Cancel any 'tmrf' message already queued for this timer
+    BLooper* looper = m_runLoop->m_handler->Looper();
+    if (!looper)
+        return;
+
+    BMessageQueue* queue = looper->MessageQueue();
+    queue->Lock();
+    int32 index = 0;
+    while (BMessage* message = queue->FindMessage('tmrf', index)) {
+        if ((RunLoop::TimerBase*)message->GetPointer("timer") == this) {
+            queue->RemoveMessage(message);
+            break;
+        }
+        index++;
+    }
+    queue->Unlock();
 }
 
 RunLoop::CycleResult RunLoop::cycle(RunLoopMode)
