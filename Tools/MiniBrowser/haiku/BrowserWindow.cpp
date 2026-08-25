@@ -27,6 +27,8 @@
 #include "WebView.h"
 #include "WebViewBase.h"
 
+#include <wtf/RunLoop.h>
+
 // BrowserTabView
 
 BrowserTabView::BrowserTabView(const char* name)
@@ -48,7 +50,8 @@ BrowserWindow::BrowserWindow()
 		B_DOCUMENT_WINDOW_LOOK,B_NORMAL_WINDOW_FEEL,
 		B_AUTO_UPDATE_SIZE_LIMITS | B_ASYNCHRONOUS_CONTROLS
 		| B_QUIT_ON_WINDOW_CLOSE ),
-	fTabView(NULL)
+	fTabView(NULL),
+	fClosing(false)
 {
 	SetLayout(new BGroupLayout(B_HORIZONTAL));
 
@@ -161,27 +164,44 @@ void BrowserWindow::UpdateTabWidths()
 
 bool BrowserWindow::QuitRequested()
 {
+    // Second entry: the main-thread teardown finished and re-posted B_QUIT_REQUESTED
+	// so ~BWindow can now cascade safely.
+    if (fClosing)
+        return BWindow::QuitRequested();
+
     if (!BWindow::QuitRequested())
         return false;
 
-    // Kill NetworkProcess once on app exit — it is shared across all tabs
-    // so it must not be killed per-tab but only here on full shutdown.
+    // WebKit teardown needs the main thread
+    fClosing = true;
+    if (!IsHidden())
+        Hide();
+
+    // Kill NetworkProcess once for the app; it is shared across all tabs.
     if (!fWebViews.empty()) {
         WebKit::WebViewBase* renderView = fWebViews.front()->getRenderView();
         if (renderView)
             renderView->closeNetworkProcess();
     }
 
-	// Remove tabs first
+    // Remove tabs first
     while (fTabView->CountTabs() > 0)
         fTabView->RemoveTab(0);
 
-	// Detach all views and close their WebProcesses.
-	for (auto* webView : fWebViews)
-		webView->detach();
-
+    auto webViews = std::move(fWebViews);
     fWebViews.clear();
-    return true;
+
+	// Shut down and delete each view on the main thread, then ask to close again.
+    BLooper* self = this;
+    WTF::RunLoop::mainSingleton().dispatch([self, webViews = std::move(webViews)]() mutable {
+        for (auto* webView : webViews)
+            webView->shutdown();
+        for (auto* webView : webViews)
+            delete webView;
+        self->PostMessage(B_QUIT_REQUESTED);
+    });
+
+    return false;
 }
 
 void BrowserWindow::Construct(BWebView* webView)

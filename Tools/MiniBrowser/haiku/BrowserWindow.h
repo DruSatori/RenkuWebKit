@@ -75,6 +75,7 @@ private:
 
 	std::vector<BWebView*> fWebViews;
 	BrowserTabView* fTabView;
+	bool fClosing;
 
 	BMenuBar* m_menuBar;
 	BButton* m_BackButton;

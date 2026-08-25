@@ -41,6 +41,7 @@ class WebViewBase;
 class BWebView {
 public:
     BWebView(BWindow*);
+    ~BWebView();
     void loadURIRequest(const char*); // use this in app to load a url
     void loadURI(BMessage*);
     void goForward();
@@ -56,6 +57,7 @@ public:
     double progress();
     bool isLoading();
     const char* title();
+    void shutdown();
 
 private:
     RefPtr<WebKit::WebViewBase> fWebViewBase;

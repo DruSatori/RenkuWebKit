@@ -31,6 +31,7 @@
 #include "APIProcessPoolConfiguration.h"
 #include "NavigationClient.h"
 #include "PageLoadStateObserver.h"
+#include "WebInspectorUIProxy.h"
 #include "WebPageProxy.h"
 #include "WebPreferences.h"
 #include "WebProcessPool.h"
@@ -67,6 +68,10 @@ BWebView::BWebView(BWindow* myWindow)
     // WTF::RunLoop::run() is called once by App::ReadyToRun()
     // after all views are initialized.
 }
+
+// Destructor required here because PageLoadStateObserver (member of BWebView)
+// is completely known here and not elsewhere.
+BWebView::~BWebView() = default;
 
 void BWebView::navigationCallbacks()
 {
@@ -151,3 +156,21 @@ void BWebView::detach()
 }
 
 
+void BWebView::shutdown()
+{
+    if (!fWebViewBase)
+        return;
+
+    // Close any open inspector first
+    if (auto* page = fWebViewBase->page()) {
+        if (auto* inspector = page->inspector())
+            inspector->close();
+    }
+
+    detach();
+
+    // Drop RefPtrs here on the main thread
+    // so the destructor chain satisfies the main-thread RELEASE_ASSERT.
+    fObserver = nullptr;
+    fWebViewBase = nullptr;
+}
