@@ -39,26 +39,9 @@ public:
     }
 };
 
-class NetworkProcessApp : public BApplication {
-public:
-    NetworkProcessApp()
-        : BApplication("application/x-vnd-HaikuWebKit-NetworkProcess") {}
-
-    void ArgvReceived(int argc, char** argv)
-    {
-        AuxiliaryProcessMain<NetworkProcessMainHaiku>(argc, argv);
-    }
-};
-
 int NetworkProcessMain(int argc, char** argv)
 {
-    // Instead of calling AuxiliaryProcessMain directly as the other ports do,
-    // we need to wrap it in a BApplication. RunLoop currently requires
-    // WebKit's code to be running from a BApplication.
-    NetworkProcessApp* app = new NetworkProcessApp();
-    app->Run();
-    delete app;
-    return 0;
+    return AuxiliaryProcessMain<NetworkProcessMainHaiku>(argc, argv);
 }
 
 } // namespace WebKit

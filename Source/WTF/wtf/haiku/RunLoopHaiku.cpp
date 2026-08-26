@@ -97,19 +97,23 @@ void RunLoop::run()
         thread_info main_thread;
         int32 cookie = 0;
         get_next_thread_info(0, &cookie, &main_thread);
-        if (find_thread(NULL) == main_thread.thread) {
-            if (be_app == NULL)
-                debugger("RunLoop needs a BApplication running on the main thread to attach to");
-
-            // BApplication has not been started yet and we are on the main
-            // thread. This BApplication will almost certainly become this
-            // thread's BLooper in the future.
-            looper = be_app;
-        } else {
-            // No existing BLooper or BApplication is on this thread. Let's
-            // create one and manage its lifecycle.
-            currentSingleton().m_looper = looper = new BLooper();
-        }
+		if (find_thread(NULL) == main_thread.thread) {
+		    if (be_app) {
+		        // BApplication has not been started yet and we are on the main
+		        // thread. This BApplication will almost certainly become this
+		        // thread's BLooper in the future.
+		        looper = be_app;
+		    } else {
+		        // No BApplication on the main thread (e.g. NetworkProcess, which
+		        // doesn't run one) — create our own BLooper, same as we would on
+		        // a secondary thread.
+		        currentSingleton().m_looper = looper = new BLooper();
+		    }
+		} else {
+		    // No existing BLooper or BApplication is on this thread. Let's
+		    // create one and manage its lifecycle.
+		    currentSingleton().m_looper = looper = new BLooper();
+		}
     }
 
     looper->LockLooper();
