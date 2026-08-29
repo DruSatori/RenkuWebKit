@@ -55,7 +55,11 @@ public:
 
     bool hasEllipsis() const { return line().hasEllipsis(); }
     FloatRect ellipsisVisualRectIgnoringBlockDirection() const { return lineEllipsis().visualRect; }
-    TextRun ellipsisText() const { return TextRun { lineEllipsis().text.string() }; }
+    TextRun ellipsisText() const
+    {
+        return TextRun { lineEllipsis().text.string(), 0, 0, ExpansionBehavior::defaultBehavior(),
+            line().isLeftToRightInlineDirection() ? TextDirection::LTR : TextDirection::RTL };
+    }
 
     float contentLogicalTopAdjustedForPrecedingLineBox() const
     {
@@ -99,6 +103,7 @@ public:
 
     bool isFirstAfterPageBreak() const { return line().isFirstAfterPageBreak(); }
     bool hasBlockLevelBox() const { return line().hasBlockLevelBox(); }
+    bool hasContentfulInFlowBox() const { return line().hasContentfulInFlowBox(); }
 
     size_t lineIndex() const { return m_lineIndex; }
 

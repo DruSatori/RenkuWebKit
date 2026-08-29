@@ -812,20 +812,70 @@ int AXTextMarker::lineIndex() const
     return index;
 }
 
-// A text control whose value ends in a line break renders an empty final line. Depending on
-// whether the control is being edited, that line's sole content, a single newline, is exposed
-// either as a placeholder <br> (role LineBreak, appended by HTMLTextFormControlElement::
-// setInnerTextValue) or as a text node (role StaticText). Detect it by content and position, a
-// lone newline with no following text runs within the text control (bounded by |stopAtID|),
-// rather than by object role, which differs between those two representations. |lineLength| is
-// the caller's already-computed length of |lineRange|; a lone newline is length 1, so checking it
-// first avoids building the range's string (and walking for following runs) on every other line.
-static bool isOnTrailingPlaceholderBlankLine(const AXTextMarkerRange& lineRange, unsigned lineLength, std::optional<AXID> stopAtID)
+// True when the text control's value ends in a line break, so its final line is a real, empty line of
+// the value. |indexOfCollapsedNewline| is that newline's offset within |textRunsForObject|.
+static bool hasEmptyFinalLine(AXIsolatedObject& object, const AXTextRuns& textRunsForObject, unsigned indexOfCollapsedNewline)
 {
-    if (lineLength != 1 || lineRange.toString() != "\n"_s)
-        return false;
-    RefPtr object = lineRange.start().isolatedObject();
-    return object && !findObjectWithRuns(*object, AXDirection::Next, stopAtID);
+    if (indexOfCollapsedNewline)
+        return textRunsForObject.substring(0, indexOfCollapsedNewline).endsWith('\n');
+
+    // The newline is this object's whole text, so the character before it ends the previous object.
+    RefPtr previousObject = findObjectWithRuns(object, AXDirection::Previous);
+    const auto* previousRuns = previousObject && previousObject->isInsideNativeTextControl() ? previousObject->textRuns() : nullptr;
+    if (!previousRuns) {
+        // The value is empty, so its only line is the empty one.
+        return true;
+    }
+    return previousRuns->toStringView().endsWith('\n');
+}
+
+enum class LineRangeTrim : uint8_t {
+    // A text control's value ends before the newline its rendered text ends with.
+    // This option allows explicit trimming of this collapsed newline.
+    CollapsedTrailingNewline = 1 << 0,
+    // The text runs keep the space a line soft-wrapped at, appended to the wrapping line's run, so a
+    // range spanning the wrap reads "foo bar" rather than "foobar". This space renders on no line, so
+    // no line ends with it. This option denotes it should be trimmed.
+    SoftWrapSpace = 1 << 1,
+};
+
+static AXTextMarkerRange lineRangeWithout(const AXTextMarkerRange& lineRange, OptionSet<LineRangeTrim> trims)
+{
+    auto endMarker = lineRange.end().toTextRunMarker();
+    RefPtr endObject = endMarker.isolatedObject();
+    const auto* runs = endObject ? endObject->textRuns() : nullptr;
+    if (!runs)
+        return lineRange;
+
+    unsigned endOffset = endMarker.offset();
+    if (trims.contains(LineRangeTrim::CollapsedTrailingNewline)) {
+        std::optional offsetOfNewline = offsetOfCollapsedTrailingNewline(*endObject, runs);
+        if (offsetOfNewline && endOffset > *offsetOfNewline)
+            endOffset = *offsetOfNewline;
+    }
+
+    if (trims.contains(LineRangeTrim::SoftWrapSpace)) {
+        // Only a line that ended where this object wrapped has a wrap space, as its end
+        // sits at the end of a run that another follows.
+        //
+        // For example, in this text where _ is a wrap-space and | is the text position:
+        // aaa_|
+        // bbb
+        // We want to trim the space after "aaa" if this option is set.
+        size_t runIndex = runs->indexForOffset(endOffset, Affinity::Upstream);
+        bool endsWhereObjectWrapped = runIndex != notFound && runIndex != runs->lastRunIndex() && runs->runLengthSumTo(runIndex) == endOffset;
+        if (endsWhereObjectWrapped && endOffset && runs->toStringView()[endOffset - 1] == space)
+            --endOffset;
+    }
+
+    if (endOffset == endMarker.offset())
+        return lineRange;
+
+    if (lineRange.start().objectID() == endMarker.objectID() && lineRange.start().offset() > endOffset) {
+        // Trimming the range would move the end before the start, so early-exit.
+        return lineRange;
+    }
+    return { lineRange.start(), AXTextMarker { *endObject, endOffset } };
 }
 
 // Advances |lineRange| to the following line: the range from the start of the next line through
@@ -858,7 +908,6 @@ CharacterRange AXTextMarker::characterRangeForLine(unsigned lineIndex) const
     if (!textRunMarker.isValid())
         return { };
 
-    unsigned precedingLength = 0;
     // Use IncludeTrailingLineBreak::Yes to match AccessibilityRenderObject::doAXRangeForLine, which behaves this way (specifically):
     //   if (isHardLineBreak(lineEnd))
     //     ++lineEndIndex;
@@ -866,18 +915,22 @@ CharacterRange AXTextMarker::characterRangeForLine(unsigned lineIndex) const
     // meaning we will compute a different length between these two APIs for the same logical range.
     auto currentLineRange = textRunMarker.lineRange(LineRangeType::Current, IncludeTrailingLineBreak::Yes);
     while (lineIndex && currentLineRange) {
-        precedingLength += currentLineRange.length();
         currentLineRange = nextLineRange(currentLineRange, IncludeTrailingLineBreak::Yes, stopAtID);
         --lineIndex;
     }
     if (!currentLineRange)
         return { };
-    // Report the trailing blank line of a value ending in a line break as an empty range at the
-    // document end, so it reads as an empty line rather than a line whose content is a newline.
-    unsigned lineLength = currentLineRange.length();
-    if (isOnTrailingPlaceholderBlankLine(currentLineRange, lineLength, stopAtID))
-        return CharacterRange(precedingLength, 0);
-    return CharacterRange(precedingLength, lineLength);
+
+    // Measure the location by walking from the control's first text position to this line's start,
+    // rather than by summing the preceding lines' own lengths. Text emitted between two lines — the
+    // newline synthesized at a block boundary, as in <div>one</div><div>two</div> — occupies a
+    // character index but sits outside either line's range, so summing line lengths falls one
+    // character short per boundary and yields a location in a different index space than the one
+    // AXStringForRange indexes with. A <br> line break leaves no such gap (the newline is part of
+    // the preceding line's range), which is why only block-separated lines were affected.
+    unsigned precedingLength = AXTextMarkerRange { textRunMarker, currentLineRange.start() }.length();
+
+    return CharacterRange(precedingLength, lineRangeWithout(currentLineRange, LineRangeTrim::CollapsedTrailingNewline).length());
 }
 
 AXTextMarkerRange AXTextMarker::markerRangeForLineIndex(unsigned lineIndex) const
@@ -895,7 +948,7 @@ AXTextMarkerRange AXTextMarker::markerRangeForLineIndex(unsigned lineIndex) cons
         currentLineRange = nextLineRange(currentLineRange, IncludeTrailingLineBreak::No, std::nullopt);
         --lineIndex;
     }
-    return currentLineRange;
+    return lineRangeWithout(currentLineRange, { LineRangeTrim::CollapsedTrailingNewline, LineRangeTrim::SoftWrapSpace });
 }
 
 int AXTextMarker::lineNumberForIndex(unsigned index) const
@@ -910,24 +963,27 @@ int AXTextMarker::lineNumberForIndex(unsigned index) const
         return !index ? 0 : -1;
 
     // Walk lines with nextLineRange, the same helper characterRangeForLine uses, so the two APIs
-    // stay consistent: return the line whose [start, end) character range contains |index|, or -1
-    // if |index| is past the end.
+    // stay consistent: return the line whose [start, end) character range contains |index|. The
+    // index one past the last character belongs to the last line — that is where the caret sits at
+    // the end of a field. Anything beyond that is -1.
     unsigned lineStart = 0;
     unsigned lineNumber = 0;
     auto currentLineRange = textRunMarker.lineRange(LineRangeType::Current, IncludeTrailingLineBreak::Yes);
     while (currentLineRange) {
-        unsigned lineLength = currentLineRange.length();
-        if (index < lineStart + lineLength) {
-            // Report an index on the trailing blank line of a value ending in a line break as
-            // out of range, matching the non-isolated AccessibilityRenderObject path: that line
-            // sits at the document end and is surfaced by characterRangeForLine (an empty range)
-            // instead. A value with no trailing line break has no such line and is unaffected.
-            if (isOnTrailingPlaceholderBlankLine(currentLineRange, lineLength, stopAtID))
-                return -1;
+        unsigned lineLength = lineRangeWithout(currentLineRange, LineRangeTrim::CollapsedTrailingNewline).length();
+        auto nextRange = nextLineRange(currentLineRange, IncludeTrailingLineBreak::Yes, stopAtID);
+        // A line occupies the index space up to the start of the next line, which is not the same as
+        // the length of its own range: the newline synthesized at a block boundary belongs to no
+        // line's range but still occupies an index, and the non-isolated AccessibilityRenderObject
+        // path attributes that index to the preceding line. Walking start-to-start counts it, and
+        // keeps this API's line boundaries aligned with characterRangeForLine's locations.
+        unsigned lineSpan = nextRange ? AXTextMarkerRange { currentLineRange.start(), nextRange.start() }.length() : lineLength;
+        if (index < lineStart + lineSpan)
             return static_cast<int>(lineNumber);
-        }
-        lineStart += lineLength;
-        currentLineRange = nextLineRange(currentLineRange, IncludeTrailingLineBreak::Yes, stopAtID);
+        if (!nextRange)
+            return index == lineStart + lineSpan ? static_cast<int>(lineNumber) : -1;
+        lineStart += lineSpan;
+        currentLineRange = WTF::move(nextRange);
         ++lineNumber;
     }
     return -1;
@@ -952,10 +1008,16 @@ bool AXTextMarker::atLineBoundaryForDirection(AXDirection direction) const
 
 bool AXTextMarker::atLineBoundaryForDirection(AXDirection direction, const AXTextRuns* runs, size_t runIndex) const
 {
-    // The empty final line of a text control holds no text (see isCollapsedTrailingLineBreak), so
-    // its only position is both its start and its end.
-    if (RefPtr object = isolatedObject(); object && object->isCollapsedTrailingLineBreak())
-        return true;
+    // Nothing lies past the collapsed trailing newline, so a marker there ends its line — and starts
+    // it only when that line is empty.
+    if (RefPtr object = isolatedObject()) {
+        auto collapsedOffset = offsetOfCollapsedTrailingNewline(*object, runs);
+        if (collapsedOffset && offset() >= *collapsedOffset) {
+            if (direction == AXDirection::Next)
+                return true;
+            return hasEmptyFinalLine(*object, *runs, *collapsedOffset);
+        }
+    }
 
     RefPtr nextObjectWithRuns = findObjectWithRuns(*isolatedObject(), direction);
     // If the next object is a line break, it will often have the same line index as the previous static text
@@ -1373,19 +1435,31 @@ AXTextMarker AXTextMarker::findLine(AXDirection direction, AXTextUnitBoundary bo
     if (!isInTextRun())
         return toTextRunMarker(stopAtID).findLine(direction, boundary, includeTrailingLineBreak, stopAtID);
 
-    size_t runIndex = runs()->indexForOffset(offset(), affinity());
+    // isInTextRun() above guarantees both of these.
+    RefPtr currentObject = isolatedObject();
+    const auto* currentRuns = currentObject->textRuns();
+
+    auto affinityForRun = affinity();
+    if (auto collapsedOffset = offsetOfCollapsedTrailingNewline(*currentObject, currentRuns); collapsedOffset && offset() >= *collapsedOffset) {
+        // The empty final line holds no text, so its start and its end are both the position before
+        // the collapsed newline.
+        if (hasEmptyFinalLine(*currentObject, *currentRuns, *collapsedOffset)) {
+            auto origin = boundary == AXTextUnitBoundary::Start && direction == AXDirection::Previous ? TextMarkerOrigin::PreviousLineStart : TextMarkerOrigin::NextLineEnd;
+            return { *currentObject, *collapsedOffset, origin };
+        }
+
+        // Without an empty final line, a marker at the collapsed newline belongs to the last line with
+        // text, which an upstream lookup finds.
+        if (offset() == *collapsedOffset)
+            affinityForRun = Affinity::Upstream;
+    }
+
+    size_t runIndex = currentRuns->indexForOffset(offset(), affinityForRun);
     TEXT_MARKER_ASSERT(runIndex != notFound);
     if (runIndex == notFound)
         return { };
 
-    RefPtr currentObject = isolatedObject();
-    const auto* currentRuns = currentObject->textRuns();
     auto origin = boundary == AXTextUnitBoundary::Start && direction == AXDirection::Previous ? TextMarkerOrigin::PreviousLineStart : TextMarkerOrigin::NextLineEnd;
-
-    // Both boundaries of that empty final line are the position before its newline (see
-    // isCollapsedTrailingLineBreak), which is as far as the main thread ever goes.
-    if (currentObject->isCollapsedTrailingLineBreak())
-        return { *currentObject, 0, origin };
 
     // If, for example, we are asked to find the next line end, and are at the very end of a line already,
     // we need the end position of the next line instead. Determine this by checking the next or previous marker.
@@ -1462,15 +1536,14 @@ AXTextMarker AXTextMarker::findLine(AXDirection direction, AXTextUnitBoundary bo
         }
         currentObject = findObjectWithRuns(*currentObject, direction, stopAtID);
         if (currentObject) {
-            // Stop before a line break that ends the line we're measuring: with
-            // IncludeTrailingLineBreak::No because the caller doesn't want it, and always for a
-            // collapsed trailing line break (see isCollapsedTrailingLineBreak). Stopping rather than
-            // stepping into the latter leaves the empty final line to be reported as its own
-            // zero-length line by the walks in characterRangeForLine and lineNumberForIndex.
-            if (currentObject->role() == AccessibilityRole::LineBreak
-                && (includeTrailingLineBreak == IncludeTrailingLineBreak::No || currentObject->isCollapsedTrailingLineBreak()))
+            const auto* nextRuns = currentObject->textRuns();
+            // Stop before a line break ending the line being measured: one the caller didn't ask for,
+            // or a collapsed trailing newline, which leaves the empty final line to be reported as a
+            // zero-length line of its own.
+            if ((currentObject->role() == AccessibilityRole::LineBreak && includeTrailingLineBreak == IncludeTrailingLineBreak::No)
+                || offsetOfCollapsedTrailingNewline(*currentObject, nextRuns) == std::optional<unsigned> { 0 })
                 break;
-            currentRuns = currentObject->textRuns();
+            currentRuns = nextRuns;
             // Reset the runIndex to 0 or the maximum, since we should start iterating from the very beginning/end of the next object's runs, depending on the direction.
             runIndex = direction == AXDirection::Next ? 0 : currentRuns->size() - 1;
         }
@@ -1747,7 +1820,7 @@ AXTextMarkerRange AXTextMarker::lineRange(LineRangeType type, IncludeTrailingLin
     if (type == LineRangeType::Current) {
         auto startMarker = atLineStart() ? *this : previousLineStart();
         auto endMarker = atLineEnd() ? *this : nextLineEnd(includeTrailingLineBreak);
-        return AXTextMarkerRange(startMarker, endMarker);
+        return lineRangeWithout({ startMarker, endMarker }, LineRangeTrim::CollapsedTrailingNewline);
     }
 
     if (type == LineRangeType::Left) {
@@ -1757,7 +1830,7 @@ AXTextMarkerRange AXTextMarker::lineRange(LineRangeType type, IncludeTrailingLin
             startMarker = startMarker.previousLineStart();
 
         auto endMarker = startMarker.nextLineEnd(includeTrailingLineBreak);
-        return { WTF::move(startMarker), WTF::move(endMarker) };
+        return lineRangeWithout({ WTF::move(startMarker), WTF::move(endMarker) }, LineRangeTrim::CollapsedTrailingNewline);
     }
 
     AX_ASSERT(type == LineRangeType::Right);
@@ -1768,9 +1841,7 @@ AXTextMarkerRange AXTextMarker::lineRange(LineRangeType type, IncludeTrailingLin
         startMarker = startMarker.previousLineStart();
 
     auto endMarker = startMarker.nextLineEnd(includeTrailingLineBreak);
-    return { WTF::move(startMarker), WTF::move(endMarker) };
-
-    return { };
+    return lineRangeWithout({ WTF::move(startMarker), WTF::move(endMarker) }, LineRangeTrim::CollapsedTrailingNewline);
 }
 
 AXTextMarkerRange AXTextMarker::wordRange(WordRangeType type) const
@@ -1858,6 +1929,33 @@ bool AXTextMarker::equivalentTextPosition(const AXTextMarker& other) const
 }
 
 namespace Accessibility {
+
+static RefPtr<AXIsolatedObject> enclosingNativeTextControl(AXIsolatedObject& objectInsideTextControl)
+{
+    RefPtr ancestor = objectInsideTextControl.parentObject();
+    while (ancestor && ancestor->isInsideNativeTextControl())
+        ancestor = ancestor->parentObject();
+    return ancestor;
+}
+
+std::optional<unsigned> offsetOfCollapsedTrailingNewline(AXIsolatedObject& object, const AXTextRuns* textRunsForObject)
+{
+    if (!textRunsForObject || !textRunsForObject->toStringView().endsWith('\n'))
+        return std::nullopt;
+
+    if (!object.isInsideNativeTextControl())
+        return std::nullopt;
+
+    RefPtr textControl = enclosingNativeTextControl(object);
+    if (!textControl)
+        return std::nullopt;
+
+    bool textFollowsWithinControl = findObjectWithRuns(object, AXDirection::Next, textControl->idOfNextSiblingIncludingIgnoredOrParent());
+    if (textFollowsWithinControl)
+        return std::nullopt;
+
+    return textRunsForObject->totalLength() - 1;
+}
 
 EmittedAuxiliaryText auxiliaryTextForObject(AXIsolatedObject& object, TraversalPoint traversalPoint, char16_t lastEmittedCharacter, EmitObjectReplacementCharacters emitObjectReplacementCharacters)
 {

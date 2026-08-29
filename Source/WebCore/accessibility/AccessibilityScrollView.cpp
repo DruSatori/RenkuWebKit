@@ -447,7 +447,7 @@ void AccessibilityScrollView::addChildren()
 AccessibilityObject* AccessibilityScrollView::webAreaObject() const
 {
     RefPtr document = this->document();
-    if (!document || !document->hasLivingRenderTree() || m_remoteFrame)
+    if (!document || document->renderTreeState() != Document::RenderTreeState::Built || m_remoteFrame)
         return nullptr;
 
     if (CheckedPtr cache = axObjectCache())
@@ -649,7 +649,7 @@ bool AccessibilityScrollView::isHostingFrameInert() const
 
     RefPtr frameOwner = frameOwnerElement();
     if (auto* renderer = frameOwner ? frameOwner->renderer() : nullptr)
-        return Style::effectiveInert(renderer->style());
+        return renderer->style().effectiveInertOutOfLine();
 
     return false;
 }

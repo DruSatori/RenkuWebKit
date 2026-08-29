@@ -103,10 +103,10 @@ BaselineUnlinkedCallLinkInfo* JIT::addUnlinkedCallLinkInfo()
     return &m_unlinkedCalls.alloc();
 }
 
-void JIT::emitNotifyWriteWatchpoint(GPRReg pointerToSet)
+void JIT::emitNotifyWriteWatchpoint(GPRReg pointerToSetAndScratch)
 {
-    auto ok = branchTestPtr(Zero, pointerToSet);
-    addSlowCase(branch8(NotEqual, Address(pointerToSet, WatchpointSet::offsetOfState()), TrustedImm32(IsInvalidated)));
+    auto ok = branchTestPtr(Zero, pointerToSetAndScratch);
+    addSlowCase(branchIfInlineWatchpointSetIsStillValid(pointerToSetAndScratch));
     ok.link(this);
 }
 
@@ -925,10 +925,8 @@ RefPtr<BaselineJITCode> JIT::link(LinkBuffer& patchBuffer)
 #endif
 
     auto finalizeICs = [&] (auto& generators) {
-        for (auto& gen : generators) {
+        for (auto& gen : generators)
             gen.m_unlinkedPropertyCache->doneLocation = patchBuffer.locationOf<JSInternalPtrTag>(gen.m_done);
-            gen.m_unlinkedPropertyCache->slowPathStartLocation = patchBuffer.locationOf<JITStubRoutinePtrTag>(gen.m_slowPathBegin);
-        }
     };
 
     finalizeICs(m_getByIds);

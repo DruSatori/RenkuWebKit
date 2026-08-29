@@ -68,6 +68,7 @@
 #include "FrameSelection.h"
 #include "GeometryUtilities.h"
 #include "HTMLAreaElement.h"
+#include "HTMLBRElement.h"
 #include "HTMLBodyElement.h"
 #include "HTMLDataListElement.h"
 #include "HTMLDetailsElement.h"
@@ -943,6 +944,38 @@ std::optional<SimpleRange> AccessibilityObject::simpleRange() const
             return range;
     }
     return AXObjectCache::rangeForNodeContents(*node);
+}
+
+HTMLTextFormControlElement* AccessibilityObject::nativeTextControl() const
+{
+    if (auto* textArea = dynamicDowncast<HTMLTextAreaElement>(node()))
+        return textArea;
+
+    auto* input = dynamicDowncast<HTMLInputElement>(node());
+    return input && (input->isText() || input->isNumberField()) ? input : nullptr;
+}
+
+AXTextMarkerRange AccessibilityObject::textMarkerRange() const
+{
+    // A native text control's value lives in its shadow inner text element, so the host has no
+    // children whose contents to take: simpleRange covers the control as a single replaced object,
+    // which stringifies to an object replacement character rather than the value.
+    if (RefPtr textControl = nativeTextControl()) {
+        if (RefPtr innerText = textControl->innerTextElement()) {
+            auto range = AXObjectCache::rangeForNodeContents(*innerText);
+            // A value ending in a line break renders an empty final line, which
+            // HTMLTextFormControlElement::setInnerTextValue gives a line box by appending a
+            // placeholder <br>. That <br>'s newline is collapsed out by rendering and is not a
+            // character of the value, so leave it out.
+            if (is<HTMLBRElement>(innerText->lastChild()) && range.end.offset)
+                --range.end.offset;
+            // A control with no value has no text to point at, so leave it pointing at itself,
+            // which is the only marker its callers can place in the document.
+            if (range.start != range.end)
+                return AXTextMarkerRange { std::optional { range } };
+        }
+    }
+    return simpleRange();
 }
 
 Vector<BoundaryPoint> AccessibilityObject::previousLineStartBoundaryPoints(const VisiblePosition& startingPosition, const SimpleRange& targetRange, unsigned positionsToRetrieve) const
@@ -2130,23 +2163,10 @@ bool AccessibilityObject::isInUserAgentShadowTree() const
     return node && node->isInUserAgentShadowTree();
 }
 
-bool AccessibilityObject::isCollapsedTrailingLineBreak() const
+bool AccessibilityObject::isInsideNativeTextControl() const
 {
-    // True for the <br> that HTMLTextFormControlElement::setInnerTextValue appends to a text
-    // control's inner text when its value ends in a line break, so that the empty final line gets a
-    // line box.
-    //
-    // This <br> is rendered but is not part of the value: innerTextValueFrom() strips one trailing
-    // newline, which stripTrailingNewline() in HTMLTextFormControlElement.cpp explains is always
-    // collapsed out by rendering. So no main-thread position lies past it, and the value's character
-    // count and line ranges don't count it. Text runs model rendered text instead, so this <br> does
-    // carry a "\n" run — which is why the AX-thread implementations of those answers must not count
-    // it or step over it.
     RefPtr node = this->node();
-    if (!node || !node->hasTagName(brTag))
-        return false;
-    RefPtr parent = node->parentNode();
-    return is<TextControlInnerTextElement>(parent) && parent->lastChild() == node;
+    return node && is<HTMLTextFormControlElement>(node->shadowHost());
 }
 #endif // ENABLE(ACCESSIBILITY_ISOLATED_TREE)
 
@@ -2180,7 +2200,7 @@ static StringView lineStartListMarkerText(const RenderListItem* listItem, const 
         return { };
 
     if (!markerText)
-        markerText = listItem->markerTextWithSuffix();
+        markerText = listItem->markerText();
     if (markerText->isEmpty())
         return { };
 
@@ -2197,7 +2217,7 @@ StringView AccessibilityObject::listMarkerTextForNodeAndPosition(Node* node, Pos
         return { };
     // Creating a VisiblePosition and determining its relationship to a line of text can be expensive.
     // Thus perform that determination only if we have some text to return.
-    auto markerText = listItem->markerTextWithSuffix();
+    auto markerText = listItem->markerText();
     if (markerText.isEmpty())
         return { };
     return lineStartListMarkerText(listItem.get(), startPosition, markerText);
@@ -2520,10 +2540,12 @@ CharacterRange AccessibilityObject::doAXStyleRangeForIndex(unsigned index) const
 }
 
 // Given an indexed character, the line number of the text associated with this accessibility
-// object that contains the character.
+// object that contains the character. The index one past the last character is accepted too: that
+// is where the caret sits at the end of a field, and it is a position AXInsertionPointLineNumber
+// already answers for.
 unsigned AccessibilityObject::doAXLineForIndex(unsigned index)
 {
-    return lineForPosition(visiblePositionForIndex(index, false));
+    return lineForPosition(visiblePositionForIndex(index, /* lastIndexOK */ true));
 }
 
 void AccessibilityObject::updateBackingStore()
@@ -2939,7 +2961,19 @@ bool AccessibilityObject::replaceTextInRange(const String& replacementString, co
     // Also only do this when the field is in editing mode.
     Ref frame = renderer()->frame();
     if (element->shouldUseInputMethod()) {
-        frame->selection().setSelectedRange(rangeForCharacterRange(range), Affinity::Downstream, FrameSelection::ShouldCloseTyping::Yes);
+        uint64_t textLength = getLengthForTextRange();
+        uint64_t startIndex = std::min(range.location, textLength);
+        uint64_t endIndex = startIndex + std::min(range.length, textLength - startIndex);
+
+        auto start = visiblePositionForIndex(static_cast<int>(startIndex));
+        std::optional insertionRange = makeSimpleRange(start, endIndex == startIndex ? start : visiblePositionForIndex(static_cast<int>(endIndex)));
+        if (!insertionRange)
+            return false;
+
+        // Fail if the selection can't be set, otherwise the wrong text would be replaced.
+        if (!frame->selection().setSelectedRange(*insertionRange, Affinity::Downstream, FrameSelection::ShouldCloseTyping::Yes))
+            return false;
+
         protect(frame->editor())->replaceSelectionWithText(replacementString, Editor::SelectReplacement::No, Editor::SmartReplace::No);
         return true;
     }

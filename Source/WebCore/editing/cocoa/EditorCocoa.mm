@@ -203,7 +203,11 @@ void populateRichTextDataIfNeeded(PasteboardContent& content, const Document& do
     if (!document.settings().writeRichTextDataWhenCopyingOrDragging())
         return;
 
-    auto string = attributedStringByReplacingRemoteFrameMarkers(selectionAsAttributedString(document), remoteFrameContent);
+    RetainPtr stringWithRemoteFrameMarkers = selectionAsAttributedString(document);
+    if (!stringWithRemoteFrameMarkers)
+        return;
+
+    auto string = attributedStringByReplacingRemoteFrameMarkers(WTF::move(stringWithRemoteFrameMarkers), remoteFrameContent);
     content.dataInRTFDFormat = [string containsAttachments] ? Editor::dataInRTFDFormat(string.get()) : nullptr;
     content.dataInRTFFormat = Editor::dataInRTFFormat(string.get());
     content.dataInAttributedStringFormat = AttributedString::fromNSAttributedString(string.get());
@@ -218,12 +222,12 @@ void Editor::writeSelectionToPasteboard(Pasteboard& pasteboard)
     if (!pasteboard.isStatic()) {
         if (!document->isTextDocument()) {
             content.dataInWebArchiveFormat = selectionInWebArchiveFormat();
-            LegacyWebArchive::ArchiveOptions options {
-                LegacyWebArchive::ShouldSaveScriptsFromMemoryCache::Yes,
-                LegacyWebArchive::ShouldArchiveSubframes::No
-            };
             HashMap<FrameIdentifier, AttributedString> remoteFrameContent;
-            if (document->settings().siteIsolationEnabled()) {
+            if (RefPtr page = document->page(); page && page->hasRemoteFrames()) {
+                LegacyWebArchive::ArchiveOptions options {
+                    LegacyWebArchive::ShouldSaveScriptsFromMemoryCache::Yes,
+                    LegacyWebArchive::ShouldArchiveSubframes::No
+                };
                 content.webArchive = LegacyWebArchive::createFromSelection(protect(document->frame()), WTF::move(options));
                 RefPtr localFrame = document->frame();
                 if (content.webArchive && localFrame) {

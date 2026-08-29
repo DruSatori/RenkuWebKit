@@ -122,6 +122,10 @@ list(APPEND WebKit_SOURCES
     UIProcess/API/Cocoa/_WKResourceLoadStatisticsFirstParty.mm
     UIProcess/API/Cocoa/_WKResourceLoadStatisticsThirdParty.mm
     ${WEBKIT_DIR}/UIProcess/API/Cocoa/Logger+Extras.swift
+    ${WEBKIT_DIR}/UIProcess/API/Cocoa/ObjectiveCBlockConversions.swift
+    ${WEBKIT_DIR}/UIProcess/API/Cocoa/WebKitSwiftOverlay.swift
+    ${WEBKIT_DIR}/UIProcess/API/Cocoa/WKContentWorld.swift
+    ${WEBKIT_DIR}/UIProcess/API/Cocoa/_WKRectEdge+Extras.swift
 
     UIProcess/Cocoa/PreferenceObserver.mm
     UIProcess/Cocoa/WKShareSheet.mm
@@ -218,6 +222,7 @@ list(APPEND WebKit_PRIVATE_INCLUDE_DIRECTORIES
     "${WEBKIT_DIR}/UIProcess/ios/forms"
     "${WEBKIT_DIR}/UIProcess/ios/fullscreen"
     "${WEBKIT_DIR}/UIProcess/mac"
+    "${WEBKIT_DIR}/UIProcess/mac/AppKitGestures"
     "${WEBKIT_DIR}/WebKitSwift/GroupActivities"
     "${WEBKIT_DIR}/WebKitSwift/IdentityDocumentServices"
     "${WEBKIT_DIR}/WebKitSwift/MarketplaceKit"
@@ -395,6 +400,7 @@ unset(_webkit_additional_cocoa_sources)
 list(APPEND WebKit_SOURCES
     NetworkProcess/cocoa/DeviceManagementSoftLink.mm
     NetworkProcess/cocoa/NetworkSoftLink.mm
+    NetworkProcess/cocoa/SecuritySoftLink.mm
 
     Platform/cocoa/_WKWebViewTextInputNotifications.mm
 
@@ -472,10 +478,12 @@ list(APPEND WebKit_SOURCES
     ${WEBKIT_DIR}/UIProcess/WebPageProxy.swift
     ${WEBKIT_DIR}/UIProcess/mac/_WKCaptionStyleMenuControllerAVKitMac.mm
     ${WEBKIT_DIR}/UIProcess/mac/_WKCaptionStyleMenuControllerMac.mm
+    ${WEBKIT_DIR}/UIProcess/mac/AppKitGestures/WKAppKitGestureController.swift
+    ${WEBKIT_DIR}/UIProcess/mac/AppKitGestures/WKDOMDoubleClickGestureRecognizer.swift
+    ${WEBKIT_DIR}/UIProcess/mac/AppKitGestures/WKDirectionalScrollLockTracker.swift
+    ${WEBKIT_DIR}/UIProcess/mac/AppKitGestures/WKFastScrollTracker.swift
+    ${WEBKIT_DIR}/UIProcess/mac/AppKitGestures/WKMouseTrackingGestureRecognizer.swift
     ${WEBKIT_DIR}/UIProcess/mac/SpatialShim.swift
-    ${WEBKIT_DIR}/UIProcess/mac/WKAppKitGestureController.swift
-    ${WEBKIT_DIR}/UIProcess/mac/WKDirectionalScrollLockTracker.swift
-    ${WEBKIT_DIR}/UIProcess/mac/WKFastScrollTracker.swift
     ${WEBKIT_DIR}/UIProcess/mac/WKTextSelectionController.swift
     ${WEBKIT_DIR}/UIProcess/PDF/WKAlternatePDFHUDView.swift
     ${WEBKIT_DIR}/UIProcess/PDF/WKDefaultPDFHUDView.swift
@@ -497,11 +505,8 @@ list(APPEND WebKit_SOURCES
     ${WEBKIT_DIR}/ModelProcess/cocoa/WKUSDStageConverter.swift
     ${WEBKIT_DIR}/Platform/spi/visionos/WKSurroundingsEffect.swift
     ${WEBKIT_DIR}/Platform/spi/visionos/WKSurroundingsEffectView.swift
-    ${WEBKIT_DIR}/UIProcess/API/Cocoa/ObjectiveCBlockConversions.swift
-    ${WEBKIT_DIR}/UIProcess/API/Cocoa/WebKitSwiftOverlay.swift
     ${WEBKIT_DIR}/UIProcess/API/Cocoa/WKWebViewConfiguration+Extras.swift
     ${WEBKIT_DIR}/UIProcess/API/Cocoa/WKWebpagePreferences+Extras.swift
-    ${WEBKIT_DIR}/UIProcess/API/Cocoa/_WKRectEdge+Extras.swift
     ${WEBKIT_DIR}/UIProcess/API/Swift/URLSchemeHandler.swift
     ${WEBKIT_DIR}/UIProcess/API/Swift/WebPage.swift
     ${WEBKIT_DIR}/UIProcess/API/Swift/WebPage+BackForwardList.swift
@@ -513,6 +518,7 @@ list(APPEND WebKit_SOURCES
     ${WEBKIT_DIR}/UIProcess/API/Swift/WebPage+Navigation.swift
     ${WEBKIT_DIR}/UIProcess/API/Swift/WebPage+NavigationDeciding.swift
     ${WEBKIT_DIR}/UIProcess/API/Swift/WebPage+NavigationPreferences.swift
+    ${WEBKIT_DIR}/UIProcess/API/Swift/WebPage+SPI.swift
     ${WEBKIT_DIR}/UIProcess/API/Swift/WebPage+Transferable.swift
     ${WEBKIT_DIR}/UIProcess/Cocoa/Separated/CALayer+CoreRE.swift
     ${WEBKIT_DIR}/UIProcess/Cocoa/Separated/WKSeparatedImageView.swift
@@ -535,7 +541,6 @@ find_library(USERNOTIFICATIONS_LIBRARY UserNotifications)
 find_library(WRITINGTOOLS_LIBRARY WritingTools HINTS ${CMAKE_OSX_SYSROOT}/System/Library/PrivateFrameworks)
 find_library(APPLEPUSHSERVICE_LIBRARY ApplePushService HINTS ${CMAKE_OSX_SYSROOT}/System/Library/PrivateFrameworks)
 list(APPEND WebKit_PRIVATE_LIBRARIES
-    "-weak_framework PowerLog"
     Accessibility
     ${CORESERVICES_LIBRARY}
     ${CRYPTOTOKENKIT_LIBRARY}
@@ -553,15 +558,16 @@ if (WEBKIT_SDK_IS_MACOS)
         ${SECURITYINTERFACE_LIBRARY}
         $<$<BOOL:${AVFAUDIO_LIBRARY}>:${AVFAUDIO_LIBRARY}>
     )
+    target_link_options(WebKit PRIVATE "LINKER:-weak_framework,PowerLog")
     if (USE_APPLE_INTERNAL_SDK)
-        list(APPEND WebKit_PRIVATE_LIBRARIES
-            "-weak_framework CoreML"
-            "-weak_framework NaturalLanguage"
+        target_link_options(WebKit PRIVATE
+            "LINKER:-weak_framework,CoreML"
+            "LINKER:-weak_framework,NaturalLanguage"
         )
     endif ()
 elseif (WEBKIT_SDK_IS_IOS_FAMILY)
+    target_link_options(WebKit PRIVATE "LINKER:-delay_framework,CoreTelephony")
     list(APPEND WebKit_PRIVATE_LIBRARIES
-        -Wl,-delay_framework,CoreTelephony
         -lnetworkextension
         -lsqlite3
         ${CFNETWORK_LIBRARY}
@@ -623,28 +629,27 @@ set(WebKit_FORWARDING_HEADERS_DIRECTORIES
     WebProcess/InjectedBundle/API/mac
 )
 
-set(CMAKE_SHARED_LINKER_FLAGS "${CMAKE_SHARED_LINKER_FLAGS} -compatibility_version 1 -current_version ${WEBKIT_MAC_VERSION}")
 target_link_options(WebKit PRIVATE -framework AuthKit)
 
 
 target_link_options(WebKit PRIVATE
-    -Wl,-unexported_symbol,__ZTISt9bad_alloc
-    -Wl,-unexported_symbol,__ZTISt9exception
-    -Wl,-unexported_symbol,__ZTSSt9bad_alloc
-    -Wl,-unexported_symbol,__ZTSSt9exception
-    -Wl,-unexported_symbol,__ZdlPvS_
-    -Wl,-unexported_symbol,__ZnwmPv
-    -Wl,-unexported_symbol,__Znwm
-    -Wl,-unexported_symbol,__ZTVNSt3__117bad_function_callE
-    -Wl,-unexported_symbol,__ZTCNSt3__118basic_stringstreamIcNS_11char_traitsIcEENS_9allocatorIcEEEE0_NS_13basic_istreamIcS2_EE
-    -Wl,-unexported_symbol,__ZTCNSt3__118basic_stringstreamIcNS_11char_traitsIcEENS_9allocatorIcEEEE0_NS_14basic_iostreamIcS2_EE
-    -Wl,-unexported_symbol,__ZTCNSt3__118basic_stringstreamIcNS_11char_traitsIcEENS_9allocatorIcEEEE16_NS_13basic_ostreamIcS2_EE
-    -Wl,-unexported_symbol,__ZTTNSt3__118basic_stringstreamIcNS_11char_traitsIcEENS_9allocatorIcEEEE
-    -Wl,-unexported_symbol,__ZTVNSt3__115basic_stringbufIcNS_11char_traitsIcEENS_9allocatorIcEEEE
-    -Wl,-unexported_symbol,__ZTVNSt3__118basic_stringstreamIcNS_11char_traitsIcEENS_9allocatorIcEEEE
-    -Wl,-unexported_symbol,__ZTCNSt3__118basic_stringstreamIcNS_11char_traitsIcEENS_9allocatorIcEEEE8_NS_13basic_ostreamIcS2_EE
-    -Wl,-unexported_symbol,__ZTAXtlN7WebCore3CSS5RangeELdfff0000000000000ELd7ff0000000000000EEE
-    "-Wl,-unexported_symbol,_$s*3Cxx*"
+    "LINKER:-unexported_symbol,__ZTISt9bad_alloc"
+    "LINKER:-unexported_symbol,__ZTISt9exception"
+    "LINKER:-unexported_symbol,__ZTSSt9bad_alloc"
+    "LINKER:-unexported_symbol,__ZTSSt9exception"
+    "LINKER:-unexported_symbol,__ZdlPvS_"
+    "LINKER:-unexported_symbol,__ZnwmPv"
+    "LINKER:-unexported_symbol,__Znwm"
+    "LINKER:-unexported_symbol,__ZTVNSt3__117bad_function_callE"
+    "LINKER:-unexported_symbol,__ZTCNSt3__118basic_stringstreamIcNS_11char_traitsIcEENS_9allocatorIcEEEE0_NS_13basic_istreamIcS2_EE"
+    "LINKER:-unexported_symbol,__ZTCNSt3__118basic_stringstreamIcNS_11char_traitsIcEENS_9allocatorIcEEEE0_NS_14basic_iostreamIcS2_EE"
+    "LINKER:-unexported_symbol,__ZTCNSt3__118basic_stringstreamIcNS_11char_traitsIcEENS_9allocatorIcEEEE16_NS_13basic_ostreamIcS2_EE"
+    "LINKER:-unexported_symbol,__ZTTNSt3__118basic_stringstreamIcNS_11char_traitsIcEENS_9allocatorIcEEEE"
+    "LINKER:-unexported_symbol,__ZTVNSt3__115basic_stringbufIcNS_11char_traitsIcEENS_9allocatorIcEEEE"
+    "LINKER:-unexported_symbol,__ZTVNSt3__118basic_stringstreamIcNS_11char_traitsIcEENS_9allocatorIcEEEE"
+    "LINKER:-unexported_symbol,__ZTCNSt3__118basic_stringstreamIcNS_11char_traitsIcEENS_9allocatorIcEEEE8_NS_13basic_ostreamIcS2_EE"
+    "LINKER:-unexported_symbol,__ZTAXtlN7WebCore3CSS5RangeELdfff0000000000000ELd7ff0000000000000EEE"
+    "LINKER:-unexported_symbol,_$s*3Cxx*"
 )
 
 set(WebKit_OUTPUT_NAME WebKit)
@@ -972,6 +977,12 @@ file(WRITE "${WebKit_CMAKE_MODULEMAP_DIR}/module.modulemap"
     module WKTextEffectManager {
         requires objc
         header \"${WEBKIT_DIR}/UIProcess/Cocoa/WKTextEffectManager.h\"
+        export *
+    }
+
+    module WKBackForwardListItemInternal {
+        requires objc
+        header \"${WEBKIT_DIR}/UIProcess/API/Cocoa/WKBackForwardListItemInternal.h\"
         export *
     }
 
@@ -1606,22 +1617,22 @@ file(WRITE "${CMAKE_BINARY_DIR}/WebKit/Modules/WebKit.swiftcrossimport/SwiftUI.s
 "---\nversion: 1\nmodules:\n- name: _WebKit_SwiftUI\n")
 
 target_link_options(WebKit PRIVATE
-    "SHELL:-weak_framework BrowserEngineKit"
-    "SHELL:-weak_framework CoreML"
-    "SHELL:-weak_framework CorePrediction"
-    "SHELL:-weak_framework NaturalLanguage"
-    -Wl,-sectcreate,__TEXT,__info_plist,${CMAKE_CURRENT_BINARY_DIR}/WebKit-Info.plist
+    "LINKER:-weak_framework,BrowserEngineKit"
+    "LINKER:-weak_framework,CoreML"
+    "LINKER:-weak_framework,CorePrediction"
+    "LINKER:-weak_framework,NaturalLanguage"
+    "LINKER:-sectcreate,__TEXT,__info_plist,${CMAKE_CURRENT_BINARY_DIR}/WebKit-Info.plist"
 )
 
 if (CMAKE_OSX_SYSROOT MATCHES "[Ss]imulator")
-    target_link_options(WebKit PRIVATE "SHELL:-L${CMAKE_OSX_SYSROOT}/usr/local/lib/dyld" "SHELL:-Wl,-hidden-lsandbox-static")
+    target_link_options(WebKit PRIVATE "SHELL:-L${CMAKE_OSX_SYSROOT}/usr/local/lib/dyld" "LINKER:-hidden-lsandbox-static")
 else ()
     target_link_options(WebKit PRIVATE -lsandbox)
 endif ()
 
 add_dependencies(WebKit WebKitLegacy)
 target_link_options(WebKit PRIVATE
-    "-Wl,-reexport_library,$<TARGET_LINKER_FILE:WebKitLegacy>"
+    "LINKER:-reexport_library,$<TARGET_LINKER_FILE:WebKitLegacy>"
 )
 
 set(_wk_framework_dir ${CMAKE_LIBRARY_OUTPUT_DIRECTORY}/WebKit.framework)
@@ -1775,17 +1786,17 @@ with open(sys.argv[2], 'wb') as f:
         execute_process(COMMAND plutil -insert DTPlatformName -string "${WEBKIT_PLATFORM_NAME}" ${_service_dir}/Info.plist)
 
         target_link_options(${_target} PRIVATE
-            -Wl,-rpath,@executable_path/..
-            -Wl,-dyld_env,DYLD_FRAMEWORK_PATH=@executable_path/..
-            -Wl,-dyld_env,DYLD_LIBRARY_PATH=@executable_path/..
+            "LINKER:-rpath,@executable_path/.."
+            "LINKER:-dyld_env,DYLD_FRAMEWORK_PATH=@executable_path/.."
+            "LINKER:-dyld_env,DYLD_LIBRARY_PATH=@executable_path/.."
         )
 
         if (_is_simulator)
             set(_xpc_der "${CMAKE_CURRENT_BINARY_DIR}/${_bundle_identifier}.entitlements.der")
             WEBKIT_GENERATE_DER_ENTITLEMENTS(${_default_sim_entitlements} ${_xpc_der})
             target_link_options(${_target} PRIVATE
-                -Wl,-sectcreate,__TEXT,__entitlements,${_default_sim_entitlements}
-                -Wl,-sectcreate,__TEXT,__ents_der,${_xpc_der})
+                "LINKER:-sectcreate,__TEXT,__entitlements,${_default_sim_entitlements}"
+                "LINKER:-sectcreate,__TEXT,__ents_der,${_xpc_der}")
         endif ()
 
         target_link_libraries(${_target} PRIVATE
@@ -1894,6 +1905,15 @@ with open(sys.argv[2], 'wb') as f:
             ${WEBKIT_DIR}/Resources/TextExtractionFilter.mlmodel
             ${CMAKE_LIBRARY_OUTPUT_DIRECTORY}/WebKit.framework/TextExtractionFilter.mlmodel
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            ${WEBKIT_DIR}/WebKitSwift/RealityKit/studio_lighting_objectmode_v3.reibl
+            ${CMAKE_LIBRARY_OUTPUT_DIRECTORY}/WebKit.framework/studio_lighting_objectmode_v3.reibl
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            ${WEBKIT_DIR}/WebKitSwift/RealityKit/studio_lighting_objectmode_v3_diffmap.ktx
+            ${CMAKE_LIBRARY_OUTPUT_DIRECTORY}/WebKit.framework/studio_lighting_objectmode_v3_diffmap.ktx
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            ${WEBKIT_DIR}/WebKitSwift/RealityKit/studio_lighting_objectmode_v3_specmap.ktx
+            ${CMAKE_LIBRARY_OUTPUT_DIRECTORY}/WebKit.framework/studio_lighting_objectmode_v3_specmap.ktx
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
             ${_wk_assets_staging}/Assets.car
             ${CMAKE_LIBRARY_OUTPUT_DIRECTORY}/WebKit.framework/Assets.car
         COMMAND ${CMAKE_COMMAND} -E rm -rf
@@ -1964,17 +1984,17 @@ with open(sys.argv[2], 'wb') as f:
         )
 
         target_link_options(${_name} PRIVATE
-            -Wl,-rpath,@loader_path/../../Frameworks
-            -Wl,-rpath,@loader_path/../..
-            -Wl,-e,_NSExtensionMain
+            "LINKER:-rpath,@loader_path/../../Frameworks"
+            "LINKER:-rpath,@loader_path/../.."
+            "LINKER:-e,_NSExtensionMain"
         )
 
         # Simulator: embed only. Device: embed and pass to codesign.
         set(_ext_der "${CMAKE_CURRENT_BINARY_DIR}/${_name}.entitlements.der")
         WEBKIT_GENERATE_DER_ENTITLEMENTS(${_entitlements} ${_ext_der})
         target_link_options(${_name} PRIVATE
-            -Wl,-sectcreate,__TEXT,__entitlements,${_entitlements}
-            -Wl,-sectcreate,__TEXT,__ents_der,${_ext_der})
+            "LINKER:-sectcreate,__TEXT,__entitlements,${_entitlements}"
+            "LINKER:-sectcreate,__TEXT,__ents_der,${_ext_der}")
 
         if (_is_simulator)
             add_custom_command(TARGET ${_name} POST_BUILD
@@ -2139,6 +2159,7 @@ target_compile_options(WebKitSwift PRIVATE
     "$<$<COMPILE_LANGUAGE:Swift>:-DHAVE_MARKETPLACE_KIT>"
     "$<$<COMPILE_LANGUAGE:Swift>:-DHAVE_CREDENTIAL_UPDATE_API>"
     "$<$<COMPILE_LANGUAGE:Swift>:SHELL:-Xfrontend -disable-cross-import-overlays>"
+    "$<$<COMPILE_LANGUAGE:Swift>:SHELL:@${CMAKE_CURRENT_BINARY_DIR}/WebKit.platform-swift-args.resp>"
     "$<$<COMPILE_LANGUAGE:Swift>:SHELL:@${_swift_tba_resp}>"
     "$<$<COMPILE_LANGUAGE:Swift>:-I${WEBKIT_DIR}/Platform/spi/Cocoa>"
     "$<$<COMPILE_LANGUAGE:Swift>:-I${WEBKIT_DIR}/Platform/spi/Cocoa/Modules>"
@@ -2184,6 +2205,7 @@ add_library(_WebKit_SwiftUI SHARED
     ${_swiftui_dir}/API/WebPage+SwiftUI.swift
     ${_swiftui_dir}/API/WebPageNavigationAction+SwiftUI.swift
     ${_swiftui_dir}/API/WebView.swift
+    ${_swiftui_dir}/API/WebView+ViewportConfiguration.swift
     ${_swiftui_dir}/Implementation/CocoaWebViewAdapter.swift
     ${_swiftui_dir}/Implementation/EnvironmentValues+Extras.swift
     ${_swiftui_dir}/Implementation/Foundation+Extras.swift
@@ -2201,13 +2223,11 @@ endif ()
 
 if (WebKit_SwiftUI_ADDITIONS_SOURCES)
     target_sources(_WebKit_SwiftUI PRIVATE ${WebKit_SwiftUI_ADDITIONS_SOURCES})
-    # Share WebKit's platform-swift-args.resp so the overlay's #if
-    # conditionals (e.g. ENABLE_WEBVIEW_ADDITIONAL_SETUP) match the main
-    # module. Re-fires propagate via add_dependencies(_WebKit_SwiftUI WebKit).
-    target_compile_options(_WebKit_SwiftUI PRIVATE
-        "$<$<COMPILE_LANGUAGE:Swift>:SHELL:@${CMAKE_CURRENT_BINARY_DIR}/WebKit.platform-swift-args.resp>"
-    )
 endif ()
+
+target_compile_options(_WebKit_SwiftUI PRIVATE
+    "$<$<COMPILE_LANGUAGE:Swift>:SHELL:@${CMAKE_CURRENT_BINARY_DIR}/WebKit.platform-swift-args.resp>"
+)
 
 set_target_properties(_WebKit_SwiftUI PROPERTIES
     OUTPUT_NAME _WebKit_SwiftUI
@@ -2432,16 +2452,16 @@ foreach (_header IN LISTS WebKit_PUBLIC_FRAMEWORK_HEADERS)
     endif ()
 endforeach ()
 
-# -Wl,-u forces a symbol reference so -dead_strip_dylibs won't prune the weak framework.
+# LINKER:-u forces a symbol reference so -dead_strip_dylibs won't prune the weak framework.
 target_link_options(WebKit PRIVATE
     -lsandbox
     -F${CMAKE_BINARY_DIR}
-    -weak_framework WebInspectorUI
-    -Wl,-u,_WebInspectorUIFrameworkLoad
-    "SHELL:-weak_framework CoreML"
-    "SHELL:-weak_framework NaturalLanguage"
+    "LINKER:-weak_framework,WebInspectorUI"
+    "LINKER:-u,_WebInspectorUIFrameworkLoad"
+    "LINKER:-weak_framework,CoreML"
+    "LINKER:-weak_framework,NaturalLanguage"
     # for bincompat, cf. rdar://117360317
-    -Wl,-reexport-lobjc
+    "LINKER:-reexport-lobjc"
 )
 add_dependencies(WebKit WebInspectorUIFramework)
 
@@ -2506,6 +2526,10 @@ add_custom_target(WebKit_CopyModules ALL DEPENDS
         "${_wk_modules_dir}/module.modulemap"
         "${_wk_modules_dir}/module.private.modulemap")
 list(APPEND WebKit_DEPENDENCIES WebKit_CopyModules)
+
+# The staging command above depends on WebKit, so this target must not be added
+# to WebKit_DEPENDENCIES; ALL is what gets it built.
+add_custom_target(WebKit_StageSwiftModuleMac ALL DEPENDS ${_wk_swiftmodule_outputs})
 
 add_custom_command(
     OUTPUT "${_wk_modules_dir}/WebKit.swiftcrossimport/SwiftUI.swiftoverlay"

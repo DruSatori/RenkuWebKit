@@ -987,6 +987,7 @@ void run(const TestConfig* config)
     RUN(testCheckSelect());
     RUN(testCheckSelectCheckSelect());
     RUN(testCheckSelectAndCSE());
+    RUN(testCheckSelectAndDeadCheckCSE());
     RUN_BINARY(testPowDoubleByIntegerLoop, floatingPointOperands<double>(), int64Operands());
 
     RUN(testTruncOrHigh());
@@ -1153,6 +1154,8 @@ void run(const TestConfig* config)
     RUN(testLICMControlDependent());
     RUN(testLICMControlDependentNotBackwardsDominant());
     RUN(testLICMControlDependentSideExits());
+    RUN(testLICMControlDependentSideExitInPredecessor());
+    RUN(testLICMControlDependentSideExitInEarlierIteration());
     RUN(testLICMReadsPinnedWritesPinned());
     RUN(testLICMReadsWritesDifferentHeaps());
     RUN(testLICMReadsWritesOverlappingHeaps());
@@ -1188,6 +1191,7 @@ void run(const TestConfig* config)
     RUN(testLoopWithMultipleHeaderEdges());
 
     RUN(testInfiniteLoopDoesntCauseBadHoisting());
+    RUN(testBackwardsDominatorsWithMultipleBackEdges());
 
     RUN(testFloatMaxMin());
     RUN(testDoubleMaxMin());

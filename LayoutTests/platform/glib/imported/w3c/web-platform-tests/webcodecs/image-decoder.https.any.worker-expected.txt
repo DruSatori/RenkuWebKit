@@ -3,21 +3,21 @@ Harness Error (TIMEOUT), message = null
 
 PASS Test JPEG image decoding.
 PASS Test JPEG w/ EXIF orientation top-left.
-FAIL Test JPEG w/ EXIF orientation top-right. assert_equals: top left corner expected "Red" but got "Yellow"
-FAIL Test JPEG w/ EXIF orientation bottom-right. assert_equals: top left corner expected "Green" but got "Yellow"
-FAIL Test JPEG w/ EXIF orientation bottom-left. assert_equals: top left corner expected "Blue" but got "Yellow"
-FAIL Test JPEG w/ EXIF orientation left-top. assert_equals: expected 240 but got 320
-FAIL Test JPEG w/ EXIF orientation right-top. assert_equals: expected 240 but got 320
-FAIL Test JPEG w/ EXIF orientation right-bottom. assert_equals: expected 240 but got 320
-FAIL Test JPEG w/ EXIF orientation left-bottom. assert_equals: expected 240 but got 320
+PASS Test JPEG w/ EXIF orientation top-right.
+PASS Test JPEG w/ EXIF orientation bottom-right.
+PASS Test JPEG w/ EXIF orientation bottom-left.
+PASS Test JPEG w/ EXIF orientation left-top.
+PASS Test JPEG w/ EXIF orientation right-top.
+PASS Test JPEG w/ EXIF orientation right-bottom.
+PASS Test JPEG w/ EXIF orientation left-bottom.
 PASS Test 4:2:0 JPEG w/ EXIF orientation top-left.
-FAIL Test 4:2:0 JPEG w/ EXIF orientation top-right. assert_equals: top left corner expected "Red" but got "Yellow"
-FAIL Test 4:2:0 JPEG w/ EXIF orientation bottom-right. assert_equals: top left corner expected "Green" but got "Yellow"
-FAIL Test 4:2:0 JPEG w/ EXIF orientation bottom-left. assert_equals: top left corner expected "Blue" but got "Yellow"
-FAIL Test 4:2:0 JPEG w/ EXIF orientation left-top. assert_equals: expected 240 but got 320
-FAIL Test 4:2:0 JPEG w/ EXIF orientation right-top. assert_equals: expected 240 but got 320
-FAIL Test 4:2:0 JPEG w/ EXIF orientation right-bottom. assert_equals: expected 240 but got 320
-FAIL Test 4:2:0 JPEG w/ EXIF orientation left-bottom. assert_equals: expected 240 but got 320
+PASS Test 4:2:0 JPEG w/ EXIF orientation top-right.
+PASS Test 4:2:0 JPEG w/ EXIF orientation bottom-right.
+PASS Test 4:2:0 JPEG w/ EXIF orientation bottom-left.
+PASS Test 4:2:0 JPEG w/ EXIF orientation left-top.
+PASS Test 4:2:0 JPEG w/ EXIF orientation right-top.
+PASS Test 4:2:0 JPEG w/ EXIF orientation right-bottom.
+PASS Test 4:2:0 JPEG w/ EXIF orientation left-bottom.
 PASS Test PNG image decoding.
 PASS Test AVIF image decoding.
 PASS Test high bit depth HDR AVIF image decoding.
@@ -30,8 +30,8 @@ FAIL Test AVIF image YUV 4:2:0 decoding. assert_equals: expected "I420" but got 
 FAIL Test AVIF image YUV 4:2:2 decoding. assert_equals: expected "I422" but got "BGRA"
 FAIL Test AVIF image YUV 4:4:4 decoding. assert_equals: expected "I444" but got "BGRA"
 FAIL Test WEBP image YUV 4:2:0 decoding. assert_equals: expected "I420" but got "BGRA"
-FAIL Test invalid mime type rejects decode() requests assert_unreached: Should have rejected: undefined Reached unreachable code
-FAIL Test invalid mime type rejects decodeMetadata() requests assert_unreached: Should have rejected: undefined Reached unreachable code
+PASS Test invalid mime type rejects decode() requests
+PASS Test invalid mime type rejects decodeMetadata() requests
 FAIL Test out of range index returns RangeError assert_unreached: Should have rejected: undefined Reached unreachable code
 FAIL Test decoding a partial ArrayBuffer results in EncodingError promise_rejects_dom: function "function() { throw e; }" threw object "DataError: Decoding error" that is not a DOMException EncodingError: property "name" is equal to "DataError", expected "EncodingError"
 PASS Test completed property on fully buffered decode

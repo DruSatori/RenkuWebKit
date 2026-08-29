@@ -68,7 +68,8 @@ public:
     void unlinkOrUpgradeImpl(VM&, CodeBlock* oldCodeBlock, CodeBlock* newCodeBlock);
     void relink(VM&, JSFunction*);
 
-    void visitWeak(VM&);
+    void clear();
+    void reconcileWeakReferencesAtGCEnd(VM&);
 
 private:
     CodeBlock* m_codeBlock { nullptr };
@@ -109,10 +110,16 @@ public:
         return result;
     }
 
+    void clear()
+    {
+        for (auto& entry : m_entries)
+            entry.clear();
+    }
+
     void reconcileWeakReferencesAtGCEnd(VM& vm)
     {
         for (auto& entry : m_entries)
-            entry.visitWeak(vm);
+            entry.reconcileWeakReferencesAtGCEnd(vm);
     }
 
 private:

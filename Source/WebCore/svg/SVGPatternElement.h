@@ -39,7 +39,8 @@ class SVGPatternElement final : public SVGElement, public SVGFitToViewBox, publi
 public:
     static Ref<SVGPatternElement> create(const QualifiedName&, Document&);
 
-    void collectPatternAttributes(PatternAttributes&) const;
+    bool collectPatternAttributes(PatternAttributes&);
+    void collectOwnPatternAttributes(PatternAttributes&) const;
 
     AffineTransform localCoordinateSpaceTransform(CTMScope) const final;
 
@@ -69,6 +70,8 @@ private:
     void childrenChanged(const ChildChange&) final;
 
     RenderPtr<RenderElement> createElementRenderer(Style::ComputedStyle&&, const RenderTreePosition&) final;
+
+    bool hasPatternTransformAttribute() const;
 
     bool isValid() const final { return SVGTests::isValid(); }
     bool needsPendingResourceHandling() const final { return false; }

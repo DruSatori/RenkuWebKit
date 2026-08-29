@@ -103,6 +103,7 @@ BEGIN {
        &debugWebKitTestRunner
        &determineCurrentSVNRevision
        &determineCrossTarget
+       &determineDefaultCompiler
        &determineXcodeSDK
        &enableLastBuiltTiebreaker
        &executableProductDir
@@ -290,6 +291,7 @@ my $shouldNotUseNinja;
 my $xcodeVersion;
 my $configuredXcodeWorkspace;
 my $crossTarget;
+my $defaultCompilerDetermined;
 
 my $unknownPortProhibited = 0;
 my @originalArgv = @ARGV;
@@ -567,7 +569,11 @@ sub determineArchitecture
         }
     }
 
-    if (isCMakeBuild()) {
+    # Apple Cocoa already resolved the architecture above, and it is the one the
+    # CMake presets build (CMAKE_OSX_ARCHITECTURES=arm64e); cmake --system-information
+    # reports CMAKE_SYSTEM_PROCESSOR, which is arm64, and probing it costs a full
+    # compiler run on every invocation.
+    if (isCMakeBuild() && !isAppleCocoaWebKit()) {
         if (isCrossCompilation()) {
             my $compiler = "gcc";
             $compiler = $ENV{'CC'} if (defined($ENV{'CC'}));
@@ -870,6 +876,7 @@ sub argumentsForConfiguration()
     push(@args, '--visionos-simulator') if (defined $xcodeSDKPlatformName && $xcodeSDKPlatformName eq 'xrsimulator');
     push(@args, '--maccatalyst') if (defined $xcodeSDKPlatformName && $xcodeSDKPlatformName eq 'maccatalyst');
     push(@args, '--32-bit') if ($architecture eq "x86");
+    push(@args, '--cmake') if (isAppleCocoaWebKit() && isCMakeBuild());
     push(@args, '--gtk') if isGtk();
     push(@args, '--haiku') if isHaiku();
     push(@args, '--wpe') if isWPE();
@@ -1185,6 +1192,19 @@ sub usesPerConfigurationBuildDirectory
     return (defined $ENV{"WEBKIT_OUTPUTDIR"});
 }
 
+# The directory Xcode builds into, whether or not this invocation selected the
+# CMake tree. Products only Xcode knows how to build (Safari and the frameworks
+# above WebKit) live here even when WebKit itself came from cmake-mac.
+sub xcodeConfigurationProductDir
+{
+    determineBaseProductDir();
+    determineConfiguration();
+    return $baseProductDir if usesPerConfigurationBuildDirectory();
+    my $dir = File::Spec->catdir($baseProductDir, $configuration);
+    $dir .= "-" . xcodeSDKPlatformName() if isEmbeddedWebKit() || isMacCatalystWebKit();
+    return $dir;
+}
+
 sub determineConfigurationProductDir
 {
     return if defined $configurationProductDir;
@@ -1192,23 +1212,19 @@ sub determineConfigurationProductDir
     determineConfiguration();
     if (isWin() || isPlayStation() || (isJSCOnly() && isWindows())) {
         $configurationProductDir = File::Spec->catdir($baseProductDir, $configuration);
+    } elsif (usesPerConfigurationBuildDirectory()) {
+        $configurationProductDir = "$baseProductDir";
+    } elsif (isGtk() or isWPE() or isJSCOnly() or shouldBuildForCrossTarget() or inCrossTargetEnvironment()) {
+        $configurationProductDir = "$baseProductDir/$portName/$configuration";
+    } elsif (isAppleCocoaWebKit() && isCMakeBuild()) {
+        # Sanitizer presets build into a dedicated dir, e.g. cmake-mac/ASan.
+        my $cmakeConfiguration = $configuration;
+        $cmakeConfiguration = "ASan" if asanIsEnabled();
+        $cmakeConfiguration = "TSan" if tsanIsEnabled();
+        $configurationProductDir = "$baseProductDir/cmake-mac/$cmakeConfiguration";
+        $configurationProductDir .= "-" . xcodeSDKPlatformName() if isEmbeddedWebKit() || isMacCatalystWebKit();
     } else {
-        if (usesPerConfigurationBuildDirectory()) {
-            $configurationProductDir = "$baseProductDir";
-        } else {
-            if (isGtk() or isWPE() or isJSCOnly() or shouldBuildForCrossTarget() or inCrossTargetEnvironment()) {
-                $configurationProductDir = "$baseProductDir/$portName/$configuration";
-            } elsif (isAppleCocoaWebKit() && isCMakeBuild()) {
-                # Sanitizer presets build into a dedicated dir, e.g. cmake-mac/ASan.
-                my $cmakeConfiguration = $configuration;
-                $cmakeConfiguration = "ASan" if asanIsEnabled();
-                $cmakeConfiguration = "TSan" if tsanIsEnabled();
-                $configurationProductDir = "$baseProductDir/cmake-mac/$cmakeConfiguration";
-            } else {
-                $configurationProductDir = "$baseProductDir/$configuration";
-            }
-            $configurationProductDir .= "-" . xcodeSDKPlatformName() if isEmbeddedWebKit() || isMacCatalystWebKit();
-        }
+        $configurationProductDir = xcodeConfigurationProductDir();
     }
 }
 
@@ -1597,6 +1613,11 @@ sub safariPath
         # Use Safari.app in product directory if present (good for Safari development team).
         if (-d "$configurationProductDir/Safari.app") {
             $safariBundle = "$configurationProductDir/Safari.app";
+        } else {
+            # Safari is built by Xcode, so with --cmake the product directory holds
+            # no Safari.app. Fall back to the Xcode tree before the installed Safari.
+            my $xcodeProductDir = xcodeConfigurationProductDir();
+            $safariBundle = "$xcodeProductDir/Safari.app" if -d "$xcodeProductDir/Safari.app";
         }
     }
 
@@ -2692,6 +2713,57 @@ sub cmakeCachePath()
     return File::Spec->catdir(productDir(), "CMakeCache.txt");
 }
 
+# The GTK and WPE ports, and JSCOnly on Linux, are built with Clang by default. The
+# compiler is selected by exporting CC and CXX (instead of passing -DCMAKE_C_COMPILER)
+# because shouldRemoveCMakeCache() below tracks those variables, so switching compilers
+# forces a reconfiguration of the build directory. For that to work this has to be
+# called before removeCMakeCache().
+sub determineDefaultCompiler(@)
+{
+    my (@cmakeArgs) = @_;
+
+    return if defined($defaultCompilerDetermined);
+    $defaultCompilerDetermined = 1;
+
+    return unless (isGtk() || isWPE() || (isJSCOnly() && isLinux()));
+
+    # A toolchain configured by the user always wins over the default.
+    return if (defined($ENV{'CC'}) || defined($ENV{'CXX'}));
+
+    # The arguments from BUILD_WEBKIT_ARGS are not always in @ARGV yet, because this can be
+    # called before build-webkit appends them (that is the case for cross-target builds).
+    my @extraArgs = ();
+    @extraArgs = parse_line('\s+', 0, $ENV{'BUILD_WEBKIT_ARGS'}) if ($ENV{'BUILD_WEBKIT_ARGS'});
+    return if (grep { /-DCMAKE_(?:(?:C|CXX)_COMPILER|TOOLCHAIN_FILE)(?:[:=]|$)/ } (@cmakeArgs, @originalArgv, @extraArgs));
+
+    # The cross-target builds use a toolchain generated by cross-toolchain-helper, and the
+    # environment setup script that it generates checks CC and CXX to decide between the
+    # cross-compiled Clang and the cross-compiled GCC (it overwrites both variables with
+    # the full path and flags of the compiler from the toolchain). So set them here as a
+    # hint for that script, without checking for Clang in the PATH, because the compiler
+    # used is the one from the toolchain rather than the one from the host.
+    if (shouldBuildForCrossTarget()) {
+        $ENV{'CC'} = "clang";
+        $ENV{'CXX'} = "clang++";
+        print "Building with the Clang from the cross-toolchain.\n";
+        return;
+    }
+
+    # Any other cross-build gets its compiler from the toolchain.
+    return if (inCrossTargetEnvironment() || isCrossCompilation());
+
+    my @missing = grep { !commandExists($_) } ("clang", "clang++");
+    if (@missing) {
+        print STDERR "WARNING: " . join(" and ", @missing) . " not found in PATH: building with the "
+                   . "default system compiler instead of Clang.\n";
+        return;
+    }
+
+    $ENV{'CC'} = "clang";
+    $ENV{'CXX'} = "clang++";
+    print "Building by default with Clang (set CC and CXX to use another compiler).\n";
+}
+
 sub shouldRemoveCMakeCache(@)
 {
     # For this check, ignore all arguments that do not begin with a dash. These
@@ -3030,6 +3102,7 @@ sub buildCMakeProjectOrExit($$$@)
 
     exit(exitStatus(cleanCMakeGeneratedProject())) if $clean;
 
+    determineDefaultCompiler(@cmakeArgs);
     my $wrapper = wrapperPrefixIfNeeded();
     my $jhbuildPrefix = jhbuildWrapperPrefix();
     if (defined($wrapper) && defined($jhbuildPrefix) && $wrapper == $jhbuildPrefix) {
@@ -3228,6 +3301,8 @@ Usage: @{[basename($0)]} [options] <application-path>
   --help                            Show this help message
   --no-saved-state                  Launch the application without state restoration
   --debug|release                   build configuration
+  --cmake                           Use the CMake build
+  --xcode                           Use the Xcode build
 
 Options specific to macOS:
   -g|--guard-malloc                 Enable Guard Malloc
@@ -3265,7 +3340,7 @@ sub argumentsForRunAndDebugMacWebKitApp()
     return @args;
 }
 
-sub setupMacWebKitEnvironment($)
+sub prependMacWebKitDyldPaths($)
 {
     my ($dyldFrameworkPath) = @_;
 
@@ -3275,6 +3350,13 @@ sub setupMacWebKitEnvironment($)
     prependToEnvironmentVariableList("__XPC_DYLD_FRAMEWORK_PATH", $dyldFrameworkPath);
     prependToEnvironmentVariableList("DYLD_LIBRARY_PATH", $dyldFrameworkPath);
     prependToEnvironmentVariableList("__XPC_DYLD_LIBRARY_PATH", $dyldFrameworkPath);
+}
+
+sub setupMacWebKitEnvironment
+{
+    # Prepended in reverse so the first path given ends up searched first.
+    prependMacWebKitDyldPaths($_) for reverse @_;
+
     $ENV{WEBKIT_UNSET_DYLD_FRAMEWORK_PATH} = "YES";
 
     setUpGuardMallocIfNeeded();
@@ -3629,14 +3711,29 @@ sub commandLineArgumentsForRestrictedEnvironmentVariables($)
     return map { ($prefix, "$_=$ENV{$_}") } grep { /^DYLD_/ } keys %ENV;
 }
 
+sub dyldFrameworkPathsForMacWebKitApp($)
+{
+    my ($appPath) = @_;
+    my @paths = (productDir());
+
+    # An app taken from the Xcode tree while WebKit came from cmake-mac needs both:
+    # WebKit and friends from the CMake tree, everything above WebKit (SafariShared,
+    # SafariSharedUI, ...) from the Xcode one. Listed second so the CMake tree wins
+    # for the frameworks both trees provide.
+    my $xcodeProductDir = xcodeConfigurationProductDir();
+    push(@paths, $xcodeProductDir) if $xcodeProductDir ne $paths[0] && index($appPath, "$xcodeProductDir/") == 0;
+
+    return @paths;
+}
+
 sub runMacWebKitApp($;$$)
 {
     my ($appPath, $useOpenCommand, $openDocumentPath) = @_;
-    my $productDir = productDir();
-    print "Starting @{[basename($appPath)]} with DYLD_FRAMEWORK_PATH set to point to built WebKit in $productDir.\n";
+    my @frameworkPaths = dyldFrameworkPathsForMacWebKitApp($appPath);
+    print "Starting @{[basename($appPath)]} with DYLD_FRAMEWORK_PATH set to point to built WebKit in @{[join(', ', @frameworkPaths)]}.\n";
 
     local %ENV = %ENV;
-    setupMacWebKitEnvironment($productDir);
+    setupMacWebKitEnvironment(@frameworkPaths);
 
     if (defined($useOpenCommand) && $useOpenCommand == USE_OPEN_COMMAND) {
         my $appPathForOpen = $appPath;
@@ -3677,11 +3774,11 @@ sub execMacWebKitAppForDebugging($)
     chomp $debuggerPath;
     die "Can't find the lldb executable.\n" unless -x $debuggerPath;
 
-    my $productDir = productDir();
-    setupMacWebKitEnvironment($productDir);
+    my @frameworkPaths = dyldFrameworkPathsForMacWebKitApp($appPath);
+    setupMacWebKitEnvironment(@frameworkPaths);
 
     my @architectureFlags = ($architectureSwitch, architecture());
-    print "Starting @{[basename($appPath)]} under lldb with DYLD_FRAMEWORK_PATH set to point to built WebKit in $productDir.\n";
+    print "Starting @{[basename($appPath)]} under lldb with DYLD_FRAMEWORK_PATH set to point to built WebKit in @{[join(', ', @frameworkPaths)]}.\n";
     exec { $debuggerPath } $debuggerPath, @architectureFlags, $argumentsSeparator, $appPath, argumentsForRunAndDebugMacWebKitApp() or die;
 }
 

@@ -123,6 +123,7 @@ public:
     bool isOffsetRotateValue() const { return m_classType == ClassType::OffsetRotate; }
     bool isPaintImageValue() const { return m_classType == ClassType::PaintImage; }
     bool isPair() const { return m_classType == ClassType::ValuePair; }
+    bool isParamValue() const { return m_classType == ClassType::Param; }
     bool isPath() const { return m_classType == ClassType::Path; }
     bool isShorthandSubstitutionValue() const { return m_classType == ClassType::ShorthandSubstitution; }
     bool isPositionValue() const { return m_classType == ClassType::Position; }
@@ -251,6 +252,7 @@ protected:
         MaskBorderSource,
         MaskBorderWidth,
         OffsetRotate,
+        Param,
         Path,
         ShorthandSubstitution,
         Position,
@@ -308,11 +310,12 @@ protected:
 
     // CSSPrimitiveValue:
     uint8_t m_primitiveUnitType : 7 { 0 }; // CSSUnitType
-    mutable uint8_t m_hasCachedCSSText : 1 { false };
     uint8_t m_isImplicitInitialValue : 1 { false };
 
     // CSSValueList and CSSValuePair:
     ValueSeparator m_valueSeparator : ValueSeparatorBits { ValueSeparator::Space };
+
+    mutable uint8_t m_hasCachedCSSText { false };
 
 private:
     ClassType m_classType : ClassTypeBits;

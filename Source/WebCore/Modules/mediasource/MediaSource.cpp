@@ -160,6 +160,13 @@ private:
         return m_private;
     }
 
+    void monitorSourceBuffers() final
+    {
+        ensureWeakOnDispatcher([](MediaSource& parent) {
+            parent.monitorSourceBuffers();
+        });
+    }
+
     void failedToCreateRenderer(RendererType type)
     {
         ensureWeakOnDispatcher([type](MediaSource& parent) {
@@ -216,6 +223,10 @@ MediaSource::MediaSource(ScriptExecutionContext& context, MediaSourceInit&& opti
 MediaSource::~MediaSource()
 {
     ALWAYS_LOG(LOGIDENTIFIER);
+
+#if !RELEASE_LOG_DISABLED
+    m_logger->removeObserver(*this);
+#endif
 
     m_detachable = false;
 

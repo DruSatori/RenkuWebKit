@@ -33,6 +33,7 @@
 #import "ImageAnalysisUtilities.h"
 #import "InteractionInformationAtPosition.h"
 #import "InteractionInformationRequest.h"
+#import "NativeWebGestureEvent.h"
 #import "NativeWebWheelEvent.h"
 #import "PositionInformationManager.h"
 #import "RemoteLayerTreeDrawingAreaProxy.h"
@@ -86,9 +87,9 @@ static WebCore::FloatSize translationInView(NSPanGestureRecognizer *gesture, WKW
     return translation;
 }
 
-static WebKit::WebWheelEvent::Phase toWheelEventPhase(NSGestureRecognizerState state)
+static WebKit::WebEventPhase toWebEventPhase(NSGestureRecognizerState state)
 {
-    using enum WebKit::WebWheelEvent::Phase;
+    using enum WebKit::WebEventPhase;
     switch (state) {
     case NSGestureRecognizerStatePossible:
         return MayBegin;
@@ -193,7 +194,8 @@ static NSString *gestureLogDescription(NSGestureRecognizer *gesture)
     WeakObjCPtr<WKWebView> _view;
 
     RetainPtr<NSPanGestureRecognizer> _panGestureRecognizer;
-    RetainPtr<NSPressGestureRecognizer> _mouseTrackingGestureRecognizer;
+    std::array<RetainPtr<WKMouseTrackingGestureRecognizer>, WebKit::mouseTrackingGestureCount> _mouseTrackingGestureRecognizers;
+
     RetainPtr<NSPressGestureRecognizer> _singleClickGestureRecognizer;
     RetainPtr<NSClickGestureRecognizer> _doubleClickGestureRecognizer;
     RetainPtr<NSClickGestureRecognizer> _domDoubleClickGestureRecognizer;
@@ -217,6 +219,12 @@ static NSString *gestureLogDescription(NSGestureRecognizer *gesture)
     std::optional<WebKit::TransactionID> _layerTreeTransactionIdAtLastInteractionStart;
     Markable<WebKit::ClickIdentifier> _latestClickID;
 
+    // FIXME: Avoid bloat in WKAppKitGestureController by introducing a separate
+    // gesture delegate that exclusively manages the mouse tracking recognizers.
+    //
+    // See -mouseTrackingGestureRecognized: where this state is used to transition
+    // between tracking gestures when an active gesture's tracking conditions change.
+    WeakObjCPtr<WKMouseTrackingGestureRecognizer> _activeMouseTrackingGestureRecognizer;
     bool _mouseTrackingHasSentMouseDown;
     WebCore::FloatPoint _mouseTrackingStartLocationInWindow;
 
@@ -232,6 +240,17 @@ static NSString *gestureLogDescription(NSGestureRecognizer *gesture)
     std::unique_ptr<WebKit::PositionInformationManager> _positionInformationManager;
     std::unique_ptr<WebKit::WKFastScrollTracker> _fastScrollTracker;
     std::unique_ptr<WebKit::WKDirectionalScrollLockTracker> _directionalScrollLockTracker;
+
+    RetainPtr<NSMagnificationGestureRecognizer> _magnificationGestureRecognizer;
+#if ENABLE(MAC_GESTURE_EVENTS)
+    RetainPtr<NSRotationGestureRecognizer> _rotationGestureRecognizer;
+#endif
+
+    // FIXME: <webkit.org/b/321828> Avoid further bloating this class and instead manage state through a separate/independent entity.
+    // Magnification and rotation GRs report their values cumulatively over a gesture.
+    // These variables track the last reported value so that we can forward deltas.
+    double _lastCumulativeMagnification;
+    double _lastCumulativeRotation;
 }
 
 #if __has_include(<WebKitAdditions/WKAppKitGestureControllerAdditionsImpl.mm>)
@@ -292,7 +311,7 @@ static NSString *gestureLogDescription(NSGestureRecognizer *gesture)
 - (void)setUpGestureRecognizers
 {
     [self setUpPanGestureRecognizer];
-    [self setUpMouseTrackingGestureRecognizer];
+    [self setUpMouseTrackingGestureRecognizers];
     [self setUpSingleClickGestureRecognizer];
     [self setUpDoubleClickGestureRecognizer];
     [self setUpDOMDoubleClickGestureRecognizer];
@@ -305,14 +324,22 @@ static NSString *gestureLogDescription(NSGestureRecognizer *gesture)
 
     [self setUpImageAnalysisGestureRecognizer];
     [self setUpImageAnalysisDeferringGestureRecognizers];
+
+    [self setUpMagnificationGestureRecognizer];
+#if ENABLE(MAC_GESTURE_EVENTS)
+    [self setUpRotationGestureRecognizer];
+#endif
 }
 
-- (void)setUpMouseTrackingGestureRecognizer
+- (void)setUpMouseTrackingGestureRecognizers
 {
-    _mouseTrackingGestureRecognizer = adoptNS([[NSPressGestureRecognizer alloc] initWithTarget:self action:@selector(mouseTrackingGestureRecognized:)]);
-    [self configureForMouseTracking:_mouseTrackingGestureRecognizer.get()];
-    [_mouseTrackingGestureRecognizer setDelegate:self];
-    [_mouseTrackingGestureRecognizer setName:@"WKMouseTrackingGesture"];
+    for (auto index : std::views::iota(0uz, _mouseTrackingGestureRecognizers.size())) {
+        RetainPtr recognizer = adoptNS([[WKMouseTrackingGestureRecognizer alloc] initWithTarget:self action:@selector(mouseTrackingGestureRecognized:)]);
+        [self configureForMouseTracking:recognizer atIndex:index];
+        [recognizer setDelegate:self];
+        [recognizer setName:[self nameForMouseTrackingGesture:recognizer]];
+        _mouseTrackingGestureRecognizers[index] = WTF::move(recognizer);
+    }
 }
 
 - (void)setUpSingleClickGestureRecognizer
@@ -381,6 +408,26 @@ static NSString *gestureLogDescription(NSGestureRecognizer *gesture)
     _imageAnalysisDragAndContextMenuDeferringGestureRecognizer = [self makeImageAnalysisDeferringGestureRecognizerWithName:@"WKImageAnalysisDragAndContextMenuDeferringGesture"];
 }
 
+- (void)setUpMagnificationGestureRecognizer
+{
+    _magnificationGestureRecognizer = adoptNS([[NSMagnificationGestureRecognizer alloc] initWithTarget:self action:@selector(magnificationGestureRecognized:)]);
+    [self configureForMagnification:_magnificationGestureRecognizer];
+    [_magnificationGestureRecognizer setDelegate:self];
+    [_magnificationGestureRecognizer setName:@"WKMagnificationGesture"];
+}
+
+#if ENABLE(MAC_GESTURE_EVENTS)
+
+- (void)setUpRotationGestureRecognizer
+{
+    _rotationGestureRecognizer = adoptNS([[NSRotationGestureRecognizer alloc] initWithTarget:self action:@selector(rotationGestureRecognized:)]);
+    [self configureForRotation:_rotationGestureRecognizer];
+    [_rotationGestureRecognizer setDelegate:self];
+    [_rotationGestureRecognizer setName:@"WKRotationGesture"];
+}
+
+#endif
+
 - (void)addGesturesToWebView
 {
     RetainPtr webView = _view.get();
@@ -388,7 +435,8 @@ static NSString *gestureLogDescription(NSGestureRecognizer *gesture)
         return;
 
     [webView addGestureRecognizer:_panGestureRecognizer.get()];
-    [webView addGestureRecognizer:_mouseTrackingGestureRecognizer.get()];
+    for (RetainPtr recognizer : _mouseTrackingGestureRecognizers)
+        [webView addGestureRecognizer:recognizer.get()];
     [webView addGestureRecognizer:_singleClickGestureRecognizer.get()];
     [webView addGestureRecognizer:_doubleClickGestureRecognizer.get()];
     [webView addGestureRecognizer:_domDoubleClickGestureRecognizer.get()];
@@ -402,20 +450,36 @@ static NSString *gestureLogDescription(NSGestureRecognizer *gesture)
     [webView addGestureRecognizer:_imageAnalysisGestureRecognizer.get()];
     [webView addGestureRecognizer:_imageAnalysisTextSelectionDeferringGestureRecognizer.get()];
     [webView addGestureRecognizer:_imageAnalysisDragAndContextMenuDeferringGestureRecognizer.get()];
+
+    [webView addGestureRecognizer:_magnificationGestureRecognizer];
+#if ENABLE(MAC_GESTURE_EVENTS)
+    [webView addGestureRecognizer:_rotationGestureRecognizer];
+#endif
 }
 
 - (void)enableGesturesIfNeeded
 {
     [self enableGestureIfNeeded:_panGestureRecognizer.get()];
-    [self enableGestureIfNeeded:_mouseTrackingGestureRecognizer.get()];
+    for (RetainPtr recognizer : _mouseTrackingGestureRecognizers)
+        [self enableGestureIfNeeded:recognizer.get()];
     [self enableGestureIfNeeded:_singleClickGestureRecognizer.get()];
     [self enableGestureIfNeeded:_doubleClickGestureRecognizer.get()];
     [self enableGestureIfNeeded:_domDoubleClickGestureRecognizer.get()];
     [self enableGestureIfNeeded:_secondaryClickGestureRecognizer.get()];
     [self enableGestureIfNeeded:_dragPressGestureRecognizer.get()];
     [self enableGestureIfNeeded:_imageAnalysisGestureRecognizer.get()];
+    [self enableGestureIfNeeded:_magnificationGestureRecognizer];
+#if ENABLE(MAC_GESTURE_EVENTS)
+    [self enableGestureIfNeeded:_rotationGestureRecognizer];
+#endif
 
     // The deferring gesture recognizers are intentionally not enabled.
+}
+
+- (void)preferencesDidChange
+{
+    [self enableGesturesIfNeeded];
+    [self configureForScrolling:_panGestureRecognizer];
 }
 
 - (void)ensureGesturesAreNotArchived
@@ -425,7 +489,8 @@ static NSString *gestureLogDescription(NSGestureRecognizer *gesture)
     // want to avoid duplicate sets when views are decoded.
 
     [_panGestureRecognizer setShouldBeArchived:NO];
-    [_mouseTrackingGestureRecognizer setShouldBeArchived:NO];
+    for (RetainPtr recognizer : _mouseTrackingGestureRecognizers)
+        [recognizer setShouldBeArchived:NO];
     [_singleClickGestureRecognizer setShouldBeArchived:NO];
     [_doubleClickGestureRecognizer setShouldBeArchived:NO];
     [_domDoubleClickGestureRecognizer setShouldBeArchived:NO];
@@ -439,6 +504,11 @@ static NSString *gestureLogDescription(NSGestureRecognizer *gesture)
     [_imageAnalysisGestureRecognizer setShouldBeArchived:NO];
     [_imageAnalysisTextSelectionDeferringGestureRecognizer setShouldBeArchived:NO];
     [_imageAnalysisDragAndContextMenuDeferringGestureRecognizer setShouldBeArchived:NO];
+
+    [_magnificationGestureRecognizer setShouldBeArchived:NO];
+#if ENABLE(MAC_GESTURE_EVENTS)
+    [_rotationGestureRecognizer setShouldBeArchived:NO];
+#endif
 }
 
 - (void)enableGestureIfNeeded:(NSGestureRecognizer *)gesture
@@ -451,6 +521,14 @@ static NSString *gestureLogDescription(NSGestureRecognizer *gesture)
 
     if (gesture == _imageAnalysisGestureRecognizer)
         gestureEnabled = gestureEnabled && WebKit::isLiveTextAvailableAndEnabled();
+
+    bool gestureEventRecognizersEnabled = gestureEnabled && protect([webView _protectedPage]->preferences())->useAppKitGesturesForGestureEvents();
+    if (gesture == _magnificationGestureRecognizer)
+        gestureEnabled = gestureEventRecognizersEnabled;
+#if ENABLE(MAC_GESTURE_EVENTS)
+    if (gesture == _rotationGestureRecognizer)
+        gestureEnabled = gestureEventRecognizersEnabled;
+#endif
 
     WK_APPKIT_GESTURE_CONTROLLER_RELEASE_LOG([webView _protectedPage]->logIdentifier(), "%@ setEnabled:%d", gestureLogDescription(gesture), static_cast<int>(gestureEnabled));
     [gesture setEnabled:gestureEnabled];
@@ -506,7 +584,7 @@ static NSString *gestureLogDescription(NSGestureRecognizer *gesture)
     }
 
 #if HAVE(NSREFRESHCONTROLLER)
-    impl->updateRefreshControllerForPanGesture([gesture state]);
+    impl->updateRefreshControllerForPanGesture([gesture state], [self refreshControllerEligibility:_panGestureRecognizer]);
 #endif
 
     [self sendWheelEventForGesture:_panGestureRecognizer];
@@ -661,6 +739,25 @@ ALLOW_NEW_API_WITHOUT_GUARDS_END
     impl->mouseUp(mouseUp.get(), WebKit::WebEventInputSource::Automation);
 }
 
+- (BOOL)_isMouseTrackingGestureRecognizer:(NSGestureRecognizer *)gesture
+{
+    return [gesture isKindOfClass:WKMouseTrackingGestureRecognizer.class];
+}
+
+- (BOOL)_mouseTrackingWillBeHandedOff
+{
+    if (!_mouseTrackingHasSentMouseDown)
+        return NO;
+
+    for (RetainPtr recognizer : _mouseTrackingGestureRecognizers) {
+        auto state = [recognizer state];
+        if (state == NSGestureRecognizerStateBegan || state == NSGestureRecognizerStateChanged)
+            return YES;
+    }
+
+    return NO;
+}
+
 - (void)mouseTrackingGestureRecognized:(NSGestureRecognizer *)gesture
 {
     RetainPtr webView = _view.get();
@@ -679,7 +776,8 @@ ALLOW_NEW_API_WITHOUT_GUARDS_END
         return;
     }
 
-    RELEASE_ASSERT(_mouseTrackingGestureRecognizer == gesture);
+    RetainPtr mouseTrackingGesture = dynamic_objc_cast<WKMouseTrackingGestureRecognizer>(gesture);
+    RELEASE_ASSERT(mouseTrackingGesture);
 
     CheckedPtr impl = [webView _impl];
     if (impl->ignoresAllEvents())
@@ -688,17 +786,22 @@ ALLOW_NEW_API_WITHOUT_GUARDS_END
 ALLOW_NEW_API_WITHOUT_GUARDS_BEGIN
     auto modifierFlags = [gesture modifierFlags];
 ALLOW_NEW_API_WITHOUT_GUARDS_END
-    WebCore::FloatPoint locationInWindow { [gesture locationInView:nil] };
     auto windowNumber = impl->windowNumber();
     auto timestamp = GetCurrentEventTime();
 
     switch (gesture.state) {
     case NSGestureRecognizerStateBegan:
-        _mouseTrackingHasSentMouseDown = false;
-        _mouseTrackingStartLocationInWindow = locationInWindow;
+        _activeMouseTrackingGestureRecognizer = mouseTrackingGesture.get();
+        if (_mouseTrackingHasSentMouseDown)
+            [mouseTrackingGesture beginTrackingMouseInheritedFromLocationInWindow:_mouseTrackingStartLocationInWindow];
+        else
+            [mouseTrackingGesture beginTrackingMouse];
         break;
 
     case NSGestureRecognizerStateChanged: {
+        if (_activeMouseTrackingGestureRecognizer.get() != mouseTrackingGesture)
+            break;
+
         if (!_mouseTrackingHasSentMouseDown) {
             // Either the synthetic single-click path or this mouse-tracking path delivers a mouse
             // down for a given interaction, but never both. An event that stays within the single-click
@@ -708,13 +811,13 @@ ALLOW_NEW_API_WITHOUT_GUARDS_END
             // cancels and this becomes a drag — does mouse tracking take over event delivery. Sending a
             // mouse down here for a stationary click would deliver a second mouse down to the content,
             // which should be avoided.
-            auto movementInWindow = locationInWindow - _mouseTrackingStartLocationInWindow;
+            auto movementInWindow = [mouseTrackingGesture movementInWindowSinceStart];
             auto allowableMovement = [_singleClickGestureRecognizer allowableMovement];
-            if (std::abs(movementInWindow.width()) <= allowableMovement && std::abs(movementInWindow.height()) <= allowableMovement)
+            if (std::abs(movementInWindow.width) <= allowableMovement && std::abs(movementInWindow.height) <= allowableMovement)
                 break;
 
             RetainPtr mouseDown = [NSEvent mouseEventWithType:NSEventTypeLeftMouseDown
-                location:_mouseTrackingStartLocationInWindow
+                location:[mouseTrackingGesture startLocationInWindow]
                 modifierFlags:modifierFlags
                 timestamp:timestamp
                 windowNumber:windowNumber
@@ -727,7 +830,7 @@ ALLOW_NEW_API_WITHOUT_GUARDS_END
         }
 
         RetainPtr mouseDragged = [NSEvent mouseEventWithType:NSEventTypeLeftMouseDragged
-            location:locationInWindow
+            location:[mouseTrackingGesture mouseLocationInWindow]
             modifierFlags:modifierFlags
             timestamp:timestamp
             windowNumber:windowNumber
@@ -739,10 +842,23 @@ ALLOW_NEW_API_WITHOUT_GUARDS_END
         break;
     }
 
-    case NSGestureRecognizerStateEnded: {
-        if (_mouseTrackingHasSentMouseDown) {
+    case NSGestureRecognizerStateEnded:
+    case NSGestureRecognizerStateCancelled:
+    case NSGestureRecognizerStateFailed:
+        if (_activeMouseTrackingGestureRecognizer.get() != mouseTrackingGesture)
+            break;
+
+        _activeMouseTrackingGestureRecognizer = nil;
+
+        if ([self _mouseTrackingWillBeHandedOff]) {
+            WK_APPKIT_GESTURE_CONTROLLER_RELEASE_LOG_DEBUG([webView _protectedPage]->logIdentifier(), "Handing off mouse tracking to another gesture");
+            _mouseTrackingStartLocationInWindow = [mouseTrackingGesture mouseLocationInWindow];
+            break;
+        }
+
+        if (std::exchange(_mouseTrackingHasSentMouseDown, false)) {
             RetainPtr mouseUp = [NSEvent mouseEventWithType:NSEventTypeLeftMouseUp
-                location:locationInWindow
+                location:[mouseTrackingGesture mouseLocationInWindow]
                 modifierFlags:modifierFlags
                 timestamp:timestamp
                 windowNumber:windowNumber
@@ -752,12 +868,6 @@ ALLOW_NEW_API_WITHOUT_GUARDS_END
                 pressure:0.0];
             impl->mouseUp(mouseUp.get(), WebKit::WebEventInputSource::Automation, WebCore::PlatformMouseEvent::CanInitiateDrag::No);
         }
-        [[fallthrough]];
-    }
-
-    case NSGestureRecognizerStateCancelled:
-    case NSGestureRecognizerStateFailed:
-        _mouseTrackingHasSentMouseDown = false;
         break;
 
     default:
@@ -981,8 +1091,9 @@ ALLOW_NEW_API_WITHOUT_GUARDS_END
             }
 
             if (strongDeferring == strongSelf->_secondaryClickDeferringGestureRecognizer) {
-                const auto isSelectable = info.isSelectable();
-                WK_APPKIT_GESTURE_CONTROLLER_RELEASE_LOG_DEBUG([webView _protectedPage]->logIdentifier(), "Resolved deferral: isSelectable=%d", isSelectable);
+                const auto isEditableWithoutText = info.selectability == WebKit::InteractionInformationAtPosition::Selectability::UnselectableDueToFocusableElement && info.isContentEditable;
+                const auto isSelectable = info.isSelectable() || isEditableWithoutText;
+                WK_APPKIT_GESTURE_CONTROLLER_RELEASE_LOG_DEBUG([webView _protectedPage]->logIdentifier(), "Resolved deferral: isSelectable=%d (selectability=%hhu contentEditable=%d)", isSelectable, static_cast<uint8_t>(info.selectability), info.isContentEditable);
                 return !isSelectable && !overLiveTextImage;
             }
 
@@ -1372,46 +1483,63 @@ ALLOW_NEW_API_WITHOUT_GUARDS_END
     bool canScrollVertically = [_panGestureRecognizer _canPanVertically] && !(pinnedState.top() && pinnedState.bottom());
     gestureDelta = WebCore::FloatSize { _directionalScrollLockTracker->update(gestureDelta, canScrollHorizontally, canScrollVertically, prefersUnlockedScroll, [gesture timestamp]) };
 
-    auto wheelTicks { gestureDelta.scaled(1. / static_cast<float>(WebCore::Scrollbar::pixelsPerLineStep())) };
+    // This clamping is a workaround for the fact that if an axis is pinned,
+    // the scrolling tree turns it into a rubberband, and the orthogonal delta
+    // is discarded, which stops panning for the rest of the gesture. (if a
+    // transient zoom + pan sequence occurs simultaneously)
+    //
+    // The clamp applies only to the wheel event that reaches the page, though,
+    // since the swipe tracker has to see the unclamped delta, or else it is
+    // unable to determine PendingSwipeTracker::scrollEventCanBecomeSwipe().
+    //
+    // FIXME: Fold this into WKDirectionalScrollLockTracker as a hard clamp applied
+    // _after_ the directional lock heuristics, for the events that reach the page.
+    auto clampedGestureDelta = gestureDelta;
+    if (!canScrollVertically)
+        clampedGestureDelta.setHeight(0);
+    if (!canScrollHorizontally)
+        clampedGestureDelta.setWidth(0);
+
     auto granularity = WebKit::WebWheelEvent::Granularity::ScrollByPixelWheelEvent;
     bool directionInvertedFromDevice = false;
-    auto phase = toWheelEventPhase(gesture.state);
+    auto phase = toWebEventPhase(gesture.state);
     auto momentumPhase = WebKit::WebWheelEvent::Phase::None;
     bool hasPreciseScrollingDeltas = true;
     uint32_t scrollCount = 1;
-    auto unacceleratedScrollingDelta = gestureDelta;
     auto ioHIDEventTimestamp = timestamp;
     std::optional<WebCore::FloatSize> rawPlatformDelta;
     auto momentumEndType = WebKit::WebWheelEvent::MomentumEndType::Unknown;
 
-    WebKit::WebWheelEvent wheelEvent {
-        { WebKit::WebEventType::Wheel, { }, timestamp, WTF::UUID::createVersion4() },
-        WebCore::IntPoint { position },
-        WebCore::IntPoint { globalPosition },
-        gestureDelta,
-        wheelTicks,
-        granularity,
-        directionInvertedFromDevice,
-        phase,
-        momentumPhase,
-        hasPreciseScrollingDeltas,
-        scrollCount,
-        unacceleratedScrollingDelta,
-        ioHIDEventTimestamp,
-        rawPlatformDelta,
-        momentumEndType,
-        WebKit::WebEventInputSource::Automation
+    auto makeWheelEvent = [&](WebCore::FloatSize delta) {
+        auto wheelTicks { delta.scaled(1. / static_cast<float>(WebCore::Scrollbar::pixelsPerLineStep())) };
+        auto unacceleratedScrollingDelta = delta;
+        return WebKit::NativeWebWheelEvent::create(WebKit::WebWheelEvent::create({ WebKit::WebEventType::Wheel, { }, timestamp }, {
+            .position = WebCore::IntPoint { position },
+            .globalPosition = WebCore::IntPoint { globalPosition },
+            .delta = delta,
+            .wheelTicks = wheelTicks,
+            .granularity = granularity,
+            .directionInvertedFromDevice = directionInvertedFromDevice,
+            .phase = phase,
+            .momentumPhase = momentumPhase,
+            .hasPreciseScrollingDeltas = hasPreciseScrollingDeltas,
+            .scrollCount = scrollCount,
+            .unacceleratedScrollingDelta = unacceleratedScrollingDelta,
+            .ioHIDEventTimestamp = ioHIDEventTimestamp,
+            .rawPlatformDelta = rawPlatformDelta,
+            .momentumEndType = momentumEndType,
+            .inputSource = WebKit::WebEventInputSource::Automation,
+        }));
     };
 
-    WebKit::NativeWebWheelEvent nativeEvent { wheelEvent };
-
     CheckedPtr impl = [webView _impl];
-    if (impl->allowsBackForwardNavigationGestures() && protect(impl->ensureGestureController())->handleScrollWheelEvent(nativeEvent)) {
+    bool forwardToGestureController = impl->allowsBackForwardNavigationGestures() && [self prefersForwardingToGestureController:gesture];
+    if (forwardToGestureController && protect(impl->ensureGestureController())->handleScrollWheelEvent(makeWheelEvent(gestureDelta))) {
         WK_APPKIT_GESTURE_CONTROLLER_RELEASE_LOG_DEBUG([webView _protectedPage]->logIdentifier(), "View gesture controller handled gesture");
         return;
     }
 
-    [webView _protectedPage]->handleNativeWheelEvent(nativeEvent);
+    [webView _protectedPage]->handleNativeWheelEvent(makeWheelEvent(clampedGestureDelta));
 }
 
 #pragma mark - Momentum Handling
@@ -1423,6 +1551,9 @@ ALLOW_NEW_API_WITHOUT_GUARDS_END
         return;
 
     if (gesture.state != NSGestureRecognizerStateEnded)
+        return;
+
+    if (![self supportsMomentumScroll:gesture])
         return;
 
     auto unfilteredVelocity = velocityInView(gesture, webView.get());
@@ -1455,28 +1586,24 @@ ALLOW_NEW_API_WITHOUT_GUARDS_END
     WebCore::IntPoint position { [gesture locationInView:webView.get()] };
     auto globalPosition = WebCore::globalPoint([gesture locationInView:nil], [webView window]);
 
-    WebKit::WebWheelEvent momentumEvent {
-        { WebKit::WebEventType::Wheel, { }, timestamp, WTF::UUID::createVersion4() },
-        position,
-        WebCore::IntPoint { globalPosition },
-        WebCore::FloatSize { },
-        WebCore::FloatSize { },
-        WebKit::WebWheelEvent::Granularity::ScrollByPixelWheelEvent,
-        false,
-        WebKit::WebWheelEvent::Phase::None,
-        WebKit::WebWheelEvent::Phase::Began,
-        true,
-        1,
-        WebCore::FloatSize { },
-        timestamp,
-        std::nullopt,
-        WebKit::WebWheelEvent::MomentumEndType::Unknown,
-        WebKit::WebEventInputSource::Automation,
-        static_cast<float>(fastScrollMultiplier),
-    };
-    WebKit::NativeWebWheelEvent nativeMomentumEvent { momentumEvent };
+    Ref momentumEvent = WebKit::WebWheelEvent::create({ WebKit::WebEventType::Wheel, { }, timestamp }, {
+        .position = position,
+        .globalPosition = WebCore::IntPoint { globalPosition },
+        .granularity = WebKit::WebWheelEvent::Granularity::ScrollByPixelWheelEvent,
+        .directionInvertedFromDevice = false,
+        .phase = WebKit::WebWheelEvent::Phase::None,
+        .momentumPhase = WebKit::WebWheelEvent::Phase::Began,
+        .hasPreciseScrollingDeltas = true,
+        .scrollCount = 1,
+        .ioHIDEventTimestamp = timestamp,
+        .rawPlatformDelta = std::nullopt,
+        .momentumEndType = WebKit::WebWheelEvent::MomentumEndType::Unknown,
+        .inputSource = WebKit::WebEventInputSource::Automation,
+        .momentumFastScrollMultiplier = static_cast<float>(fastScrollMultiplier),
+    });
+    Ref nativeMomentumEvent = WebKit::NativeWebWheelEvent::create(momentumEvent);
 
-    nativeMomentumEvent.setRawPlatformDelta([&nativeMomentumEvent, velocity] {
+    nativeMomentumEvent->setRawPlatformDelta([&nativeMomentumEvent, velocity] {
         static constexpr WebCore::FramesPerSecond fallbackMomentumFrameRate { 60 };
         auto momentumFrameRate = WebKit::ScrollingAccelerationCurve::fromNativeWheelEvent(nativeMomentumEvent)
             .or_else([] {
@@ -1493,7 +1620,7 @@ ALLOW_NEW_API_WITHOUT_GUARDS_END
     protect([webView _impl])->clearRefreshControllerTracking();
 #endif
 
-    [webView _protectedPage]->handleNativeWheelEvent(nativeMomentumEvent);
+    [webView _protectedPage]->handleNativeWheelEvent(WTF::move(nativeMomentumEvent));
     _isMomentumActive = true;
 
     WK_APPKIT_GESTURE_CONTROLLER_RELEASE_LOG([webView _protectedPage]->logIdentifier(), "Started momentum scrolling with velocity %.2f pts/s", velocityMagnitude);
@@ -1529,6 +1656,102 @@ ALLOW_NEW_API_WITHOUT_GUARDS_END
     _caughtDeceleratingScroll = false;
     _suppressNextPanScrollDelta = false;
 }
+
+#pragma mark - Magnification and Rotation
+
+- (double)currentMagnification:(double)magnification atPhase:(WebKit::WebEventPhase)phase
+{
+    using enum WebKit::WebEventPhase;
+    if (phase == Began)
+        _lastCumulativeMagnification = 0;
+    auto currentMagnification = magnification - _lastCumulativeMagnification;
+    _lastCumulativeMagnification = magnification;
+    return currentMagnification;
+}
+
+#if ENABLE(MAC_GESTURE_EVENTS)
+- (double)currentRotation:(double)rotation atPhase:(WebKit::WebEventPhase)phase
+{
+    using enum WebKit::WebEventPhase;
+    if (phase == Began)
+        _lastCumulativeRotation = 0;
+    auto currentRotation = rotation - _lastCumulativeRotation;
+    _lastCumulativeRotation = rotation;
+    return currentRotation;
+}
+#endif
+
+- (void)magnificationGestureRecognized:(NSMagnificationGestureRecognizer *)gesture
+{
+    RetainPtr webView = _view.get();
+    if (!webView)
+        return;
+
+    auto phase = toWebEventPhase(gesture.state);
+    auto magnification = [self currentMagnification:gesture.magnification atPhase:phase];
+
+    WebKit::NativeWebGestureEvent::Init init {
+        .kind = WebKit::NativeWebGestureEvent::Kind::Magnification,
+        .phase = phase,
+        .locationInWindow = [self gestureCentroidInWindowForGesture:gesture],
+        .gestureScale = static_cast<float>(magnification),
+        .gestureRotation = 0,
+        .timestamp = MonotonicTime::fromRawSeconds(GetCurrentEventTime()),
+        .allowsNativeZoom = static_cast<bool>([self magnificationGestureRecognizerCanZoom])
+    };
+    auto webEvent = WebKit::NativeWebGestureEvent::create(init, webView.getAutoreleased());
+
+    CheckedPtr viewImpl = [webView _impl];
+    RefPtr page = [webView _protectedPage];
+    if (!viewImpl->allowsMagnification()) {
+#if ENABLE(MAC_GESTURE_EVENTS)
+        if (webEvent)
+            page->handleGestureEvent(*webEvent);
+#endif
+        return;
+    }
+
+    if (phase == WebKit::WebEventPhase::Began)
+        viewImpl->dismissContentRelativeChildWindowsWithAnimation(false);
+
+    Ref gestureController = viewImpl->ensureGestureController();
+
+#if ENABLE(MAC_GESTURE_EVENTS)
+    if (gestureController->hasActiveMagnificationGesture()) {
+        gestureController->handleMagnificationGesture(magnification, phase, webEvent ? webEvent->position() : WebCore::FloatPoint { }, WebKit::WebEventInputSource::Automation);
+        return;
+    }
+
+    if (webEvent)
+        page->handleGestureEvent(*webEvent);
+#else
+    gestureController->handleMagnificationGesture(magnification, phase, webEvent ? webEvent->position() : WebCore::FloatPoint { }, WebKit::WebEventInputSource::Automation);
+#endif
+}
+
+#if ENABLE(MAC_GESTURE_EVENTS)
+
+- (void)rotationGestureRecognized:(NSRotationGestureRecognizer *)gesture
+{
+    RetainPtr webView = _view.get();
+    if (!webView)
+        return;
+
+    auto phase = toWebEventPhase(gesture.state);
+
+    WebKit::NativeWebGestureEvent::Init init {
+        .kind = WebKit::NativeWebGestureEvent::Kind::Rotation,
+        .phase = phase,
+        .locationInWindow = [self gestureCentroidInWindowForGesture:gesture],
+        .gestureScale = 0,
+        .gestureRotation = static_cast<float>([self currentRotation:gesture.rotationInDegrees atPhase:phase]),
+        .timestamp = MonotonicTime::fromRawSeconds(GetCurrentEventTime())
+    };
+    if (auto webEvent = WebKit::NativeWebGestureEvent::create(init, webView.getAutoreleased()))
+        [webView _protectedPage]->handleGestureEvent(*webEvent);
+}
+
+#endif
 
 #pragma mark - Drag Gesture State
 
@@ -1581,6 +1804,7 @@ ALLOW_NEW_API_WITHOUT_GUARDS_END
 {
     [self clearGestureDragState];
     [self _handleClickCancelled];
+    _activeMouseTrackingGestureRecognizer = nil;
     _mouseTrackingHasSentMouseDown = false;
     _isMomentumActive = false;
     [self _resetCaughtDeceleratingScroll];
@@ -1601,9 +1825,40 @@ static BOOL isBuiltInScrollViewPanGestureRecognizer(NSGestureRecognizer *recogni
     return [recognizer isKindOfClass:scrollViewPanGestureClass];
 }
 
+static inline bool isBuiltInScrollViewMagnificationGestureRecognizer(NSGestureRecognizer *gesture)
+{
+    return [gesture isKindOfClass:NSMagnificationGestureRecognizer.class] && gesture._isScrollGestureRecognizer;
+}
+
 static inline bool isSamePair(NSGestureRecognizer *a, NSGestureRecognizer *b, NSGestureRecognizer *x, NSGestureRecognizer *y)
 {
     return (a == x && b == y) || (b == x && a == y);
+}
+
+- (BOOL)_shouldRecognizeSimultaneouslyWithMouseTrackingGesture:(NSGestureRecognizer *)gesture
+{
+    RetainPtr webView = _view.get();
+    if (!webView)
+        return NO;
+
+    if ([self _isMouseTrackingGestureRecognizer:gesture]
+        || gesture == _panGestureRecognizer
+        || gesture == _magnificationGestureRecognizer
+#if ENABLE(MAC_GESTURE_EVENTS)
+        || gesture == _rotationGestureRecognizer
+#endif
+        || gesture == _doubleClickGestureRecognizer
+        || gesture == _singleClickGestureRecognizer
+        || gesture == _dragPressGestureRecognizer
+        || isSystemWindowResizeGestureRecognizer(gesture))
+        return YES;
+
+    for (NSGestureRecognizer *gestureForFailureRequirements in [[webView textSelectionManager] gesturesForFailureRequirements]) {
+        if (gesture == gestureForFailureRequirements)
+            return YES;
+    }
+
+    return NO;
 }
 
 - (BOOL)gestureRecognizer:(NSGestureRecognizer *)gestureRecognizer shouldRecognizeSimultaneouslyWithGestureRecognizer:(NSGestureRecognizer *)otherGestureRecognizer
@@ -1617,6 +1872,17 @@ static inline bool isSamePair(NSGestureRecognizer *a, NSGestureRecognizer *b, NS
     if (isSamePair(gestureRecognizer, otherGestureRecognizer, _singleClickGestureRecognizer.get(), _panGestureRecognizer.get()))
         return YES;
 
+    if (isSamePair(gestureRecognizer, otherGestureRecognizer, _magnificationGestureRecognizer.get(), _panGestureRecognizer.get()))
+        return YES;
+
+#if ENABLE(MAC_GESTURE_EVENTS)
+    if (isSamePair(gestureRecognizer, otherGestureRecognizer, _rotationGestureRecognizer.get(), _panGestureRecognizer.get()))
+        return YES;
+
+    if (isSamePair(gestureRecognizer, otherGestureRecognizer, _magnificationGestureRecognizer.get(), _rotationGestureRecognizer.get()))
+        return YES;
+#endif
+
     if ([gestureRecognizer isKindOfClass:WKDeferringGestureRecognizer.class] || [otherGestureRecognizer isKindOfClass:WKDeferringGestureRecognizer.class])
         return YES;
 
@@ -1629,13 +1895,13 @@ static inline bool isSamePair(NSGestureRecognizer *a, NSGestureRecognizer *b, NS
     if (gestureRecognizer == _domDoubleClickGestureRecognizer || otherGestureRecognizer == _domDoubleClickGestureRecognizer)
         return YES;
 
-    if (isSamePair(gestureRecognizer, otherGestureRecognizer, _mouseTrackingGestureRecognizer.get(), _singleClickGestureRecognizer.get()))
+    if ([self _isMouseTrackingGestureRecognizer:gestureRecognizer] && [self _shouldRecognizeSimultaneouslyWithMouseTrackingGesture:otherGestureRecognizer])
+        return YES;
+
+    if ([self _isMouseTrackingGestureRecognizer:otherGestureRecognizer] && [self _shouldRecognizeSimultaneouslyWithMouseTrackingGesture:gestureRecognizer])
         return YES;
 
     if (isSamePair(gestureRecognizer, otherGestureRecognizer, _dragPressGestureRecognizer.get(), _singleClickGestureRecognizer.get()))
-        return YES;
-
-    if (isSamePair(gestureRecognizer, otherGestureRecognizer, _dragPressGestureRecognizer.get(), _mouseTrackingGestureRecognizer.get()))
         return YES;
 
     if (gestureRecognizer == _singleClickGestureRecognizer
@@ -1643,16 +1909,10 @@ static inline bool isSamePair(NSGestureRecognizer *a, NSGestureRecognizer *b, NS
         && [otherGestureRecognizer.view isKindOfClass:NSScrollView.class])
         return YES;
 
-    // Don't prevent the scrollbar from scrolling even if the window resize recognizer is active.
-    if (gestureRecognizer == _mouseTrackingGestureRecognizer && isSystemWindowResizeGestureRecognizer(otherGestureRecognizer))
-        return YES;
-
-    // Allow the single click or mouse tracking GRs to be simultaneously
-    // recognized with any of those from the text selection manager.
+    // Allow the single click GR to be simultaneously recognized with any of those from the text
+    // selection manager.
     for (NSGestureRecognizer *gestureForFailureRequirements in [[webView textSelectionManager] gesturesForFailureRequirements]) {
         if (isSamePair(gestureRecognizer, otherGestureRecognizer, _singleClickGestureRecognizer.get(), gestureForFailureRequirements))
-            return YES;
-        if (isSamePair(gestureRecognizer, otherGestureRecognizer, _mouseTrackingGestureRecognizer.get(), gestureForFailureRequirements))
             return YES;
     }
 
@@ -1690,7 +1950,7 @@ static inline bool isSamePair(NSGestureRecognizer *a, NSGestureRecognizer *b, NS
     if (gestureRecognizer == _singleClickGestureRecognizer && otherGestureRecognizer == _doubleClickGestureRecognizer)
         return YES;
 
-    if (gestureRecognizer == _mouseTrackingGestureRecognizer && otherGestureRecognizer == _panGestureRecognizer) {
+    if ([self _isMouseTrackingGestureRecognizer:gestureRecognizer] && otherGestureRecognizer == _panGestureRecognizer) {
         bool panCanScroll = [self panGestureRecognizerCanScroll];
         WK_APPKIT_GESTURE_CONTROLLER_RELEASE_LOG_DEBUG([webView _protectedPage]->logIdentifier(), "Mouse tracking requires pan to fail: %d", panCanScroll);
         return panCanScroll;
@@ -1722,10 +1982,10 @@ static inline bool isSamePair(NSGestureRecognizer *a, NSGestureRecognizer *b, NS
 
     NSPoint locationInViewCoordinates = [gestureRecognizer locationInView:webView.get()];
 
-    // An event over a scrollbar is a scrollbar interaction; only the mouse-tracking gesture (which drives
+    // An event over a scrollbar is a scrollbar interaction; only a mouse-tracking gesture (which drives
     // `Scrollbar::mouseDown` -> thumb drag) should handle it. The AppKit text-selection/context-menu gestures
     // are handled separately in the deferral delegate.
-    if ([self _isPointInScrollbar:locationInViewCoordinates] && gestureRecognizer != _mouseTrackingGestureRecognizer) {
+    if ([self _isPointInScrollbar:locationInViewCoordinates] && ![self _isMouseTrackingGestureRecognizer:gestureRecognizer]) {
         WK_APPKIT_GESTURE_CONTROLLER_RELEASE_LOG_DEBUG([webView _protectedPage]->logIdentifier(), "Denying gesture over scrollbar: %@", gestureLogDescription(gestureRecognizer));
         return NO;
     }
@@ -1753,15 +2013,24 @@ static inline bool isSamePair(NSGestureRecognizer *a, NSGestureRecognizer *b, NS
     if (gestureRecognizer == _singleClickGestureRecognizer)
         return !protect([webView _impl])->isTextSelectedAtPoint(locationInViewCoordinates);
 
-    if (gestureRecognizer == _mouseTrackingGestureRecognizer)
+    if (RetainPtr mouseTrackingGesture = dynamic_objc_cast<WKMouseTrackingGestureRecognizer>(gestureRecognizer)) {
+        if (![self mouseTrackingGestureRecognizerCanTrack:mouseTrackingGesture]) {
+            WK_APPKIT_GESTURE_CONTROLLER_RELEASE_LOG_DEBUG([webView _protectedPage]->logIdentifier(), "Denying mouse tracking gesture: %@", gestureLogDescription(gestureRecognizer));
+            return NO;
+        }
         return !protect([webView _impl])->isTextSelectedAtPoint(locationInViewCoordinates);
+    }
 
     return YES;
 }
 
-- (BOOL)_isScrollOrZoomGestureRecognizer:(NSGestureRecognizer *)gesture
+- (BOOL)_isSomeManipulationGestureRecognizer:(NSGestureRecognizer *)gesture
 {
-    return gesture == _panGestureRecognizer || isBuiltInScrollViewPanGestureRecognizer(gesture) || [gesture isKindOfClass:[NSMagnificationGestureRecognizer class]];
+    return gesture == _panGestureRecognizer
+        || isBuiltInScrollViewPanGestureRecognizer(gesture)
+        || gesture == _magnificationGestureRecognizer
+        || isBuiltInScrollViewMagnificationGestureRecognizer(gesture)
+        || gesture == _rotationGestureRecognizer;
 }
 
 - (BOOL)_gestureRecognizer:(NSGestureRecognizer *)preventingGestureRecognizer canPreventGestureRecognizer:(NSGestureRecognizer *)preventedGestureRecognizer
@@ -1775,7 +2044,7 @@ static inline bool isSamePair(NSGestureRecognizer *a, NSGestureRecognizer *b, NS
     // None of our gesture recognizers may prevent an enclosing scroll view's pan (or any other
     // scroll/zoom) gesture, so that a scroll can always be handed off to the enclosing scroll view
     // e.g. a scroll over a draggable <img> in a non-scrollable web view.
-    if ([self _isScrollOrZoomGestureRecognizer:preventedGestureRecognizer])
+    if ([self _isSomeManipulationGestureRecognizer:preventedGestureRecognizer])
         return NO;
 
     // Live Text (see the Image Analysis design note): the preflight is a passive observer, so it prevents
@@ -1795,7 +2064,7 @@ static inline bool isSamePair(NSGestureRecognizer *a, NSGestureRecognizer *b, NS
 
     bool isOurClickGesture = preventingGestureRecognizer == _singleClickGestureRecognizer
         || preventingGestureRecognizer == _secondaryClickGestureRecognizer
-        || preventingGestureRecognizer == _mouseTrackingGestureRecognizer
+        || [self _isMouseTrackingGestureRecognizer:preventingGestureRecognizer]
         || preventingGestureRecognizer == _dragPressGestureRecognizer;
 
     if (!isOurClickGesture)

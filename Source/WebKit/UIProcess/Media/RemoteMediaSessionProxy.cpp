@@ -68,19 +68,20 @@ void RemoteMediaSessionProxy::updateState(const RemoteMediaSessionState& remoteS
 {
     m_sessionState = remoteState;
     downcast<RemoteMediaSessionClientProxy>(protect(client())).updateState(remoteState);
-
-#if USE(AUDIO_SESSION)
-    // Re-evaluate activation for this session when its state changes: WebAudio becomes audible (canProduceAudio)
-    // only after sessionWillBeginPlayback, so the begin-time activation gate can't catch it.
-    if (RefPtr manager = RemoteMediaSessionManagerProxy::singletonIfCreated())
-        manager->reevaluateAudioSessionActivation(*this);
-#endif
 }
 
 void RemoteMediaSessionProxy::setState(WebCore::PlatformMediaSessionState state)
 {
     PlatformMediaSession::setState(state);
     m_sessionState.state = state;
+}
+
+bool RemoteMediaSessionProxy::commitPlaybackAdmission(WebCore::PlatformMediaSessionState)
+{
+    // The content process already decided whether playback may begin — this proxy only mirrors
+    // that decision, so there is no pause-race to check locally; committing always succeeds.
+    setState(WebCore::PlatformMediaSessionState::Playing);
+    return true;
 }
 
 WeakPtr<WebCore::PlatformMediaSessionInterface> RemoteMediaSessionProxy::selectBestMediaSession(const Vector<WeakPtr<WebCore::PlatformMediaSessionInterface>>&, WebCore::PlatformMediaSessionPlaybackControlsPurpose)

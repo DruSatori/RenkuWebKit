@@ -455,24 +455,19 @@ void RenderListItem::paint(PaintInfo& paintInfo, const LayoutPoint& paintOffset)
 
 void RenderListItem::paintObject(PaintInfo& paintInfo, const LayoutPoint& paintOffset)
 {
-    RenderBlockFlow::paintObject(paintInfo, paintOffset);
-
+    // The marker box paints before our content, so content overlapping it (a negative margin pulling the first line
+    // over the marker) covers it rather than the other way around.
     if (CheckedPtr excludedMarker = this->excludedMarker(); excludedMarker && !excludedMarker->hasSelfPaintingLayer())
         excludedMarker->paintAsInlineBlock(paintInfo, flipForWritingModeForChild(*excludedMarker, paintOffset));
+
+    RenderBlockFlow::paintObject(paintInfo, paintOffset);
 }
 
-String RenderListItem::markerTextWithoutSuffix() const
+String RenderListItem::markerText(RenderListMarker::IncludeSuffix includeSuffix) const
 {
     if (!m_marker)
         return { };
-    return m_marker->textWithoutSuffix();
-}
-
-String RenderListItem::markerTextWithSuffix() const
-{
-    if (!m_marker)
-        return { };
-    return m_marker->textWithSuffix();
+    return m_marker->textContent(includeSuffix);
 }
 
 void RenderListItem::usedCounterDirectivesChanged()

@@ -1147,15 +1147,6 @@ TextStream& operator<<(TextStream& ts, TextJustify justify)
     return ts;
 }
 
-TextStream& operator<<(TextStream& ts, TextOverflow overflow)
-{
-    switch (overflow) {
-    case TextOverflow::Clip: ts << "clip"_s; break;
-    case TextOverflow::Ellipsis: ts << "ellipsis"_s; break;
-    }
-    return ts;
-}
-
 TextStream& operator<<(TextStream& ts, TextSecurity textSecurity)
 {
     switch (textSecurity) {
@@ -1434,9 +1425,6 @@ TextStream& operator<<(TextStream& ts, DominantBaseline value)
 {
     switch (value) {
     case DominantBaseline::Auto: ts << "auto"_s; break;
-    case DominantBaseline::UseScript: ts << "use-script"_s; break;
-    case DominantBaseline::NoChange: ts << "no-change"_s; break;
-    case DominantBaseline::ResetSize: ts << "reset-size"_s; break;
     case DominantBaseline::Ideographic: ts << "ideographic"_s; break;
     case DominantBaseline::Alphabetic: ts << "alphabetic"_s; break;
     case DominantBaseline::Hanging: ts << "hanging"_s; break;

@@ -13059,17 +13059,40 @@ IGNORE_CLANG_WARNINGS_END
 
     void compileNotifyWrite()
     {
-        LBasicBlock isNotInvalidated = m_out.newBlock();
-        LBasicBlock continuation = m_out.newBlock();
+        InlineWatchpointSet* set = m_node->watchpointSet();
 
-        LValue set = m_out.constIntPtr(m_node->watchpointSet());
-        LValue state = m_out.load8ZeroExt32(set, m_heaps.WatchpointSet_state);
+        LBasicBlock slowPath = m_out.newBlock();
+        LBasicBlock continuation = m_out.newBlock();
+        LBasicBlock lastNext = m_out.insertNewBlocksBefore(slowPath);
+
+        LValue inflatedSet;
+        if (RefPtr knownInflatedSet = set->inflatedSetConcurrently())
+            inflatedSet = m_out.constIntPtr(knownInflatedSet.get());
+        else {
+            LBasicBlock isNotThinInvalidated = m_out.newBlock();
+            LBasicBlock isInflated = m_out.newBlock();
+
+            LValue data = m_out.loadPtr(m_out.constIntPtr(set), m_heaps.InlineWatchpointSet_data);
+            m_out.branch(
+                m_out.equal(data, m_out.constIntPtr(InlineWatchpointSet::encodeState(IsInvalidated))),
+                unsure(continuation), unsure(isNotThinInvalidated));
+
+            m_out.appendTo(isNotThinInvalidated, isInflated);
+            m_out.branch(
+                m_out.testNonZeroPtr(data, m_out.constIntPtr(InlineWatchpointSet::IsThinFlag)),
+                unsure(slowPath), unsure(isInflated));
+
+            m_out.appendTo(isInflated, slowPath);
+            inflatedSet = data;
+        }
+
+        LValue state = m_out.load8ZeroExt32(inflatedSet, m_heaps.WatchpointSet_state);
         m_out.branch(
             m_out.equal(state, m_out.constInt32(IsInvalidated)),
-            usually(continuation), rarely(isNotInvalidated));
+            usually(continuation), rarely(slowPath));
 
-        LBasicBlock lastNext = m_out.appendTo(isNotInvalidated, continuation);
-        vmCall(Void, operationNotifyWrite, m_vmValue, set);
+        m_out.appendTo(slowPath, continuation);
+        vmCall(Void, operationNotifyWrite, m_vmValue, m_out.constIntPtr(set));
         m_out.jump(continuation);
 
         m_out.appendTo(continuation, lastNext);
@@ -14072,9 +14095,9 @@ IGNORE_CLANG_WARNINGS_END
                     jit.store32(
                         CCallHelpers::TrustedImm32(callSiteIndex.bits()),
                         CCallHelpers::highWordFor(CallFrameSlot::argumentCountIncludingThis));
-                    callLinkInfo->emitDirectTailCallFastPath(jit, scopedLambda<void()>([&]{
+                    callLinkInfo->emitDirectTailCallFastPath(jit, [&] {
                         CallFrameShuffler(jit, shuffleData).prepareForTailCall();
-                    }));
+                    });
 
                     jit.abortWithReason(JITDidReturnFromTailCall);
 
@@ -14238,11 +14261,11 @@ IGNORE_CLANG_WARNINGS_END
                 auto* callLinkInfo = state->addCallLinkInfo(codeOrigin);
                 callLinkInfo->setUpCall(CallLinkInfo::TailCall);
 
-                CallLinkInfo::emitTailCallFastPath(jit, callLinkInfo, scopedLambda<void()>([&] {
+                CallLinkInfo::emitTailCallFastPath(jit, callLinkInfo, [&] {
                     CallFrameShuffler shuffler { jit, shuffleData };
                     shuffler.setCalleeJSValueRegs(BaselineJITRegisters::Call::calleeJSR);
                     shuffler.prepareForTailCall();
-                }));
+                });
                 jit.abortWithReason(JITDidReturnFromTailCall);
             });
     }
@@ -14566,14 +14589,14 @@ IGNORE_CLANG_WARNINGS_END
                 ASSERT(!usedRegisters.contains(GPRInfo::regT2, IgnoreVectors)); // Used on the slow path.
 
                 if (isTailCall) {
-                    CallLinkInfo::emitTailCallFastPath(jit, callLinkInfo, scopedLambda<void()>([&] {
+                    CallLinkInfo::emitTailCallFastPath(jit, callLinkInfo, [&] {
                         jit.emitRestoreCalleeSavesFor(state->jitCode->calleeSaveRegisters());
                         RegisterSet preserved;
                         preserved.add(BaselineJITRegisters::Call::calleeGPR, IgnoreVectors);
                         preserved.add(BaselineJITRegisters::Call::callLinkInfoGPR, IgnoreVectors);
                         preserved.add(BaselineJITRegisters::Call::callTargetGPR, IgnoreVectors);
                         jit.prepareForTailCallSlow(preserved);
-                    }));
+                    });
                     jit.abortWithReason(JITDidReturnFromTailCall);
                 } else {
                     CallLinkInfo::emitFastPath(jit, callLinkInfo);
@@ -14824,14 +14847,14 @@ IGNORE_CLANG_WARNINGS_END
                 bool isTailCall = CallLinkInfo::callModeFor(callType) == CallMode::Tail;
 
                 if (isTailCall) {
-                    CallLinkInfo::emitTailCallFastPath(jit, callLinkInfo, scopedLambda<void()>([&] {
+                    CallLinkInfo::emitTailCallFastPath(jit, callLinkInfo, [&] {
                         jit.emitRestoreCalleeSavesFor(state->jitCode->calleeSaveRegisters());
                         RegisterSet preserved;
                         preserved.add(BaselineJITRegisters::Call::calleeGPR, IgnoreVectors);
                         preserved.add(BaselineJITRegisters::Call::callLinkInfoGPR, IgnoreVectors);
                         preserved.add(BaselineJITRegisters::Call::callTargetGPR, IgnoreVectors);
                         jit.prepareForTailCallSlow(preserved);
-                    }));
+                    });
                     jit.abortWithReason(JITDidReturnFromTailCall);
                 } else {
                     CallLinkInfo::emitFastPath(jit, callLinkInfo);
@@ -16613,38 +16636,118 @@ IGNORE_CLANG_WARNINGS_END
 
     void compileMapIterationNext()
     {
-        JSGlobalObject* globalObject = m_graph.globalObjectFor(m_origin.semantic);
-        LValue mapStorage = lowCell(m_node->child1());
-        LValue entry = lowInt32(m_node->child2());
+        bool isMap = m_node->bucketOwnerType() == BucketOwnerType::Map;
+        LValue storage = lowCell(m_node->child1());
+        LValue currentEntry = lowInt32(m_node->child2());
 
-        LValue result = vmCall(Int64, m_node->bucketOwnerType() == BucketOwnerType::Map ? operationMapIterationNext : operationSetIterationNext, weakPointer(globalObject), mapStorage, entry);
-        setJSValue(result);
+        LBasicBlock checkObsolete = m_out.newBlock();
+        LBasicBlock fastPath = m_out.newBlock();
+        LBasicBlock loop = m_out.newBlock();
+        LBasicBlock checkIfDeleted = m_out.newBlock();
+        LBasicBlock foundEntry = m_out.newBlock();
+        LBasicBlock exhausted = m_out.newBlock();
+        LBasicBlock slowPath = m_out.newBlock();
+        LBasicBlock continuation = m_out.newBlock();
+
+        LValue sentinel = m_out.constIntPtr(std::bit_cast<void*>(vm().orderedHashTableSentinel()));
+        LValue deletedValue = m_out.constIntPtr(std::bit_cast<void*>(vm().orderedHashTableDeletedValue()));
+
+        m_out.branch(m_out.equal(storage, sentinel), rarely(exhausted), usually(checkObsolete));
+
+        LBasicBlock lastNext = m_out.appendTo(checkObsolete, fastPath);
+        LValue butterfly = toButterfly(storage);
+        LValue aliveEntryCount = m_out.load64(m_out.baseIndex(m_heaps.indexedContiguousProperties, butterfly, m_out.constIntPtr(isMap ? JSMap::Helper::aliveEntryCountIndex() : JSSet::Helper::aliveEntryCountIndex())));
+        m_out.branch(isNotInt32(aliveEntryCount), rarely(slowPath), usually(fastPath));
+
+        m_out.appendTo(fastPath, loop);
+        LValue bucketCount = m_out.load32(m_out.baseIndex(m_heaps.indexedContiguousProperties, butterfly, m_out.constIntPtr(isMap ? JSMap::Helper::capacityIndex() : JSSet::Helper::capacityIndex())));
+        LValue dataTableStartIndex = m_out.add(m_out.constInt32(isMap ? JSMap::Helper::hashTableStartIndex() : JSSet::Helper::hashTableStartIndex()), bucketCount);
+        LValue entrySize = m_out.constIntPtr(isMap ? JSMap::Helper::EntrySize : JSSet::Helper::EntrySize);
+
+        LValue multiplied;
+        if (isMap) {
+            static_assert(JSMap::Helper::EntrySize == 3);
+            multiplied = m_out.add(currentEntry, m_out.shl(currentEntry, m_out.constInt32(1)));
+        } else {
+            static_assert(JSSet::Helper::EntrySize == 2);
+            multiplied = m_out.add(currentEntry, currentEntry);
+        }
+        ValueFromBlock initialEntry = m_out.anchor(currentEntry);
+        ValueFromBlock initialEntryIndex = m_out.anchor(m_out.zeroExtPtr(m_out.add(dataTableStartIndex, multiplied)));
+        m_out.jump(loop);
+
+        m_out.appendTo(loop, checkIfDeleted);
+        LValue entry = m_out.phi(Int32, initialEntry);
+        LValue entryIndex = m_out.phi(pointerType(), initialEntryIndex);
+        LValue key = m_out.load64(m_out.baseIndex(m_heaps.indexedContiguousProperties, butterfly, entryIndex));
+        m_out.branch(m_out.isZero64(key), rarely(exhausted), usually(checkIfDeleted));
+
+        m_out.appendTo(checkIfDeleted, foundEntry);
+        m_out.addIncomingToPhi(entry, m_out.anchor(m_out.add(entry, m_out.constInt32(1))));
+        m_out.addIncomingToPhi(entryIndex, m_out.anchor(m_out.add(entryIndex, entrySize)));
+        m_out.branch(m_out.equal(key, deletedValue), rarely(loop), usually(foundEntry));
+
+        m_out.appendTo(foundEntry, exhausted);
+        m_out.store64(boxInt32(entry), m_out.baseIndex(m_heaps.indexedContiguousProperties, butterfly, m_out.constIntPtr(isMap ? JSMap::Helper::iterationEntryIndex() : JSSet::Helper::iterationEntryIndex())));
+        ValueFromBlock foundResult = m_out.anchor(storage);
+        m_out.jump(continuation);
+
+        m_out.appendTo(exhausted, slowPath);
+        ValueFromBlock exhaustedResult = m_out.anchor(sentinel);
+        m_out.jump(continuation);
+
+        m_out.appendTo(slowPath, continuation);
+        ValueFromBlock slowResult = m_out.anchor(vmCall(Int64, isMap ? operationMapIterationNext : operationSetIterationNext, m_vmValue, storage, currentEntry));
+        m_out.jump(continuation);
+
+        m_out.appendTo(continuation, lastNext);
+        setJSValue(m_out.phi(Int64, foundResult, exhaustedResult, slowResult));
     }
 
     void compileMapIterationEntry()
     {
-        JSGlobalObject* globalObject = m_graph.globalObjectFor(m_origin.semantic);
-        LValue storage = lowCell(m_node->child1());
-        auto operation = m_node->bucketOwnerType() == BucketOwnerType::Map ? operationMapIterationEntry : operationSetIterationEntry;
-        LValue result = vmCall(Int64, operation, weakPointer(globalObject), storage);
-        setJSValue(result);
+        bool isMap = m_node->bucketOwnerType() == BucketOwnerType::Map;
+        LValue butterfly = toButterfly(lowCell(m_node->child1()));
+        setJSValue(m_out.load64(m_out.baseIndex(m_heaps.indexedContiguousProperties, butterfly, m_out.constIntPtr(isMap ? JSMap::Helper::iterationEntryIndex() : JSSet::Helper::iterationEntryIndex()))));
+    }
+
+    LValue loadMapEntryData(LValue butterfly, LValue entry, int32_t indexAdjust)
+    {
+        bool isMap = m_node->bucketOwnerType() == BucketOwnerType::Map;
+        LValue bucketCount = m_out.load32(m_out.baseIndex(m_heaps.indexedContiguousProperties, butterfly, m_out.constIntPtr(isMap ? JSMap::Helper::capacityIndex() : JSSet::Helper::capacityIndex())));
+
+        LValue multiplied;
+        int32_t hashTableStartIndex;
+        if (isMap) {
+            static_assert(JSMap::Helper::EntrySize == 3);
+            hashTableStartIndex = JSMap::Helper::hashTableStartIndex();
+            multiplied = m_out.add(entry, m_out.shl(entry, m_out.constInt32(1)));
+        } else {
+            static_assert(JSSet::Helper::EntrySize == 2);
+            hashTableStartIndex = JSSet::Helper::hashTableStartIndex();
+            multiplied = m_out.add(entry, entry);
+        }
+        LValue entryInButterfly = m_out.add(m_out.constInt32(hashTableStartIndex + indexAdjust), m_out.add(bucketCount, multiplied));
+        return m_out.load64(m_out.baseIndex(m_heaps.indexedContiguousProperties, butterfly, m_out.zeroExtPtr(entryInButterfly)));
+    }
+
+    LValue loadMapIterationEntryData(int32_t dataOffset)
+    {
+        bool isMap = m_node->bucketOwnerType() == BucketOwnerType::Map;
+        LValue butterfly = toButterfly(lowCell(m_node->child1()));
+        LValue entry = m_out.load32(m_out.baseIndex(m_heaps.indexedContiguousProperties, butterfly, m_out.constIntPtr(isMap ? JSMap::Helper::iterationEntryIndex() : JSSet::Helper::iterationEntryIndex())));
+        return loadMapEntryData(butterfly, entry, dataOffset);
     }
 
     void compileMapIterationEntryKey()
     {
-        JSGlobalObject* globalObject = m_graph.globalObjectFor(m_origin.semantic);
-        LValue storage = lowCell(m_node->child1());
-        auto operation = m_node->bucketOwnerType() == BucketOwnerType::Map ? operationMapIterationEntryKey : operationSetIterationEntryKey;
-        LValue result = vmCall(Int64, operation, weakPointer(globalObject), storage);
-        setJSValue(result);
+        setJSValue(loadMapIterationEntryData(0));
     }
 
     void compileMapIterationEntryValue()
     {
-        JSGlobalObject* globalObject = m_graph.globalObjectFor(m_origin.semantic);
-        LValue storage = lowCell(m_node->child1());
-        LValue result = vmCall(Int64, operationMapIterationEntryValue, weakPointer(globalObject), storage);
-        setJSValue(result);
+        ASSERT(m_node->bucketOwnerType() == BucketOwnerType::Map);
+        setJSValue(loadMapIterationEntryData(1));
     }
 
     void compileMapStorage()
@@ -16800,46 +16903,17 @@ IGNORE_CLANG_WARNINGS_END
 
     void compileMapIteratorKey()
     {
-        bool isMapIterator = m_node->bucketOwnerType() == BucketOwnerType::Map;
-        LValue storage = lowCell(m_node->child1());
+        LValue butterfly = toButterfly(lowCell(m_node->child1()));
         LValue entry = lowInt32(m_node->child2());
-
-        LValue butterfly = toButterfly(storage);
-        LValue bucketCount = m_out.load32(m_out.baseIndex(m_heaps.indexedContiguousProperties, butterfly, m_out.constIntPtr(isMapIterator ? JSMap::Helper::capacityIndex() : JSSet::Helper::capacityIndex())));
-
-        LValue multiplied;
-        int32_t entrySize;
-        int32_t hashTableStartIndex;
-        if (isMapIterator) {
-            static_assert(JSMap::Helper::EntrySize == 3);
-            entrySize = JSMap::Helper::EntrySize;
-            hashTableStartIndex = JSMap::Helper::hashTableStartIndex();
-            multiplied = m_out.add(entry, m_out.shl(entry, m_out.constInt32(1)));
-        } else {
-            static_assert(JSSet::Helper::EntrySize == 2);
-            entrySize = JSSet::Helper::EntrySize;
-            hashTableStartIndex = JSSet::Helper::hashTableStartIndex();
-            multiplied = m_out.add(entry, entry);
-        }
-        LValue entryInButterfly = m_out.add(m_out.constInt32(hashTableStartIndex - entrySize), m_out.add(bucketCount, multiplied));
-        LValue key = m_out.load64(m_out.baseIndex(m_heaps.indexedContiguousProperties, butterfly, m_out.zeroExtPtr(entryInButterfly)));
-        setJSValue(key);
+        setJSValue(loadMapEntryData(butterfly, entry, -(m_node->bucketOwnerType() == BucketOwnerType::Map ? JSMap::Helper::EntrySize : JSSet::Helper::EntrySize)));
     }
 
     void compileMapIteratorValue()
     {
         ASSERT(m_node->bucketOwnerType() == BucketOwnerType::Map);
-        LValue storage = lowCell(m_node->child1());
+        LValue butterfly = toButterfly(lowCell(m_node->child1()));
         LValue entry = lowInt32(m_node->child2());
-
-        LValue butterfly = toButterfly(storage);
-        LValue bucketCount = m_out.load32(m_out.baseIndex(m_heaps.indexedContiguousProperties, butterfly, m_out.constIntPtr(JSMap::Helper::capacityIndex())));
-
-        static_assert(JSMap::Helper::EntrySize == 3);
-        LValue multiplied = m_out.add(entry, m_out.shl(entry, m_out.constInt32(1)));
-        LValue entryInButterfly = m_out.add(m_out.add(m_out.constInt32(JSMap::Helper::hashTableStartIndex() - JSMap::Helper::EntrySize), m_out.add(bucketCount, multiplied)), /* value offset */ m_out.constInt32(1));
-        LValue value = m_out.load64(m_out.baseIndex(m_heaps.indexedContiguousProperties, butterfly, m_out.zeroExtPtr(entryInButterfly)));
-        setJSValue(value);
+        setJSValue(loadMapEntryData(butterfly, entry, -JSMap::Helper::EntrySize + /* value offset */ 1));
     }
 
     void compileExtractValueFromWeakMapGet()
@@ -23798,9 +23872,17 @@ IGNORE_CLANG_WARNINGS_END
             return;
         }
 
+        JSGlobalObject* globalObject = m_graph.globalObjectFor(m_origin.semantic);
+
         LBasicBlock hasImplBlock = m_out.newBlock();
         LBasicBlock is8BitBlock = m_out.newBlock();
         LBasicBlock isRopeBlock = m_out.newBlock();
+        LBasicBlock isSubstringBlock = m_out.newBlock();
+        LBasicBlock substringBlock = m_out.newBlock();
+        LBasicBlock concatRopeBlock = m_out.newBlock();
+        LBasicBlock resolveConcatRopeBlock = m_out.newBlock();
+        LBasicBlock resolvedConcatRopeBlock = m_out.newBlock();
+        LBasicBlock binarySwitchBlock = m_out.newBlock();
         LBasicBlock slowBlock = m_out.newBlock();
 
         m_out.branch(isRopeString(string, edge), rarely(isRopeBlock), usually(hasImplBlock));
@@ -23821,8 +23903,55 @@ IGNORE_CLANG_WARNINGS_END
             rarely(slowBlock), usually(is8BitBlock));
 
         m_out.appendTo(is8BitBlock, isRopeBlock);
+        ValueFromBlock resolvedBuffer = m_out.anchor(m_out.loadPtr(stringImpl, m_heaps.StringImpl_data));
+        ValueFromBlock resolvedLength = m_out.anchor(length);
+        m_out.jump(binarySwitchBlock);
 
-        LValue buffer = m_out.loadPtr(stringImpl, m_heaps.StringImpl_data);
+        m_out.appendTo(isRopeBlock, isSubstringBlock);
+        LValue fiber0 = m_out.loadPtr(string, m_heaps.JSRopeString_fiber0);
+        m_out.branch(
+            m_out.testIsZeroPtr(fiber0, m_out.constIntPtr(JSRopeString::isSubstringInPointer)),
+            unsure(concatRopeBlock), unsure(isSubstringBlock));
+
+        m_out.appendTo(isSubstringBlock, substringBlock);
+        m_out.branch(
+            m_out.testIsZeroPtr(fiber0, m_out.constIntPtr(JSRopeString::is8BitInPointer)),
+            unsure(concatRopeBlock), unsure(substringBlock));
+
+        m_out.appendTo(substringBlock, concatRopeBlock);
+        LValue packedLengthAndBaseLower = m_out.load64(string, m_heaps.JSRopeString_fiber1);
+        LValue packedBaseUpperAndOffset = m_out.load64(string, m_heaps.JSRopeString_fiber2);
+        LValue substringBase = m_out.bitOr(
+            m_out.lShr(packedLengthAndBaseLower, m_out.constInt32(32)),
+            m_out.shl(m_out.bitAnd(packedBaseUpperAndOffset, m_out.constInt64(0xffff)), m_out.constInt32(32)));
+        LValue substringOffset = m_out.lShr(packedBaseUpperAndOffset, m_out.constInt32(16));
+        LValue baseImpl = m_out.loadPtr(substringBase, m_heaps.JSString_value);
+        ValueFromBlock substringBuffer = m_out.anchor(
+            m_out.add(m_out.loadPtr(baseImpl, m_heaps.StringImpl_data), substringOffset));
+        ValueFromBlock substringLength = m_out.anchor(m_out.load32NonNegative(string, m_heaps.JSRopeString_length));
+        m_out.jump(binarySwitchBlock);
+
+        m_out.appendTo(concatRopeBlock, resolveConcatRopeBlock);
+        const UnlinkedStringJumpTable& unlinkedTable = m_graph.unlinkedStringSwitchJumpTable(data->switchTableIndex);
+        LValue ropeLength;
+        if (auto stringLength = tryGetConstantStringLength(edge))
+            ropeLength = m_out.constInt32(*stringLength);
+        else
+            ropeLength = m_out.load32NonNegative(string, m_heaps.JSRopeString_length);
+        m_out.branch(m_out.belowOrEqual(m_out.sub(ropeLength, m_out.constInt32(unlinkedTable.minLength())), m_out.constInt32(unlinkedTable.maxLength() - unlinkedTable.minLength())), unsure(resolveConcatRopeBlock), unsure(lowBlock(data->fallThrough.block)));
+
+        m_out.appendTo(resolveConcatRopeBlock, resolvedConcatRopeBlock);
+        LValue resolvedRopeCharacters = vmCall(pointerType(), operationSwitchStringResolveRopeAndGetCharacters8, weakPointer(globalObject), string);
+        m_out.branch(m_out.isNull(resolvedRopeCharacters), rarely(slowBlock), usually(resolvedConcatRopeBlock));
+
+        m_out.appendTo(resolvedConcatRopeBlock, binarySwitchBlock);
+        ValueFromBlock resolvedRopeBuffer = m_out.anchor(resolvedRopeCharacters);
+        ValueFromBlock resolvedRopeLength = m_out.anchor(ropeLength);
+        m_out.jump(binarySwitchBlock);
+
+        m_out.appendTo(binarySwitchBlock, slowBlock);
+        LValue buffer = m_out.phi(pointerType(), resolvedBuffer, substringBuffer, resolvedRopeBuffer);
+        LValue switchLength = m_out.phi(Int32, resolvedLength, substringLength, resolvedRopeLength);
 
         // FIXME: We should propagate branch weight data to the cases of this switch.
         // https://bugs.webkit.org/show_bug.cgi?id=144368
@@ -23831,16 +23960,7 @@ IGNORE_CLANG_WARNINGS_END
         for (DFG::SwitchCase myCase : data->cases)
             cases.append(StringSwitchCase(myCase.value.stringImpl(), lowBlock(myCase.target.block)));
         std::sort(cases.begin(), cases.end());
-        switchStringRecurse(data, buffer, length, cases, 0, 0, cases.size(), 0, false);
-
-        m_out.appendTo(isRopeBlock, slowBlock);
-        const UnlinkedStringJumpTable& unlinkedTable = m_graph.unlinkedStringSwitchJumpTable(data->switchTableIndex);
-        LValue ropeLength;
-        if (auto stringLength = tryGetConstantStringLength(edge))
-            ropeLength = m_out.constInt32(*stringLength);
-        else
-            ropeLength = m_out.load32NonNegative(string, m_heaps.JSRopeString_length);
-        m_out.branch(m_out.belowOrEqual(m_out.sub(ropeLength, m_out.constInt32(unlinkedTable.minLength())), m_out.constInt32(unlinkedTable.maxLength() - unlinkedTable.minLength())), unsure(slowBlock), unsure(lowBlock(data->fallThrough.block)));
+        switchStringRecurse(data, buffer, switchLength, cases, 0, 0, cases.size(), 0, false);
 
         m_out.appendTo(slowBlock, lastNext);
         switchStringSlow(data, string);
@@ -25999,6 +26119,13 @@ IGNORE_CLANG_WARNINGS_END
         return m_out.testIsZeroPtr(m_out.loadPtr(string, m_heaps.JSString_value), m_out.constIntPtr(JSString::isRopeInPointer));
     }
 
+    // True only when the string is known to be a non-rope holding an AtomStringImpl. False proves
+    // nothing, so callers must keep their full check on the false path.
+    LValue isDefinitelyAtomString(LValue string)
+    {
+        return m_out.testNonZero32(m_out.load8ZeroExt32(string, m_heaps.JSCell_typeInfoFlags), m_out.constInt32(TypeInfoPerCellBit));
+    }
+
     LValue isNotSymbol(LValue cell, SpeculatedType type = SpecFullTop)
     {
         if (LValue proven = isProvenValue(type & SpecCell, ~SpecSymbol))
@@ -26488,12 +26615,21 @@ IGNORE_CLANG_WARNINGS_END
         if (!m_interpreter.needsTypeCheck(edge, SpecStringIdent | ~SpecString))
             return;
 
+        LBasicBlock checkCase = m_out.newBlock();
+        LBasicBlock continuation = m_out.newBlock();
+
+        m_out.branch(isDefinitelyAtomString(string), usually(continuation), rarely(checkCase));
+
+        LBasicBlock lastNext = m_out.appendTo(checkCase, continuation);
         speculate(BadStringType, jsValueValue(string), edge.node(), isRopeString(string));
         speculate(
             BadStringType, jsValueValue(string), edge.node(),
             m_out.testIsZero32(
                 m_out.load32(stringImpl, m_heaps.StringImpl_hashAndFlags),
                 m_out.constInt32(StringImpl::flagIsAtom())));
+        m_out.jump(continuation);
+
+        m_out.appendTo(continuation, lastNext);
         m_interpreter.filter(edge, SpecStringIdent | ~SpecString);
     }
 
@@ -27027,11 +27163,7 @@ IGNORE_CLANG_WARNINGS_END
                 }
             }
         }
-        return &m_ftlState.jitCode->osrExitDescriptors.alloc(
-            lowValue.format(), profile,
-            availabilityMap().m_locals.numberOfArguments(),
-            availabilityMap().m_locals.numberOfLocals(),
-            availabilityMap().m_locals.numberOfTmps());
+        return &m_ftlState.jitCode->osrExitDescriptors.alloc(lowValue.format(), profile);
     }
 
     void appendOSRExit(
@@ -27171,8 +27303,9 @@ IGNORE_CLANG_WARNINGS_END
                 }
             });
 
-        for (unsigned i = 0; i < exitDescriptor->m_values.size(); ++i) {
-            Operand operand = exitDescriptor->m_values.operandForIndex(i);
+        Operands<ExitValue> exitValues(OperandsLike, availabilityMap.m_locals);
+        for (unsigned i = 0; i < exitValues.size(); ++i) {
+            Operand operand = exitValues.operandForIndex(i);
 
             Availability availability = availabilityMap.m_locals[i];
 
@@ -27186,8 +27319,9 @@ IGNORE_CLANG_WARNINGS_END
             ExitValue exitValue = exitValueForAvailability(arguments, map, availability);
             if (exitValue.hasIndexInStackmapLocations())
                 exitValue.adjustStackmapLocationsIndexByOffset(offsetOfExitArgumentsInStackmapLocations);
-            exitDescriptor->m_values[i] = exitValue;
+            exitValues[i] = exitValue;
         }
+        exitDescriptor->m_values.encode(exitValues, exitDescriptor->m_materializations, *m_ftlState.jitCode);
 
         for (auto& heapPair : availabilityMap.m_heap) {
             Node* node = heapPair.key.base();
@@ -27205,7 +27339,7 @@ IGNORE_CLANG_WARNINGS_END
 
         if (verboseCompilationEnabled()) [[unlikely]] {
             WTF::dataFile().atomically([&](auto&) {
-                dataLogLn("        Exit values: ", exitDescriptor->m_values);
+                dataLogLn("        Exit values: ", exitValues);
                 if (!exitDescriptor->m_materializations.isEmpty()) {
                     dataLogLn("        Materializations:");
                     for (ExitTimeObjectMaterialization* materialization : exitDescriptor->m_materializations)
