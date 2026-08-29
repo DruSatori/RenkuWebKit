@@ -105,17 +105,13 @@ public:
     static void applyInitialZoom(BuilderState&);
     static void applyValueZoom(BuilderState&, CSSValue&);
 
-    // Custom handling of initial setting only.
-    static void applyInitialBorderTopWidth(BuilderState&);
-    static void applyInitialBorderRightWidth(BuilderState&);
-    static void applyInitialBorderBottomWidth(BuilderState&);
-    static void applyInitialBorderLeftWidth(BuilderState&);
-    static void applyInitialOutlineWidth(BuilderState&);
-    static void applyInitialColumnRuleWidth(BuilderState&);
     static void applyInitialColor(BuilderState&);
+    static void applyValueColor(BuilderState&, CSSValue&);
+    static void applyHighlightInitialColor(BuilderState&);
+    static void applyHighlightInheritColor(BuilderState&);
+    static void applyHighlightValueColor(BuilderState&, CSSValue&);
 
     // Custom handling of value setting only.
-    static void applyValueColor(BuilderState&, CSSValue&);
     static void applyValueWebkitLocale(BuilderState&, CSSValue&);
     static void applyValueTextOrientation(BuilderState&, CSSValue&);
 #if ENABLE(TEXT_AUTOSIZING)
@@ -460,54 +456,6 @@ inline void BuilderCustom::applyValueFontFamily(BuilderState& builderState, CSSV
     }
 }
 
-inline void BuilderCustom::applyInitialBorderTopWidth(BuilderState& builderState)
-{
-    if (!builderState.cssToLengthConversionData().evaluationTimeZoomEnabled())
-        builderState.style().setBorderTopWidth(LineWidth::snapLengthAsBorderWidth(3.0f * builderState.style().usedZoom(), builderState.style().deviceScaleFactor()));
-    else
-        builderState.style().setBorderTopWidth(ComputedStyle::initialBorderTopWidth());
-}
-
-inline void BuilderCustom::applyInitialBorderRightWidth(BuilderState& builderState)
-{
-    if (!builderState.cssToLengthConversionData().evaluationTimeZoomEnabled())
-        builderState.style().setBorderRightWidth(LineWidth::snapLengthAsBorderWidth(3.0f * builderState.style().usedZoom(), builderState.style().deviceScaleFactor()));
-    else
-        builderState.style().setBorderRightWidth(ComputedStyle::initialBorderRightWidth());
-}
-
-inline void BuilderCustom::applyInitialBorderBottomWidth(BuilderState& builderState)
-{
-    if (!builderState.cssToLengthConversionData().evaluationTimeZoomEnabled())
-        builderState.style().setBorderBottomWidth(LineWidth::snapLengthAsBorderWidth(3.0f * builderState.style().usedZoom(), builderState.style().deviceScaleFactor()));
-    else
-        builderState.style().setBorderBottomWidth(ComputedStyle::initialBorderBottomWidth());
-}
-
-inline void BuilderCustom::applyInitialBorderLeftWidth(BuilderState& builderState)
-{
-    if (!builderState.cssToLengthConversionData().evaluationTimeZoomEnabled())
-        builderState.style().setBorderLeftWidth(LineWidth::snapLengthAsBorderWidth(3.0f * builderState.style().usedZoom(), builderState.style().deviceScaleFactor()));
-    else
-        builderState.style().setBorderLeftWidth(ComputedStyle::initialBorderLeftWidth());
-}
-
-inline void BuilderCustom::applyInitialOutlineWidth(BuilderState& builderState)
-{
-    if (!builderState.cssToLengthConversionData().evaluationTimeZoomEnabled())
-        builderState.style().setOutlineWidth(LineWidth::snapLengthAsBorderWidth(3.0f * builderState.style().usedZoom(), builderState.style().deviceScaleFactor()));
-    else
-        builderState.style().setOutlineWidth(ComputedStyle::initialOutlineWidth());
-}
-
-inline void BuilderCustom::applyInitialColumnRuleWidth(BuilderState& builderState)
-{
-    if (!builderState.cssToLengthConversionData().evaluationTimeZoomEnabled())
-        builderState.style().setColumnRuleWidth(LineWidth::snapLengthAsBorderWidth(3.0f * builderState.style().usedZoom(), builderState.style().deviceScaleFactor()));
-    else
-        builderState.style().setColumnRuleWidth(ComputedStyle::initialColumnRuleWidth());
-}
-
 inline void BuilderCustom::applyInitialFontSize(BuilderState& builderState)
 {
     auto fontDescription = builderState.fontDescription();
@@ -676,9 +624,7 @@ inline void BuilderCustom::applyValueFontSize(BuilderState& builderState, CSSVal
         // FIXME: Checking `primitiveValue->isPercentageOrParentFontRelativeLength()` is not sufficient to determine if any parent relative length units have been used, as arbitrary calc() expressions may contain them as well. For example, `font-size: calc(1px + 1em)`.
         builderState.setFontDescriptionIsAbsoluteSize(parentIsAbsoluteSize || !primitiveValue->isPercentageOrParentFontRelativeLength());
 
-        auto conversionData = builderState.cssToLengthConversionData().copyForFontSize();
-
-        using StyleType = LengthPercentage<CSS::NonnegativeUnzoomed, float>;
+        using StyleType = LengthPercentage<CSS::Nonnegative>;
 
         auto handleLength = [](const auto& length) -> float { return length.resolveZoom(ZoomFactor::none()); };
         auto handlePercentage = [&](const auto& percentage) -> float { return percentage.value * parentSize / 100.0f; };
@@ -688,7 +634,7 @@ inline void BuilderCustom::applyValueFontSize(BuilderState& builderState, CSSVal
             [&](const CSSPrimitiveValue::Calc& calc) -> float {
                 using CSSRaw = typename StyleType::CSS::Raw;
 
-                auto resolved = toStyle(CSS::UnevaluatedCalc<CSSRaw> { calc }, conversionData);
+                auto resolved = toStyle(CSS::UnevaluatedCalc<CSSRaw> { calc }, builderState);
                 return WTF::switchOn(resolved,
                     [&](const typename StyleType::Dimension& length) {
                         return handleLength(length);
@@ -706,9 +652,9 @@ inline void BuilderCustom::applyValueFontSize(BuilderState& builderState, CSSVal
                 using CSSPercentageRaw = typename StyleType::Percentage::CSS::Raw;
 
                 if (auto unit = CSSDimensionRaw::UnitTraits::validate(raw.unit))
-                    return handleLength(toStyle(CSSDimensionRaw(*unit, raw.value), conversionData));
+                    return handleLength(toStyle(CSSDimensionRaw(*unit, raw.value), builderState));
                 if (auto unit = CSSPercentageRaw::UnitTraits::validate(raw.unit))
-                    return handlePercentage(toStyle(CSSPercentageRaw(*unit, raw.value), conversionData));
+                    return handlePercentage(toStyle(CSSPercentageRaw(*unit, raw.value), builderState));
 
                 builderState.setCurrentPropertyInvalidAtComputedValueTime();
                 return 0;
@@ -758,6 +704,46 @@ inline void BuilderCustom::applyValueColor(BuilderState& builderState, CSSValue&
 
     builderState.style().setDisallowsFastPathInheritance();
     builderState.style().setHasExplicitlySetColor(builderState.isAuthorOrigin());
+}
+
+inline void BuilderCustom::applyHighlightInitialColor(BuilderState& builderState)
+{
+    applyInitialColor(builderState);
+    builderState.style().setColorIsCurrentColorForHighlight(false);
+}
+
+// currentcolor in a highlight pseudo-element is the originating element's color, so the chain
+// inherits the keyword rather than the color it resolved to. At the start of the chain the inherited
+// value is currentColor. https://drafts.csswg.org/css-pseudo-4/#highlight-cascade
+// FIXME: A value that only references currentcolor, like color-mix(in oklab, teal, currentcolor),
+// still propagates as the color it resolved to. Resolving those per element needs the unresolved
+// Style::Color, which the color property doesn't store, and no engine does it today.
+inline void BuilderCustom::applyHighlightInheritColor(BuilderState& builderState)
+{
+    CheckedPtr parentHighlightStyle = builderState.parentHighlightStyle();
+    auto isCurrentColor = !parentHighlightStyle || parentHighlightStyle->colorIsCurrentColorForHighlight();
+    auto& sourceStyle = isCurrentColor ? builderState.parentStyle() : *parentHighlightStyle;
+
+    if (builderState.applyPropertyToRegularStyle()) {
+        builderState.style().setColor(forwardInheritedValue(sourceStyle.color()));
+        // FIXME: visitedLinkColor needs its own bit for this.
+        builderState.style().setColorIsCurrentColorForHighlight(isCurrentColor);
+    }
+    if (builderState.applyPropertyToVisitedLinkStyle())
+        builderState.style().setVisitedLinkColor(forwardInheritedValue(sourceStyle.color()));
+
+    builderState.style().setDisallowsFastPathInheritance();
+    // The seeding pass has no declaration to take the origin from, so it comes from the source.
+    // FIXME: When the source is the originating element, its own color counts as one the highlight set.
+    builderState.style().setHasExplicitlySetColor(builderState.isAuthorOrigin() || sourceStyle.hasExplicitlySetColor());
+}
+
+inline void BuilderCustom::applyHighlightValueColor(BuilderState& builderState, CSSValue& value)
+{
+    applyValueColor(builderState, value);
+
+    if (builderState.applyPropertyToRegularStyle())
+        builderState.style().setColorIsCurrentColorForHighlight(valueID(value) == CSSValueCurrentcolor);
 }
 
 } // namespace Style

@@ -132,7 +132,7 @@ final class WebBackForwardList {
     }
 
     private static let shouldSkipItemsWithoutUserGestureForWebKitAPI: Bool = {
-        #if os(macOS) || os(iOS) || os(watchOS) || os(tvOS) || os(visionOS)
+        #if WTF_PLATFORM_COCOA
         return WTF.linkedOnOrAfterSDKWithBehavior(WTF.SDKAlignedBehavior.AllBackForwardItemsWithoutUserGestureInvisibleToUI)
         #else
         return false
@@ -741,7 +741,7 @@ final class WebBackForwardList {
         page.get()!.backForwardRemovedItem(item.mainFrameItem().identifier())
 
         // rdar://168139870 to clean up use of BUILDING_GTK__ here.
-        #if os(macOS) || os(iOS) || os(watchOS) || os(tvOS) || os(visionOS) || BUILDING_GTK__
+        #if WTF_PLATFORM_COCOA || BUILDING_GTK__
         item.setSnapshot(consuming: WebKit.RefPtrViewSnapshot())
         #endif
     }
@@ -770,7 +770,7 @@ final class WebBackForwardList {
 
         let maybeItem = itemAtIndexWithoutSkipping(index: itemIndex)
 
-        #if os(macOS) || os(iOS) || os(watchOS) || os(tvOS) || os(visionOS)
+        #if WTF_PLATFORM_COCOA
         if !WTF.linkedOnOrAfterSDKWithBehavior(WTF.SDKAlignedBehavior.UIBackForwardSkipsHistoryItemsWithoutUserGesture) {
             return maybeItem
         }
@@ -896,7 +896,8 @@ final class WebBackForwardList {
         itemID: WebCore.BackForwardItemIdentifier,
         parentFrameID: WebCore.FrameIdentifier,
         childFrameID: WebCore.FrameIdentifier,
-        childFrameIndex: UInt64
+        childFrameIndex: UInt64,
+        childFrameName: WTF.String
     ) -> WebKit.FrameState? {
         guard let targetItem = itemForID(identifier: itemID) else {
             return nil
@@ -909,8 +910,12 @@ final class WebBackForwardList {
         let parentFrameItem = targetItem.mainFrameItem().childItemForFrameID(parentFrameID) ?? targetItem.mainFrameItem()
         var childFrameItem = parentFrameItem.childItemForFrameID(childFrameID)
         if childFrameItem == nil {
-            // The identifier is absent after session restore or cross-site child-frame recreation; fall back to position.
-            childFrameItem = parentFrameItem.childItemAtIndex(childFrameIndex)
+            // The identifier is absent after session restore or cross-site child-frame recreation
+            if childFrameName.isEmpty() {
+                childFrameItem = parentFrameItem.childItemAtIndex(childFrameIndex)
+            } else {
+                childFrameItem = parentFrameItem.childItemForFrameName(childFrameName)
+            }
         }
         guard let childFrameItem else {
             return nil
@@ -976,8 +981,8 @@ final class WebBackForwardList {
         let itemURL = unsafe WTF.URL(frameState.ptr().urlString, nil)
         let itemOriginalURL = unsafe WTF.URL(frameState.ptr().originalURLString, nil)
 
-        #if os(macOS) || os(iOS) || os(watchOS) || os(tvOS) || os(visionOS)
-        #if os(macOS)
+        #if WTF_PLATFORM_COCOA
+        #if WTF_PLATFORM_MAC
         let doMessageChecks =
             WTF.linkedOnOrAfterSDKWithBehavior(WTF.SDKAlignedBehavior.PushStateFilePathRestriction)
             && !WTF.MacApplication.isMimeoPhotoProject()
@@ -1197,19 +1202,15 @@ final class WebBackForwardList {
     }
 
     @used
-    func backForwardGoToItem(
-        itemID: WebCore.BackForwardItemIdentifier,
-        completionHandler: CompletionHandlers.WebBackForwardList.BackForwardGoToItemCompletionHandler
-    ) {
+    func backForwardGoToItem(itemID: WebCore.BackForwardItemIdentifier) {
         // On process swap, we tell the previous process to ignore the load, which causes it to restore its current back forward item to its previous
         // value. Since the load is really going on in a new provisional process, we want to ignore such requests from the committed process.
         // Any real new load in the committed process would have cleared m_provisionalPage.
         if let webPageProxy = page.get(), webPageProxy.hasProvisionalPage() {
-            completionHandler.pointee(consuming: rawCounts())
             return
         }
 
-        backForwardGoToItemShared(itemID: itemID, completionHandler: completionHandler)
+        backForwardGoToItemShared(itemID: itemID)
     }
 
     @used
@@ -1221,14 +1222,10 @@ final class WebBackForwardList {
     }
 
     @used
-    func backForwardGoToItemShared(
-        itemID: WebCore.BackForwardItemIdentifier,
-        completionHandler: CompletionHandlers.WebBackForwardList.BackForwardGoToItemCompletionHandler
-    ) {
+    func backForwardGoToItemShared(itemID: WebCore.BackForwardItemIdentifier) {
         if let webPageProxy = page.get() {
-            if messageCheckCompletion(
+            if messageCheck(
                 process: WebKit.RefWebProcessProxy(webPageProxy.legacyMainFrameProcess()),
-                completionHandler: { completionHandler.pointee(consuming: rawCounts()) },
                 !WebKit.isInspectorPage(webPageProxy)
             ) {
                 return
@@ -1243,14 +1240,11 @@ final class WebBackForwardList {
             {
                 let direction = webPageProxy.inFlightTraversalDirection()
                 if (direction < 0 && targetIndex > priorCurrentIndex) || (direction > 0 && targetIndex < priorCurrentIndex) {
-                    completionHandler.pointee(consuming: rawCounts())
                     return
                 }
             }
             goToItem(item: item)
         }
-
-        completionHandler.pointee(consuming: rawCounts())
     }
 
     @used

@@ -2674,8 +2674,7 @@ class CheckStatusOfPR(buildstep.BuildStep, GitHubMixin, AddToLogMixin):
     haltOnFailure = False
     EMBEDDED_CHECKS = ['ios', 'ios-safer-cpp', 'ios-sim', 'ios-wk2', 'ios-wk2-wpt', 'api-ios', 'vision', 'vision-sim', 'vision-wk2', 'tv', 'tv-sim', 'watch', 'watch-sim']
     MACOS_CHECKS = ['mac', 'mac-AS-debug', 'api-mac', 'api-mac-debug', 'mac-wk2', 'mac-AS-debug-wk2', 'mac-wk2-stress', 'mac-safer-cpp', 'jsc-x86-64', 'jsc-debug-arm64']
-    LINUX_CHECKS = ['gtk', 'gtk-wk2', 'api-gtk', 'wpe', 'gtk3-libwebrtc', 'wpe-wk2', 'api-wpe']
-    EXTRA_LINUX_CHECKS = ['jsc-armv7', 'jsc-armv7-tests']
+    LINUX_CHECKS = ['gtk', 'gtk-wk2', 'api-gtk', 'wpe', 'gtk3-gcc', 'wpe-wk2', 'api-wpe', 'jsc-wpe']
     WINDOWS_CHECKS = ['win']
     EWS_WEBKIT_FAILED = 0
     EWS_WEBKIT_PASSED = 1
@@ -2766,7 +2765,7 @@ class CheckStatusOfPR(buildstep.BuildStep, GitHubMixin, AddToLogMixin):
         branch = self.getProperty('github.base.ref', DEFAULT_BRANCH)
         is_glib_stable_branch = bool(re.match(r'webkitglib/\d+\.\d+', branch))
         if is_glib_stable_branch:
-            queues_for_safe_merge = self.LINUX_CHECKS + self.EXTRA_LINUX_CHECKS
+            queues_for_safe_merge = self.LINUX_CHECKS
         else:
             queues_for_safe_merge = self.EMBEDDED_CHECKS + self.MACOS_CHECKS
             if self.getProperty('project') == CANONICAL_GITHUB_PROJECT:
@@ -2775,10 +2774,7 @@ class CheckStatusOfPR(buildstep.BuildStep, GitHubMixin, AddToLogMixin):
 
         for queue in queues_for_safe_merge:
             queue_data = response.json().get(queue, None)
-            # jsc-arm7-tests will not set its status if skipped, so we condition on jsc-armv7
-            if queue == 'jsc-armv7-tests' and response.json().get('jsc-armv7', {}).get('state', None) == 3:
-                yield self._addToLog('stdio', f'{queue}: Skipped\n')
-            elif queue_data:
+            if queue_data:
                 status = queue_data.get('state', None)
                 if status == 0:  # success
                     yield self._addToLog('stdio', f'{queue}: Success\n')
@@ -2995,10 +2991,9 @@ class Trigger(trigger.Trigger):
                 'github.head.repo.full_name', 'github.number', 'github.title',
                 'repository', 'project', 'owners', 'classification', 'identifier',
             ]
-        if self.triggers:
-            property_names.append('triggers')
-
         properties_to_pass = {prop: properties.Property(prop) for prop in property_names}
+        if self.triggers:
+            properties_to_pass['triggers'] = self.triggers
         properties_to_pass['retry_count'] = properties.Property('retry_count', default=0)
         if not self.triggers:
             properties_to_pass['os_version_builder'] = properties.Property('os_version', default='')
@@ -3324,6 +3319,15 @@ def customBuildFlag(platform, fullPlatform):
     return ['--' + platform]
 
 
+def usesBuildWebKitForJSC(platform):
+    # GTK and WPE use build-webkit rather than build-jsc, so the whole build process (build flags, etc.) matches what post-commit bots do.
+    return platform in ('gtk', 'wpe')
+
+
+def shouldBuildJSCOnly(group_name, platform):
+    return group_name == 'jsc' and not usesBuildWebKitForJSC(platform)
+
+
 class BuildLogLineObserver(ParseByLineLogObserver):
     def __init__(self, errorReceived, searchString='rror:', includeRelatedLines=True, thresholdExceedCallBack=None):
         self.errorReceived = errorReceived
@@ -3471,7 +3475,7 @@ class CompileWebKit(shell.Compile, AddToLogMixin, ShellMixin):
                 steps_to_add.append(InstallWpeDependencies())
             elif platform == 'gtk':
                 steps_to_add.append(InstallGtkDependencies())
-            if self.getProperty('group') == 'jsc':
+            if shouldBuildJSCOnly(self.getProperty('group'), platform):
                 steps_to_add.append(CompileJSCWithoutChange())
             else:
                 steps_to_add.append(CompileWebKitWithoutChange())
@@ -3569,7 +3573,7 @@ class AnalyzeCompileWebKitResults(buildstep.BuildStep, BugzillaMixin, GitHubMixi
     def run(self):
         self.error_logs = {}
         self.compile_webkit_step = CompileWebKit.name
-        if self.getProperty('group') == 'jsc':
+        if shouldBuildJSCOnly(self.getProperty('group'), self.getProperty('platform')):
             self.compile_webkit_step = CompileJSC.name
         yield self.getResults(self.compile_webkit_step)
         rc = yield self.analyzeResults()
@@ -3578,7 +3582,7 @@ class AnalyzeCompileWebKitResults(buildstep.BuildStep, BugzillaMixin, GitHubMixi
     @defer.inlineCallbacks
     def analyzeResults(self):
         compile_without_patch_step = CompileWebKitWithoutChange.name
-        if self.getProperty('group') == 'jsc':
+        if shouldBuildJSCOnly(self.getProperty('group'), self.getProperty('platform')):
             compile_without_patch_step = CompileJSCWithoutChange.name
         compile_without_patch_result = self.getStepResult(compile_without_patch_step)
 
@@ -3822,9 +3826,6 @@ class RunJavaScriptCoreTests(shell.Test, AddToLogMixin, ShellMixin):
         if platform in ('gtk', 'wpe', 'jsc-only'):
             self.command.extend(['--memory-limited', '--verbose'])
 
-        if self.getProperty('architecture') in ["armv7"]:
-            self.command = ["linux32"] + self.command
-
         self.command += customBuildFlag(self.getProperty('platform'), self.getProperty('fullPlatform'))
         self.command.extend(self.command_extra)
 
@@ -3877,6 +3878,7 @@ class RunJavaScriptCoreTests(shell.Test, AddToLogMixin, ShellMixin):
             self.setProperty('results-db_jsc_pre_existing', sorted(self.preexisting_failures_in_results_db))
 
     def evaluateCommand(self, cmd):
+        platform = self.getProperty('platform')
         rc = super().evaluateCommand(cmd)
         steps_to_add = []
         if SHOULD_FILTER_LOGS is True:
@@ -3911,12 +3913,18 @@ class RunJavaScriptCoreTests(shell.Test, AddToLogMixin, ShellMixin):
                 RevertAppliedChanges(),
                 CleanWorkingDirectory(),
                 ValidateChange(verifyBugClosed=False, addURLs=False),
-                SetO3OptimizationLevel()
             ]
+            if platform == 'wpe':
+                steps_to_add.append(InstallWpeDependencies())
+            elif platform == 'gtk':
+                steps_to_add.append(InstallGtkDependencies())
+            else:
+                # SetO3OptimizationLevel is only needed by the macOS JSC O3 debug queue (see 305715@main).
+                steps_to_add.append(SetO3OptimizationLevel())
             if self.getProperty('rebuild_without_change_on_builder', False):
                 steps_to_add.extend([DownloadBuiltProduct(suffix=SUFFIX_WITHOUT_CHANGE), ExtractBuiltProduct()])
             else:
-                steps_to_add.extend([CompileJSCWithoutChange()])
+                steps_to_add.append(CompileWebKitWithoutChange() if usesBuildWebKitForJSC(platform) else CompileJSCWithoutChange())
             steps_to_add += [
                 ValidateChange(verifyBugClosed=False, addURLs=False),
                 KillOldProcesses(),
@@ -3953,7 +3961,7 @@ class RunJavaScriptCoreTests(shell.Test, AddToLogMixin, ShellMixin):
         platform = self.getProperty('platform', None)
         configuration = {}
         if platform:
-            configuration['platform'] = platform
+            configuration['platform'] = ResultsDatabase.platform_for_query(platform)
         style = self.getProperty('configuration', None)
         if style and style in ['debug', 'release']:
             configuration['style'] = style
@@ -4207,6 +4215,7 @@ class RunWebKitTests(shell.Test, AddToLogMixin, ShellMixin):
     ENABLE_GUARD_MALLOC = False
     ENABLE_ADDITIONAL_ARGUMENTS = True
     EXIT_AFTER_FAILURES = '60'
+    MAX_FAILURES_TO_CHECK_RESULTS_DB = 60
     STRESS_MODE = False
     command = ['python3', 'Tools/Scripts/run-webkit-tests',
                '--no-build',
@@ -4349,7 +4358,7 @@ class RunWebKitTests(shell.Test, AddToLogMixin, ShellMixin):
         platform = self.getProperty('platform', None)
         configuration = {}
         if platform:
-            configuration['platform'] = platform
+            configuration['platform'] = ResultsDatabase.platform_for_query(platform)
         style = self.getProperty('configuration', None)
         if style and style in ['debug', 'release']:
             configuration['style'] = style
@@ -4366,7 +4375,7 @@ class RunWebKitTests(shell.Test, AddToLogMixin, ShellMixin):
             if not has_commit:
                 yield self._addToLog(self.results_db_log_name, f"'{identifier}' could not be found on the results database, falling back to tip-of-tree\n")
 
-        for test in failing_tests:
+        for test in failing_tests[:self.MAX_FAILURES_TO_CHECK_RESULTS_DB]:
             data = yield ResultsDatabase.is_test_pre_existing_failure(
                 test, configuration=configuration,
                 commit=identifier if has_commit else None,
@@ -4375,10 +4384,6 @@ class RunWebKitTests(shell.Test, AddToLogMixin, ShellMixin):
             if data['is_existing_failure']:
                 self.preexisting_failures_in_results_db.append(test)
                 self.failing_tests_filtered.remove(test)
-            else:
-                # Optimization to skip consulting results-db for every failure if we encounter any new failure,
-                # since until there is atleast one failure which is not pre-existing, we will anayways have to continue with retry logic.
-                break
 
     def evaluateResult(self, cmd):
         result = SUCCESS
@@ -4875,8 +4880,12 @@ class RunWebKitTestsWithoutChange(RunWebKitTests):
         first_results_did_exceed_test_failure_limit = self.getProperty('first_results_exceed_failure_limit', False)
         second_results_did_exceed_test_failure_limit = self.getProperty('second_results_exceed_failure_limit', False)
         if not first_results_did_exceed_test_failure_limit and not second_results_did_exceed_test_failure_limit:
-            first_results_failing_tests = set(self.getProperty('first_run_failures', set()))
-            second_results_failing_tests = set(self.getProperty('second_run_failures', set()))
+            # Skip tests that results-db already flagged as pre-existing (use the filtered lists); the
+            # analysis step ignores them anyways, so re-running them on the clean tree is wasted work.
+            first_run_failures_filtered = self.getProperty('first_run_failures_filtered', None)
+            first_results_failing_tests = set(first_run_failures_filtered if first_run_failures_filtered is not None else self.getProperty('first_run_failures', []))
+            second_run_failures_filtered = self.getProperty('second_run_failures_filtered', None)
+            second_results_failing_tests = set(second_run_failures_filtered if second_run_failures_filtered is not None else self.getProperty('second_run_failures', []))
             list_failed_tests_with_change = sorted(first_results_failing_tests.union(second_results_failing_tests))
             if list_failed_tests_with_change:
                 positional_test_paths = self.positional_test_paths_from_additional_arguments()
@@ -5095,9 +5104,6 @@ class AnalyzeLayoutTestsResults(buildstep.BuildStep, BugzillaMixin, GitHubMixin)
         second_results_failing_tests = set(self.getProperty('second_run_failures', []))
         clean_tree_results_did_exceed_test_failure_limit = self.getProperty('clean_tree_results_exceed_failure_limit')
         clean_tree_results_failing_tests = set(self.getProperty('clean_tree_run_failures', []))
-        flaky_failures = first_results_failing_tests.union(second_results_failing_tests) - first_results_failing_tests.intersection(second_results_failing_tests)
-        num_flaky_failures = len(flaky_failures)
-        flaky_failures_string = ', '.join(sorted(flaky_failures)[:self.NUM_FAILURES_TO_DISPLAY])
 
         if (not first_results_failing_tests) and (not second_results_failing_tests):
             # If we've made it here, then layout-tests and re-run-layout-tests failed, which means
@@ -5114,6 +5120,19 @@ class AnalyzeLayoutTestsResults(buildstep.BuildStep, BugzillaMixin, GitHubMixin)
                 self.setProperty('build_summary', message)
                 return defer.returnValue(SUCCESS)
             return defer.returnValue(self.retry_build('Unexpected infrastructure issue, retrying build'))
+
+        # Ignore failures results-db already flagged as pre-existing (use the filtered lists) so a
+        # pre-existing flaky test is not blamed on the change. Done after the empty-check above, which
+        # must use the raw lists to detect the infrastructure 'no results' case.
+        first_run_failures_filtered = self.getProperty('first_run_failures_filtered', None)
+        if first_run_failures_filtered is not None:
+            first_results_failing_tests = set(first_run_failures_filtered)
+        second_run_failures_filtered = self.getProperty('second_run_failures_filtered', None)
+        if second_run_failures_filtered is not None:
+            second_results_failing_tests = set(second_run_failures_filtered)
+        flaky_failures = first_results_failing_tests.union(second_results_failing_tests) - first_results_failing_tests.intersection(second_results_failing_tests)
+        num_flaky_failures = len(flaky_failures)
+        flaky_failures_string = ', '.join(sorted(flaky_failures)[:self.NUM_FAILURES_TO_DISPLAY])
 
         if first_results_did_exceed_test_failure_limit and second_results_did_exceed_test_failure_limit:
             if (len(first_results_failing_tests) - len(clean_tree_results_failing_tests)) <= 5:
@@ -6143,7 +6162,7 @@ class RunAPITests(shell.Test, AddToLogMixin, ShellMixin):
         platform = self.getProperty('platform', None)
         configuration = {}
         if platform:
-            configuration['platform'] = platform
+            configuration['platform'] = ResultsDatabase.platform_for_query(platform)
         style = self.getProperty('configuration', None)
         if style and style in ['debug', 'release']:
             configuration['style'] = style
@@ -6469,7 +6488,7 @@ class FilterAPITestsForPlatform(shell.ShellCommand, AddToLogMixin):
         configuration = self.getProperty('configuration', 'debug')
 
         # iOS simulators have significant boot overhead, so use a lower cap
-        MAX_TESTS = 5 if platform == 'ios' else 30
+        MAX_TESTS = 2 if platform == 'ios' else 30
 
         self.log_observer = logobserver.BufferLogObserver(wantStdout=True, wantStderr=True)
         self.addLogObserver('stdio', self.log_observer)
@@ -6785,6 +6804,7 @@ class PrintConfiguration(steps.ShellSequence, ShellMixin):
             return 'Unknown'
 
         build_to_name_mapping = {
+            '27': 'Golden Gate',
             '26': 'Tahoe',
             '15': 'Sequoia',
             '14': 'Sonoma'
@@ -7623,22 +7643,20 @@ class ValidateCommitMessage(steps.ShellSequence, ShellMixin, AddToLogMixin):
         head_ref = self.getProperty('github.head.ref', 'HEAD')
         valid_reviewers = self.getProperty('valid_reviewers', [])
         invalid_reviewers = self.getProperty('invalid_reviewers', [])
+        is_cherry_pick = self.getProperty('classification', []) == ['Cherry-pick']
         reviewer_error_msg = '' if valid_reviewers else ' and no valid reviewer found'
         invalid_msg = ' and {} are not reviewers' if len(invalid_reviewers) > 1 else ' and {} is not a reviewer'
         if invalid_reviewers:
             reviewer_error_msg = invalid_msg.format(', '.join(invalid_reviewers))
 
         self.commands = []
+        reviewed_strings = '\\|'.join(self.REVIEWED_STRINGS)
+        reviewed_by_strings = '\\|'.join(self.REVIEWED_STRINGS[:3])
         commands = [
             f"git log {head_ref} ^{base_ref} | grep -q '{self.OOPS_RE}' && echo 'Commit message contains (OOPS!){reviewer_error_msg}' || test $? -eq 1",
             f"git log {head_ref} ^{base_ref} | grep -q 'by NOBODY' && echo 'Commit message contains \"by NOBODY\"{reviewer_error_msg}' || test $? -eq 1",
-            "git log {} ^{} > commit_msg.txt; grep -q '\\({}\\)' commit_msg.txt || echo 'No reviewer information in commit message';".format(
-                head_ref, base_ref,
-                '\\|'.join(self.REVIEWED_STRINGS)
-            ), "git log {} ^{} | grep '\\({}\\)' || true".format(
-                head_ref, base_ref,
-                '\\|'.join(self.REVIEWED_STRINGS[:3]),
-            ),
+            f"git log --format=%B {head_ref} ^{base_ref} > commit_msg.txt; grep -q '^[[:space:]]*\\({reviewed_strings}\\)' commit_msg.txt || echo 'No reviewer information in commit message';",
+            f"git log --format=%B {head_ref} ^{base_ref} | grep '^[[:space:]]*\\({reviewed_by_strings}\\)' || true",
         ]
         for command in commands:
             self.commands.append(util.ShellArg(command=self.shell_command(command), logname='stdio', haltOnFailure=True))
@@ -7679,7 +7697,7 @@ class ValidateCommitMessage(steps.ShellSequence, ShellMixin, AddToLogMixin):
                     if not self.is_reviewer(reviewer):
                         self.summary = self.summary.format(reviewer)
                         break
-            elif reviewers and author and any([author.startswith(reviewer) for reviewer in reviewers]):
+            elif reviewers and author and not is_cherry_pick and any([author.startswith(reviewer) for reviewer in reviewers]):
                 self.summary = f"'{author}' cannot review their own change"
                 rc = FAILURE
             else:
@@ -8418,7 +8436,7 @@ class FindUnexpectedStaticAnalyzerResults(shell.ShellCommand, AnalyzeChange, Add
         platform = self.getProperty('platform', None)
         configuration = {}
         if platform:
-            configuration['platform'] = platform
+            configuration['platform'] = ResultsDatabase.platform_for_query(platform)
         style = self.getProperty('configuration', None)
         if style and style in ['debug', 'release']:
             configuration['style'] = style

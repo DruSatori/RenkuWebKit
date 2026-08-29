@@ -1486,7 +1486,7 @@ static NSString* errorValidatingVertexStageIn(const ShaderModule::VertexStageIn*
     return nil;
 }
 
-std::pair<Ref<RenderPipeline>, NSString*> Device::createRenderPipeline(const WGPURenderPipelineDescriptor& descriptor, bool isAsync)
+std::pair<Ref<RenderPipeline>, NSString*> Device::createRenderPipeline(const WGPURenderPipelineDescriptor& descriptor, bool isAsync, const RenderPipeline* pipelineToReplace)
 {
     if (!validateRenderPipeline(descriptor) || !isValid())
         return returnInvalidRenderPipeline(*this, isAsync, "device or descriptor is not valid"_s);
@@ -1501,7 +1501,11 @@ std::pair<Ref<RenderPipeline>, NSString*> Device::createRenderPipeline(const WGP
 
     RefPtr<PipelineLayout> pipelineLayout;
     Vector<Vector<WGPUBindGroupLayoutEntry>> bindGroupEntries;
-    if (descriptor.layout) {
+    if (pipelineToReplace) {
+        pipelineLayout = &pipelineToReplace->pipelineLayout();
+        if (!isValidToUseWithDevice(*pipelineLayout, *this))
+            return returnInvalidRenderPipeline(*this, isAsync, "Pipeline layout is not valid or created from different device"_s);
+    } else if (descriptor.layout) {
         Ref layout = WebGPU::fromAPI(descriptor.layout);
         if (!isValidToUseWithDevice(layout.get(), *this))
             return returnInvalidRenderPipeline(*this, isAsync, "Pipeline layout is not valid or created from different device"_s);
@@ -1783,6 +1787,19 @@ void Device::createRenderPipelineAsync(const WGPURenderPipelineDescriptor& descr
         callback(WGPUCreatePipelineAsyncStatus_ValidationError, WTF::move(pipelineAndError.first), WTF::move(pipelineAndError.second));
 }
 
+void Device::createRenderPipelineWithPipelineLayoutFromPipelineAsync(const WGPURenderPipelineDescriptor& descriptor, const RenderPipeline& pipelineToReplace, CompletionHandler<void(WGPUCreatePipelineAsyncStatus, Ref<RenderPipeline>&&, String&& message)>&& callback)
+{
+    bool wasErrorReportingPaused = pauseErrorReporting(true);
+    auto pipelineAndError = createRenderPipeline(descriptor, true, &pipelineToReplace);
+    pauseErrorReporting(wasErrorReportingPaused);
+    if (auto inst = instance(); inst.get()) {
+        inst->scheduleWork([protectedThis = protect(*this), pipeline = WTF::move(pipelineAndError.first), callback = WTF::move(callback), error = WTF::move(pipelineAndError.second)]() mutable {
+            callback((protectedThis->isDestroyed() || pipeline->isValid()) ? WGPUCreatePipelineAsyncStatus_Success : WGPUCreatePipelineAsyncStatus_ValidationError, WTF::move(pipeline), WTF::move(error));
+        });
+    } else
+        callback(WGPUCreatePipelineAsyncStatus_ValidationError, WTF::move(pipelineAndError.first), WTF::move(pipelineAndError.second));
+}
+
 WTF_MAKE_TZONE_ALLOCATED_IMPL(RenderPipeline);
 
 RenderPipeline::RenderPipeline(MTLPrimitiveType primitiveType, std::optional<MTLIndexType> indexType, MTLWinding frontFace, MTLCullMode cullMode, MTLDepthClipMode clipMode, MTLDepthStencilDescriptor *depthStencilDescriptor, Ref<PipelineLayout>&& pipelineLayout, float depthBias, float depthBiasSlopeScale, float depthBiasClamp, uint32_t sampleMask, MTLRenderPipelineDescriptor* renderPipelineDescriptor, uint32_t colorAttachmentCount, const WGPURenderPipelineDescriptor& descriptor, RequiredBufferIndicesContainer&& requiredBufferIndices, BufferBindingSizesForPipeline&& minimumBufferSizes, uint64_t uniqueId, uint32_t vertexShaderBindingCount, Device& device)
@@ -1946,15 +1963,8 @@ bool RenderPipeline::validateRenderBundle(const WGPURenderBundleEncoderDescripto
     if (descriptor.sampleCount != m_descriptor.multisample.count)
         return false;
 
-    if (!m_descriptor.fragment) {
-        if (descriptor.colorFormatCount || descriptor.depthStencilFormat != WGPUTextureFormat_Undefined)
-            return false;
-
-        return true;
-    }
-
-    auto& fragment = *m_descriptor.fragment;
-    for (size_t i = 0, maxTargetCount = std::max<size_t>(fragment.targetCount, descriptor.colorFormatCount); i < maxTargetCount; ++i) {
+    size_t fragmentTargetCount = m_descriptor.fragment ? m_descriptor.fragment->targetCount : 0;
+    for (size_t i = 0, maxTargetCount = std::max<size_t>(fragmentTargetCount, descriptor.colorFormatCount); i < maxTargetCount; ++i) {
         auto colorFormat = i < descriptor.colorFormatCount ? descriptor.colorFormatsSpan()[i] : WGPUTextureFormat_Undefined;
         auto descriptorFormat = i < m_descriptorTargets.size() ? m_descriptorTargets[i].format : WGPUTextureFormat_Undefined;
         if (descriptorFormat != colorFormat)

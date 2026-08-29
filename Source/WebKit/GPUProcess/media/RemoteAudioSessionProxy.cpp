@@ -30,12 +30,14 @@
 
 #include "GPUConnectionToWebProcess.h"
 #include "GPUProcess.h"
+#include "GPUProcessProxyMessages.h"
 #include "Logging.h"
 #include "RemoteAudioSessionMessages.h"
 #include "RemoteAudioSessionProxyManager.h"
 #include "RemoteAudioSessionProxyMessages.h"
 #include <WebCore/AudioSession.h>
 #include <WebCore/AVAudioSessionCaptureDeviceManager.h>
+#include <wtf/RunLoop.h>
 #include <wtf/TZoneMalloc.h>
 
 #define MESSAGE_CHECK(assertion) MESSAGE_CHECK_BASE(assertion, protect(connection()).ptr())
@@ -83,6 +85,7 @@ RemoteAudioSessionConfiguration RemoteAudioSessionProxy::configuration()
         m_sceneIdentifier,
         m_soundStageSize,
         session->categoryOverride(),
+        m_active,
     };
 }
 
@@ -106,27 +109,40 @@ void RemoteAudioSessionProxy::setPreferredBufferSize(uint64_t size)
 
 void RemoteAudioSessionProxy::tryToSetActive(bool active, SetActiveCompletion&& completion)
 {
-    Ref manager = audioSessionManager();
-    auto success = manager->tryToSetActiveForProcess(*this, active);
-    bool hasActiveChanged = success && m_active != active;
-    if (success) {
-        m_active = active;
-        if (m_active)
-            m_isInterrupted = false;
-
+    Ref manager = Ref { audioSessionManager() };
+    manager->tryToSetActiveForProcess(*this, active)->whenSettled(
+        RunLoop::mainSingleton(),
+        [this, protectedThis = Ref { *this }, manager = WTF::move(manager), active, completion = WTF::move(completion)](auto&& result) mutable {
+            bool success = result.has_value();
+            bool hasActiveChanged = success && m_active != active;
+            if (success) {
+                m_active = active;
+                if (m_active)
+                    m_isInterrupted = false;
 #if ENABLE(MEDIA_STREAM) && PLATFORM(IOS_FAMILY)
-        if (m_active)
-            AVAudioSessionCaptureDeviceManager::singleton().setPreferredSpeakerID(m_speakerID);
+                if (m_active)
+                    AVAudioSessionCaptureDeviceManager::singleton().setPreferredSpeakerID(m_speakerID);
 #endif
-    }
+            }
+            completion(success);
+            if (hasActiveChanged && m_gpuConnection.get()) {
+                configurationChanged();
+                // Also tell the UI-process RemoteMediaSessionManagerProxy singleton (the audio-session
+                // authority under site isolation) this process's active state, so its activation gate uses
+                // the value the GPU process owns rather than one relayed by the untrusted WebContent
+                // process. Guarded by the connection being live: processIdentifier() dereferences it, and
+                // when the process is gone the UI process cleans up via webProcessWillShutDown anyway.
+                if (RefPtr parentConnection = GPUProcess::singleton().parentProcessConnection())
+                    parentConnection->send(Messages::GPUProcessProxy::AudioSessionActiveStateChangedForProcess(processIdentifier(), m_active), 0);
+            }
+            manager->updatePresentingProcesses();
+            manager->updateSpatialExperience();
+        });
+}
 
-    completion(success);
-
-    if (hasActiveChanged)
-        configurationChanged();
-
-    manager->updatePresentingProcesses();
-    manager->updateSpatialExperience();
+void RemoteAudioSessionProxy::tryToSetActiveSync(bool active, SetActiveCompletion&& completion)
+{
+    tryToSetActive(active, WTF::move(completion));
 }
 
 void RemoteAudioSessionProxy::setIsPlayingToBluetoothOverride(std::optional<bool>&& value)

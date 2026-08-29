@@ -55,26 +55,73 @@ struct FlexTrack {
     }
 };
 
+enum class ExtraSpaceDistributionTarget : bool { BaseSizes, GrowthLimits };
+
+// Content and flexible tracks are resolved in separate phases.
+enum class ResolveIntrinsicTrackSizesPhase : bool { ContentSizedTracks, FlexibleTracks };
+
+// The passes of https://drafts.csswg.org/css-grid-1/#algo-spanning-items, one per item, each named
+// after the track sizing function it distributes space to. Legacy's TrackSizeComputationPhase
+// enumerates the same items, except that a single ResolveMaxContentMinimums covers both halves of
+// item 3.
+enum class GridItemSizeContributionType : uint8_t {
+    ForIntrinsicMinimums, // Item 1: "tracks with an intrinsic min track sizing function".
+    ForContentBasedMinimums, // Item 2: "a min track sizing function of min-content or max-content".
+    ForAutoOrMaxContentMinimums, // Item 3, under a max-content constraint: "a min track sizing function of auto or max-content".
+    ForMaxContentMinimums, // Item 3, in all cases: "a min track sizing function of max-content".
+    ForIntrinsicMaximums, // Item 5: "tracks with intrinsic max track sizing function".
+    ForMaxContentMaximums // Item 6: "tracks with a max track sizing function of max-content".
+};
+
 struct UnsizedTrack {
     LayoutUnit baseSize;
     LayoutUnit growthLimit;
     const TrackSizingFunctions trackSizingFunction;
+    // https://drafts.csswg.org/css-grid-1/#infinitely-growable
+    // FIXME: Add a RAII helper to set this flag when a track's growth limit is changed from infinite to finite
+    // while resolving intrinsic maximums.
+    bool infinitelyGrowable { false };
+
+    // https://drafts.csswg.org/css-grid-1/#extra-space
+    // This track's affected size: its base size when affecting base sizes, its growth limit when
+    // affecting growth limits. Per the spec: "For infinite growth limits, substitute the track's base
+    // size."
+    LayoutUnit affectedSize(ExtraSpaceDistributionTarget spaceDistributionTarget) const
+    {
+        if (spaceDistributionTarget == ExtraSpaceDistributionTarget::BaseSizes)
+            return baseSize;
+        // Growth limits: substitute the base size for an infinite growth limit.
+        return growthLimit == LayoutUnit::max() ? baseSize : growthLimit;
+    }
+
+    // https://drafts.csswg.org/css-grid-1/#extra-space
+    // The limit at which this track's item-incurred increase freezes. For base sizes, that's the
+    // growth limit. For growth limits, it's the growth limit if finite and not infinitely growable,
+    // otherwise infinity.
+    // FIXME: handle fit-content() argument if it has one.
+    LayoutUnit freezeLimit(ExtraSpaceDistributionTarget spaceDistributionTarget) const
+    {
+        if (spaceDistributionTarget == ExtraSpaceDistributionTarget::BaseSizes)
+            return growthLimit;
+        // Growth limits: an infinitely-growable track has no ceiling; otherwise its growth limit.
+        return infinitelyGrowable ? LayoutUnit::max() : growthLimit;
+    }
 };
 
 using GridItemIndexes = Vector<size_t>;
 
 struct InflexibleTrackState {
-    HashSet<size_t> inflexibleTracks;
+    BitVector inflexibleTracks;
 
     bool isFlexible(size_t trackIndex, const UnsizedTrack& track) const
     {
         return track.trackSizingFunction.max.isFlex()
-            && !inflexibleTracks.contains(trackIndex);
+            && !inflexibleTracks.get(trackIndex);
     }
 
     void markAsInflexible(size_t trackIndex)
     {
-        inflexibleTracks.add(trackIndex);
+        inflexibleTracks.set(trackIndex);
     }
 };
 
@@ -91,17 +138,26 @@ static PlacedGridItemSpanList spannedLinesList(const TrackSizingItemList& trackS
 }
 
 struct ResolveIntrinsicTrackSizesContext {
-    ResolveIntrinsicTrackSizesContext(const TrackSizingItemList& trackSizingItems, const GridItemSizingFunctions& gridItemSizingFunctions, const TrackSizingFunctionsList& trackSizingFunctionsList, const AxisConstraint& axisConstraint)
+    ResolveIntrinsicTrackSizesContext(const TrackSizingItemList& trackSizingItems, const GridItemSizingFunctions& gridItemSizingFunctions, const TrackSizingFunctionsList& trackSizingFunctionsList, const AxisConstraint& axisConstraint, LayoutUnit gapSize)
         : trackSizingItems(trackSizingItems)
         , gridItemSizingFunctions(gridItemSizingFunctions)
         , trackSizingFunctionsList(trackSizingFunctionsList)
-        , axisConstraint(axisConstraint) { }
+        , axisConstraint(axisConstraint)
+        , gapSize(gapSize) { }
 
     const TrackSizingItemList& trackSizingItems;
     const GridItemSizingFunctions& gridItemSizingFunctions;
     const TrackSizingFunctionsList& trackSizingFunctionsList;
     const AxisConstraint& axisConstraint;
+    const LayoutUnit gapSize;
 };
+
+static bool isSizedUnderMinOrMaxContentConstraint(const AxisConstraint& axisConstraint)
+{
+    auto scenario = axisConstraint.scenario();
+    return scenario == AxisConstraint::FreeSpaceScenario::MinContent
+        || scenario == AxisConstraint::FreeSpaceScenario::MaxContent;
+}
 
 // https://drafts.csswg.org/css-grid-1/#algo-find-fr-size
 // Step 1-3: Compute Hypothetical fr Size
@@ -175,6 +231,19 @@ static GridItemIndexes itemsSpanningFlexibleTracks(const UnsizedTracks& unsizedT
     return spanningItems;
 }
 
+// https://drafts.csswg.org/css-grid-1/#algo-content
+static GridItemIndexes itemsToAccommodate(const UnsizedTracks& unsizedTracks, const PlacedGridItemSpanList& gridItemSpanList, ResolveIntrinsicTrackSizesPhase phase)
+{
+    if (phase == ResolveIntrinsicTrackSizesPhase::ContentSizedTracks) {
+        // https://drafts.csswg.org/css-grid-1/#algo-spanning-items
+        notImplemented();
+        return { };
+    }
+
+    // https://drafts.csswg.org/css-grid-1/#algo-spanning-flex-items
+    return itemsSpanningFlexibleTracks(unsizedTracks, gridItemSpanList);
+}
+
 using TrackIndexes = Vector<size_t>;
 static TrackIndexes tracksWithIntrinsicSizingFunction(const UnsizedTracks& unsizedTracks)
 {
@@ -230,7 +299,7 @@ static LayoutUnit minimumContribution(const TrackSizingItemList& trackSizingItem
     auto& trackSizingItem = trackSizingItems[gridItemIndex];
     auto& preferredSize = trackSizingItem.computedSizes.preferredSize;
     if (GridLayoutUtils::preferredSizeBehavesAsAuto(preferredSize) || GridLayoutUtils::sizeDependsOnContainingBlockSize(preferredSize))
-        return gridItemSizingFunctions.usedMinimumSize(trackSizingItem.gridItem, trackSizingFunctions, trackSizingItem.borderAndPadding, { }, trackSizingItem.oppositeAxisConstraint);
+        return gridItemSizingFunctions.usedMinimumSize(trackSizingItem.gridItem, trackSizingFunctions, trackSizingItem.borderAndPadding, trackSizingItem.oppositeAxisConstraint);
     return gridItemSizingFunctions.minContentContribution(trackSizingItem.gridItem, trackSizingItem.oppositeAxisConstraint);
 }
 
@@ -249,13 +318,14 @@ static std::optional<LayoutUnit> fixedMaxTrackSizingFunctionSum(const WTF::Range
 {
     LayoutUnit sum;
     for (size_t trackIndex = itemSpan.begin(); trackIndex < itemSpan.end(); ++trackIndex) {
-        auto& maxTrackSizingFunction = unsizedTracks[trackIndex].trackSizingFunction.max;
+        auto& trackSizingFunction = unsizedTracks[trackIndex].trackSizingFunction;
+        auto& maxTrackSizingFunction = trackSizingFunction.max;
         if (!maxTrackSizingFunction.isLength())
             return { };
         auto fixedValue = maxTrackSizingFunction.length().tryFixed();
         if (!fixedValue)
             return { };
-        sum += LayoutUnit { fixedValue->resolveZoom(Style::ZoomNeeded { }) };
+        sum += Style::evaluate<LayoutUnit>(*fixedValue, trackSizingFunction.zoom);
     }
     return sum;
 }
@@ -311,17 +381,25 @@ static void sizeTracksToFitNonSpanningItems(const ResolveIntrinsicTrackSizesCont
                 return std::max({ }, std::ranges::max(itemContributions));
             },
             [&](const CSS::Keyword::Auto&) -> LayoutUnit {
-                auto isBeingSizedUnderMinOrMaxContentConstraint = [] {
-                    notImplemented();
-                    return false;
-                };
-                // If the track has an auto min track sizing function and the grid container
-                // is being sized under a min-/max-content constraint, set the track’s base
-                // size to the maximum of its items’ limited min-content
-                // contributions, floored at zero.
-                if (isBeingSizedUnderMinOrMaxContentConstraint()) {
-                    ASSERT_NOT_IMPLEMENTED_YET();
-                    return { };
+                // If the track has an auto min track sizing function and the grid container is
+                // being sized under a min-/max-content constraint, its base size should be the
+                // maximum of its items’ limited min-content contributions, floored at zero.
+                if (isSizedUnderMinOrMaxContentConstraint(resolveIntrinsicTrackSizesContext.axisConstraint)) {
+                    // The limited min-/max-content contribution of an item is (for this purpose) its min-/max-content contribution (accordingly),
+                    auto minContentSizeContributions = minContentContributions(trackSizingItems, singleSpanningItemsIndexes, gridItemSizingFunctions);
+
+                    // limited by the max track sizing function (which could be the argument to a fit-content() track sizing function) if that is fixed
+                    auto fixedMaxTrackSizingFunctionSums = singleSpanningItemsIndexes.map([&](size_t gridItemIndex) {
+                        return fixedMaxTrackSizingFunctionSum(trackSizingItems[gridItemIndex].spannedLines, unsizedTracks);
+                    });
+
+                    // and ultimately floored by its minimum contribution.
+                    auto itemMinimumContributions = minimumContributions(trackSizingItems, singleSpanningItemsIndexes, gridItemSizingFunctions, resolveIntrinsicTrackSizesContext.trackSizingFunctionsList);
+
+                    auto limitedContributions = limitedContentContributions(minContentSizeContributions, fixedMaxTrackSizingFunctionSums, itemMinimumContributions);
+                    if (limitedContributions.isEmpty())
+                        return { };
+                    return std::max({ }, std::ranges::max(limitedContributions));
                 }
                 // Otherwise, set the track’s base size to the maximum of its items’ minimum
                 // contributions, floored at zero.
@@ -370,164 +448,275 @@ static void sizeTracksToFitNonSpanningItems(const ResolveIntrinsicTrackSizesCont
     }
 }
 
+// https://drafts.csswg.org/css-grid-1/#extra-space
+// 2.2: Distribute space up to limits: UpToGrowthLimit
+// 2.3: Distribute space to non-affected tracks: UpToGrowthLimit
+// 2.4: Distribute space beyond limits: BeyondGrowthLimit
+enum class SpaceDistributionLimit : bool { UpToGrowthLimit, BeyondGrowthLimit };
+
 // Used for space distribution.
-static Vector<size_t> indexesForUnfrozenAffectedTracks(const TrackIndexes& affectedTracks, const WTF::Range<size_t>& itemSpan,
-    const UnsizedTracks& unsizedTracks, const Vector<LayoutUnit>& itemIncurredIncreases)
+static Vector<size_t> indexesForUnfrozenAffectedTracks(const Vector<size_t>& spannedAffectedTracks,
+    const UnsizedTracks& unsizedTracks, const Vector<LayoutUnit>& itemIncurredIncreases, ExtraSpaceDistributionTarget target, SpaceDistributionLimit limit)
 {
+    if (limit == SpaceDistributionLimit::BeyondGrowthLimit)
+        return spannedAffectedTracks;
     Vector<size_t> indexes;
-    for (auto [affectedIndex, trackIndex] : WTF::indexedRange(affectedTracks)) {
-        if (itemSpan.contains(trackIndex) && unsizedTracks[trackIndex].baseSize + itemIncurredIncreases[affectedIndex] < unsizedTracks[trackIndex].growthLimit)
-            indexes.append(affectedIndex);
+    for (auto trackIndex : spannedAffectedTracks) {
+        if (unsizedTracks[trackIndex].affectedSize(target) + itemIncurredIncreases[trackIndex] < unsizedTracks[trackIndex].freezeLimit(target))
+            indexes.append(trackIndex);
     }
     return indexes;
 }
 
+// Distributes space equally among trackIndexes in successive rounds, freezing tracks (per
+// spaceDistributedToTrack, below) as needed, until space is exhausted or no tracks remain unfrozen.
+// FIXME: https://drafts.csswg.org/css-grid-1/#algo-spanning-flex-items update to handle flex tracks
+// which do not distribute space equally, but according to their flex factor.
+static void distributeSpaceEquallyAmongTracks(LayoutUnit& space, const Vector<size_t>& trackIndexes,
+    const UnsizedTracks& unsizedTracks, Vector<LayoutUnit>& itemIncurredIncreases, ExtraSpaceDistributionTarget target, SpaceDistributionLimit limit)
+{
+    auto unfrozenTrackIndexes = indexesForUnfrozenAffectedTracks(trackIndexes, unsizedTracks, itemIncurredIncreases, target, limit);
+    while (!unfrozenTrackIndexes.isEmpty() && space > 0) {
+        auto tracksRemainingForDistributionCount = unfrozenTrackIndexes.size();
+
+        // https://drafts.csswg.org/css-grid-1/#extra-space
+        // Step 2.2, "Distribute space up to limits" (SpaceDistributionLimit::UpToGrowthLimit): "Find the
+        // item-incurred increase for each affected track by: distributing the space equally among these
+        // tracks, freezing a track's item-incurred increase as its affected size + item-incurred increase
+        // reaches its limit (and continuing to grow the unfrozen tracks as needed)."
+        // Step 2.4, "Distribute space beyond limits" (SpaceDistributionLimit::BeyondGrowthLimit): "If extra
+        // space remains at this point, unfreeze and continue to distribute space to the item-incurred
+        // increase of…"
+        auto spaceDistributedToTrack = [&](size_t trackIndex) {
+            auto spaceDistributed = space / tracksRemainingForDistributionCount;
+            if (limit == SpaceDistributionLimit::BeyondGrowthLimit)
+                return spaceDistributed;
+            auto& track = unsizedTracks[trackIndex];
+            auto spaceRemainingUntilLimit = track.freezeLimit(target) - (track.affectedSize(target) + itemIncurredIncreases[trackIndex]);
+            return std::min(spaceDistributed, spaceRemainingUntilLimit);
+        };
+
+        for (auto trackIndex : unfrozenTrackIndexes) {
+            auto spaceDistributed = spaceDistributedToTrack(trackIndex);
+            itemIncurredIncreases[trackIndex] += spaceDistributed;
+            space -= spaceDistributed;
+            --tracksRemainingForDistributionCount;
+        }
+
+        // BeyondGrowthLimit distributes without a per-track cap, so all space should be distributed.
+        if (limit == SpaceDistributionLimit::BeyondGrowthLimit) {
+            ASSERT(!space);
+            break;
+        }
+        unfrozenTrackIndexes = indexesForUnfrozenAffectedTracks(trackIndexes, unsizedTracks, itemIncurredIncreases, target, limit);
+    }
+}
+
+// https://drafts.csswg.org/css-grid-1/#algo-spanning-items
+static bool shouldTrackAccommodateContributionType(const UnsizedTrack& track, GridItemSizeContributionType sizeContributionType)
+{
+    auto& minTrackSizingFunction = track.trackSizingFunction.min;
+    auto& maxTrackSizingFunction = track.trackSizingFunction.max;
+    switch (sizeContributionType) {
+    case GridItemSizeContributionType::ForIntrinsicMinimums:
+        return minTrackSizingFunction.isContentSized();
+    case GridItemSizeContributionType::ForContentBasedMinimums:
+        return minTrackSizingFunction.isLength() && (minTrackSizingFunction.length().isMinContent() || minTrackSizingFunction.length().isMaxContent());
+    case GridItemSizeContributionType::ForAutoOrMaxContentMinimums:
+        return minTrackSizingFunction.isAuto() || (minTrackSizingFunction.isLength() && minTrackSizingFunction.length().isMaxContent());
+    case GridItemSizeContributionType::ForMaxContentMinimums:
+        return minTrackSizingFunction.isLength() && minTrackSizingFunction.length().isMaxContent();
+    case GridItemSizeContributionType::ForIntrinsicMaximums:
+        return maxTrackSizingFunction.isContentSized();
+    case GridItemSizeContributionType::ForMaxContentMaximums:
+        // https://drafts.csswg.org/css-grid-1/#track-sizing
+        // As a maximum, auto "represents the largest max-content contribution of the grid items
+        // occupying the grid track", so it is accommodated together with max-content here.
+        return maxTrackSizingFunction.isAuto()
+            || (maxTrackSizingFunction.isLength() && maxTrackSizingFunction.length().isMaxContent());
+    }
+    ASSERT_NOT_REACHED();
+    return false;
+}
+
+// Whether a track participates in the given phase: the content sized phase distributes space to
+// tracks which are not flexible, the flexible phase only to flexible tracks.
+// https://drafts.csswg.org/css-grid-1/#algo-spanning-flex-items
+// "...distributing space only to flexible tracks (i.e. treating all other tracks as having a fixed
+// sizing function)."
+static bool isTrackAffectedForSpaceDistributionInPhase(const UnsizedTrack& track, ResolveIntrinsicTrackSizesPhase phase)
+{
+    switch (phase) {
+    case ResolveIntrinsicTrackSizesPhase::ContentSizedTracks:
+        return !track.trackSizingFunction.max.isFlex();
+    case ResolveIntrinsicTrackSizesPhase::FlexibleTracks:
+        return track.trackSizingFunction.max.isFlex();
+    }
+    ASSERT_NOT_REACHED();
+    return false;
+}
+
 // https://drafts.csswg.org/css-grid-1/#extra-space
-static void distributeExtraSpaceToBaseSizes(UnsizedTracks& unsizedTracks, const GridItemIndexes& accommodatedItemsIndexes,
-    const PlacedGridItemSpanList& gridItemSpanList, const Vector<LayoutUnit>& sizeContributions, const TrackIndexes& affectedTracksIndexes)
+static void distributeExtraSpace(ExtraSpaceDistributionTarget spaceDistributionTarget, const TrackIndexes& affectedTracksIndexes,
+    const Vector<LayoutUnit>& sizeContributions, const GridItemIndexes& accommodatedItemsIndexes,
+    const PlacedGridItemSpanList& gridItemSpanList, UnsizedTracks& unsizedTracks, LayoutUnit gapSize)
 {
     ASSERT(accommodatedItemsIndexes.size() == sizeContributions.size());
 
-    // 1. Maintain separately for each affected track a planned increase, initially set to 0.
-    Vector<LayoutUnit> plannedIncreases(affectedTracksIndexes.size());
+    // 1. Maintain separately for each affected track a planned increase, initially set to 0. The
+    // vector is keyed by track index.
+    Vector<LayoutUnit> plannedIncreases(unsizedTracks.size());
 
     // 2. For each accommodated item...
     for (auto [contributionIndex, gridItemIndex] : WTF::indexedRange(accommodatedItemsIndexes)) {
-        // ...considering only tracks the item spans:
+        // considering only tracks the item spans:
         auto itemSpan = gridItemSpanList[gridItemIndex];
 
-        ASSERT(itemSpan.distance() == 1);
+        // Partition the spanned tracks into the affected tracks, which receive space in 2.2, and
+        // the non-affected tracks, which never receive space but reduce spaceToDistribute in 2.3.
+        Vector<size_t> spannedAffectedTracks;
+        Vector<size_t> spannedNonAffectedTracks;
+        for (size_t trackIndex = itemSpan.begin(); trackIndex < itemSpan.end(); ++trackIndex) {
+            if (affectedTracksIndexes.contains(trackIndex))
+                spannedAffectedTracks.append(trackIndex);
+            else
+                spannedNonAffectedTracks.append(trackIndex);
+        }
 
-        // 2.1. Find the space to distribute: the item's size contribution minus the base sizes of
-        //      every track it spans, floored at zero.
-        LayoutUnit spannedBaseSizes;
+        // https://drafts.csswg.org/css-grid-1/#extra-space
+        // 2.1. "Find the space to distribute: Subtract the affected size of every spanned track
+        // (not just the affected tracks) from the item's size contribution, flooring it at
+        // zero. (For infinite growth limits, substitute the track's base size.)
+        //  This remaining size contribution is the space to distribute."
+        // https://drafts.csswg.org/css-grid-1/#gutters
+        // For the purpose of track sizing, each gutter is treated as an extra, empty,
+        // fixed-size track of the specified size, which is spanned by any
+        // grid items that span across its corresponding grid line.
+        LayoutUnit spannedSizes;
         for (size_t trackIndex = itemSpan.begin(); trackIndex < itemSpan.end(); ++trackIndex)
-            spannedBaseSizes += unsizedTracks[trackIndex].baseSize;
-        auto spaceToDistribute = std::max(0_lu, sizeContributions[contributionIndex] - spannedBaseSizes);
+            spannedSizes += unsizedTracks[trackIndex].affectedSize(spaceDistributionTarget);
+        auto spannedGutters = GridLayoutUtils::totalGuttersSize(itemSpan.distance(), gapSize);
+        auto spaceToDistribute = std::max(0_lu, sizeContributions[contributionIndex] - spannedSizes - spannedGutters);
         if (!spaceToDistribute)
             continue;
 
-        // 2.2. Distribute space up to limits: find the item-incurred increase for each affected
-        //      track...
-        Vector<LayoutUnit> itemIncurredIncreases(affectedTracksIndexes.size());
-        auto unfrozenIndexes = indexesForUnfrozenAffectedTracks(affectedTracksIndexes, itemSpan, unsizedTracks, itemIncurredIncreases);
-        while (!unfrozenIndexes.isEmpty() && spaceToDistribute) {
+        // 2.2. Distribute space up to limits:
+        Vector<LayoutUnit> itemIncurredIncreases(unsizedTracks.size());
+        distributeSpaceEquallyAmongTracks(spaceToDistribute, spannedAffectedTracks, unsizedTracks, itemIncurredIncreases, spaceDistributionTarget, SpaceDistributionLimit::UpToGrowthLimit);
 
-            // ...by distributing the space equally among the affected tracks the item spans,
-            //  freezing a track once its base size plus that increase reaches its growth limit.
-            auto tracksRemainingForDistributionCount = unfrozenIndexes.size();
-            for (auto affectedIndex : unfrozenIndexes) {
-                auto& track = unsizedTracks[affectedTracksIndexes[affectedIndex]];
-                auto spaceRemainingUntilGrowthLimit = track.growthLimit - (track.baseSize + itemIncurredIncreases[affectedIndex]);
-                auto spaceDistributed = std::min(spaceToDistribute / tracksRemainingForDistributionCount, spaceRemainingUntilGrowthLimit);
-                itemIncurredIncreases[affectedIndex] += spaceDistributed;
-                spaceToDistribute -= spaceDistributed;
-                --tracksRemainingForDistributionCount;
-            }
-            unfrozenIndexes = indexesForUnfrozenAffectedTracks(affectedTracksIndexes, itemSpan, unsizedTracks, itemIncurredIncreases);
+        // https://drafts.csswg.org/css-grid-1/#extra-space
+        // 2.3. "Distribute space to non-affected tracks: If extra space remains at this point, and
+        // the item spans both affected tracks and non-affected tracks, distribute space as for the
+        // previous step, but into the non-affected tracks instead."
+        if (spaceToDistribute > 0 && !spannedAffectedTracks.isEmpty() && !spannedNonAffectedTracks.isEmpty()) {
+            // These tracks are not affected, so we don't need to track their item-incurred increases for later.
+            // The purpose of this step is to reduce spaceToDistribute, so we can just use a throwaway vector.
+            Vector<LayoutUnit> unappliedIncreases(unsizedTracks.size());
+            // In step 2.1. we subtracted the size of non-affected tracks from the item's size contribution.
+            // In this step, we are subtracting extra space up to the growth limit of the non-affected tracks.
+            distributeSpaceEquallyAmongTracks(spaceToDistribute, spannedNonAffectedTracks, unsizedTracks, unappliedIncreases, spaceDistributionTarget, SpaceDistributionLimit::UpToGrowthLimit);
         }
 
-        // 2.3. Distribute space to non-affected tracks: if extra space remains and the item spans
-        //      both affected and non-affected tracks, distribute it into the non-affected tracks.
-        auto distributeSpaceToNonAffectedTracks = [] {
-            notImplemented();
-        };
-        UNUSED_VARIABLE(distributeSpaceToNonAffectedTracks);
-
         // 2.4. Distribute space beyond limits: if extra space still remains, unfreeze and continue
-        //      distributing it to the item-incurred increases.
+        // distributing it to the item-incurred increases.
         auto distributeSpaceBeyondLimits = [] {
             notImplemented();
         };
-        UNUSED_VARIABLE(distributeSpaceBeyondLimits);
+        if (spaceToDistribute > 0)
+            distributeSpaceBeyondLimits();
 
         // 2.5. For each affected track, if its item-incurred increase is larger than its planned
-        //      increase, set the planned increase to that value.
-        for (auto [affectedIndex, trackIndex] : WTF::indexedRange(affectedTracksIndexes))
-            plannedIncreases[affectedIndex] = std::max(plannedIncreases[affectedIndex], itemIncurredIncreases[affectedIndex]);
+        // increase, set the planned increase to that value.
+        for (auto trackIndex : spannedAffectedTracks)
+            plannedIncreases[trackIndex] = std::max(plannedIncreases[trackIndex], itemIncurredIncreases[trackIndex]);
     }
 
-    // 3. Update the affected tracks' base sizes by adding in the planned increase.
-    for (auto [affectedTrackIndex, trackIndex] : WTF::indexedRange(affectedTracksIndexes))
-        unsizedTracks[trackIndex].baseSize += plannedIncreases[affectedTrackIndex];
+    // 3. "Update the tracks' affected sizes by adding in the planned increase [...] (If the affected
+    // size is an infinite growth limit, set it to the track's base size plus the planned increase.)"
+    if (spaceDistributionTarget == ExtraSpaceDistributionTarget::BaseSizes) {
+        for (auto trackIndex : affectedTracksIndexes)
+            unsizedTracks[trackIndex].baseSize += plannedIncreases[trackIndex];
+    } else {
+        for (auto trackIndex : affectedTracksIndexes) {
+            auto& track = unsizedTracks[trackIndex];
+            auto plannedIncrease = plannedIncreases[trackIndex];
+            if (track.growthLimit != LayoutUnit::max())
+                track.growthLimit += plannedIncrease;
+            else
+                track.growthLimit = track.baseSize + plannedIncrease;
+        }
+    }
 }
 
-template<typename MinTrackSizingFunctionPredicate>
-static TrackIndexes flexibleTracksMatching(const UnsizedTracks& unsizedTracks, MinTrackSizingFunctionPredicate&& minMatches)
+// Collects the tracks the given pass distributes space to.
+static TrackIndexes affectedTracks(const UnsizedTracks& unsizedTracks, GridItemSizeContributionType sizeContributionType, ResolveIntrinsicTrackSizesPhase phase)
 {
     TrackIndexes trackIndexes;
     for (auto [trackIndex, track] : WTF::indexedRange(unsizedTracks)) {
-        if (track.trackSizingFunction.max.isFlex() && minMatches(track.trackSizingFunction.min))
+        if (shouldTrackAccommodateContributionType(track, sizeContributionType) && isTrackAffectedForSpaceDistributionInPhase(track, phase))
             trackIndexes.append(trackIndex);
     }
     return trackIndexes;
 }
 
+// https://drafts.csswg.org/css-grid-1/#algo-spanning-items
 // https://drafts.csswg.org/css-grid-1/#algo-spanning-flex-items
-// Increase sizes to accommodate spanning items crossing flexible tracks: repeat the previous step
-// (https://drafts.csswg.org/css-grid-1/#algo-spanning-items) considering, together, all items that
-// span a track with a flexible sizing function, while distributing space only to flexible tracks.
-static void increaseSizesToAccommodateSpanningItemsCrossingFlexibleTracks(const ResolveIntrinsicTrackSizesContext& resolveIntrinsicTrackSizesContext,
-    UnsizedTracks& unsizedTracks)
+// The flexible phase is specified as repeating the content sized phase's steps, differing only in the
+// items it accommodates, the tracks it distributes space to, and in items 4-6 being vacuous for it.
+static void resolveIntrinsicTrackSizesWithSpanningItems(const ResolveIntrinsicTrackSizesContext& resolveIntrinsicTrackSizesContext,
+    UnsizedTracks& unsizedTracks, ResolveIntrinsicTrackSizesPhase phase)
 {
     auto gridItemSpanList = spannedLinesList(resolveIntrinsicTrackSizesContext.trackSizingItems);
-    auto spanningItems = itemsSpanningFlexibleTracks(unsizedTracks, gridItemSpanList);
+
+    auto spanningItems = itemsToAccommodate(unsizedTracks, gridItemSpanList, phase);
     if (spanningItems.isEmpty())
         return;
 
     auto scenario = resolveIntrinsicTrackSizesContext.axisConstraint.scenario();
-    bool isSizedUnderMinOrMaxContentConstraint = scenario == AxisConstraint::FreeSpaceScenario::MinContent || scenario == AxisConstraint::FreeSpaceScenario::MaxContent;
 
     auto& trackSizingItems = resolveIntrinsicTrackSizesContext.trackSizingItems;
     auto& gridItemSizingFunctions = resolveIntrinsicTrackSizesContext.gridItemSizingFunctions;
     auto& trackSizingFunctions = resolveIntrinsicTrackSizesContext.trackSizingFunctionsList;
+    auto gapSize = resolveIntrinsicTrackSizesContext.gapSize;
 
     auto minimumContributionsList = minimumContributions(trackSizingItems, spanningItems, gridItemSizingFunctions, trackSizingFunctions);
     Vector<std::optional<LayoutUnit>> fixedMaxTrackSizingFunctionSums;
-    if (isSizedUnderMinOrMaxContentConstraint) {
+    if (isSizedUnderMinOrMaxContentConstraint(resolveIntrinsicTrackSizesContext.axisConstraint)) {
         fixedMaxTrackSizingFunctionSums = spanningItems.map([&](size_t gridItemIndex) {
             return fixedMaxTrackSizingFunctionSum(trackSizingItems[gridItemIndex].spannedLines, unsizedTracks);
         });
     }
 
-    // For intrinsic minimums: distribute extra space to the base sizes of tracks with an intrinsic
+    // 1. For intrinsic minimums: distribute extra space to the base sizes of tracks with an intrinsic
     // min track sizing function, to accommodate these items' minimum contributions. If the grid
     // container is being sized under a min-/max-content constraint, use the items' limited min-content
     // contributions instead.
-    auto flexibleTracksWithIntrinsicMinimums = flexibleTracksMatching(unsizedTracks, [](const auto& trackSize) {
-        return trackSize.isContentSized();
-    });
-    auto minimumSizeContributions = isSizedUnderMinOrMaxContentConstraint
+    auto tracksWithIntrinsicMinimums = affectedTracks(unsizedTracks, GridItemSizeContributionType::ForIntrinsicMinimums, phase);
+    auto minimumSizeContributions = isSizedUnderMinOrMaxContentConstraint(resolveIntrinsicTrackSizesContext.axisConstraint)
         ? limitedContentContributions(minContentContributions(trackSizingItems, spanningItems, gridItemSizingFunctions), fixedMaxTrackSizingFunctionSums, minimumContributionsList)
         : minimumContributionsList;
-    distributeExtraSpaceToBaseSizes(unsizedTracks, spanningItems, gridItemSpanList, minimumSizeContributions, flexibleTracksWithIntrinsicMinimums);
+    distributeExtraSpace(ExtraSpaceDistributionTarget::BaseSizes, tracksWithIntrinsicMinimums, minimumSizeContributions, spanningItems, gridItemSpanList, unsizedTracks, gapSize);
 
-    // For content-based minimums: continue to distribute extra space to the base sizes of tracks with
+    // 2. For content-based minimums: continue to distribute extra space to the base sizes of tracks with
     // a min track sizing function of min-content or max-content, to accommodate the items' min-content
     // contributions.
     auto minContentSizeContributions = minContentContributions(trackSizingItems, spanningItems, gridItemSizingFunctions);
-    auto flexibleTracksWithContentBasedMinimums = flexibleTracksMatching(unsizedTracks, [](const auto& trackSize) {
-        return trackSize.isLength() && (trackSize.length().isMinContent() || trackSize.length().isMaxContent());
-    });
-    distributeExtraSpaceToBaseSizes(unsizedTracks, spanningItems, gridItemSpanList, minContentSizeContributions, flexibleTracksWithContentBasedMinimums);
+    auto tracksWithContentBasedMinimums = affectedTracks(unsizedTracks, GridItemSizeContributionType::ForContentBasedMinimums, phase);
+    distributeExtraSpace(ExtraSpaceDistributionTarget::BaseSizes, tracksWithContentBasedMinimums, minContentSizeContributions, spanningItems, gridItemSpanList, unsizedTracks, gapSize);
 
-    // For max-content minimums: if the grid container is being sized under a max-content constraint
+    // 3. For max-content minimums: if the grid container is being sized under a max-content constraint
     if (scenario == AxisConstraint::FreeSpaceScenario::MaxContent) {
         // continue to distribute extra space to the base sizes of tracks with a min track sizing function
         // of auto or max-content, to accommodate the items' limited max-content contributions...
-        auto flexibleTracksWithAutoOrMaxContentMinimums = flexibleTracksMatching(unsizedTracks, [](const auto& trackSize) {
-            return trackSize.isAuto() || (trackSize.isLength() && trackSize.length().isMaxContent());
-        });
+        auto tracksWithAutoOrMaxContentMinimums = affectedTracks(unsizedTracks, GridItemSizeContributionType::ForAutoOrMaxContentMinimums, phase);
         auto limitedMaxContentSizeContributions = limitedContentContributions(maxContentContributions(trackSizingItems, spanningItems, gridItemSizingFunctions), fixedMaxTrackSizingFunctionSums, minimumContributionsList);
-        distributeExtraSpaceToBaseSizes(unsizedTracks, spanningItems, gridItemSpanList, limitedMaxContentSizeContributions, flexibleTracksWithAutoOrMaxContentMinimums);
+        distributeExtraSpace(ExtraSpaceDistributionTarget::BaseSizes, tracksWithAutoOrMaxContentMinimums, limitedMaxContentSizeContributions, spanningItems, gridItemSpanList, unsizedTracks, gapSize);
     }
     // ...In all cases, distribute to tracks with a max-content min track sizing function
     // to accommodate the items' max-content contributions.
-    auto flexibleTracksWithMaxContentMinimums = flexibleTracksMatching(unsizedTracks, [](const auto& trackSize) {
-        return trackSize.isLength() && trackSize.length().isMaxContent();
-    });
+    auto tracksWithMaxContentMinimums = affectedTracks(unsizedTracks, GridItemSizeContributionType::ForMaxContentMinimums, phase);
     auto maxContentSizeContributions = maxContentContributions(trackSizingItems, spanningItems, gridItemSizingFunctions);
-    distributeExtraSpaceToBaseSizes(unsizedTracks, spanningItems, gridItemSpanList, maxContentSizeContributions, flexibleTracksWithMaxContentMinimums);
+    distributeExtraSpace(ExtraSpaceDistributionTarget::BaseSizes, tracksWithMaxContentMinimums, maxContentSizeContributions, spanningItems, gridItemSpanList, unsizedTracks, gapSize);
 
     // 4. If at this point any track's growth limit is now less than its base size, increase its
     //    growth limit to match its base size.
@@ -542,11 +731,15 @@ static void increaseSizesToAccommodateSpanningItemsCrossingFlexibleTracks(const 
     //    intrinsic max track sizing function, to accommodate these items' min-content contributions.
     //    Not applicable: a flexible track's max track sizing function is <flex>, which is not an
     //    intrinsic max track sizing function, so no flexible track is affected.
+    auto tracksWithIntrinsicMaximums = affectedTracks(unsizedTracks, GridItemSizeContributionType::ForIntrinsicMaximums, phase);
+    UNUSED_VARIABLE(tracksWithIntrinsicMaximums);
 
     // 6. For max-content maximums: distribute extra space to the growth limits of tracks with a
     //    max-content max track sizing function, to accommodate these items' max-content contributions.
     //    Not applicable: a flexible track's max track sizing function is <flex>, not max-content, so no
     //    flexible track is affected.
+    auto tracksWithMaxContentMaximums = affectedTracks(unsizedTracks, GridItemSizeContributionType::ForMaxContentMaximums, phase);
+    UNUSED_VARIABLE(tracksWithMaxContentMaximums);
 }
 
 // https://drafts.csswg.org/css-grid-1/#algo-content
@@ -566,13 +759,10 @@ static void resolveIntrinsicTrackSizes(const ResolveIntrinsicTrackSizesContext& 
     // 3. Increase sizes to accommodate spanning items crossing content-sized tracks:
     // Next, consider the items with a span of 2 that do not span a track with a flexible
     // sizing function.
-    auto increaseSizesToAccommodateSpanningItemsCrossingContentSizedTracks = [] {
-        notImplemented();
-    };
-    UNUSED_VARIABLE(increaseSizesToAccommodateSpanningItemsCrossingContentSizedTracks);
+    resolveIntrinsicTrackSizesWithSpanningItems(resolveIntrinsicTrackSizesContext, unsizedTracks, ResolveIntrinsicTrackSizesPhase::ContentSizedTracks);
 
     // 4. Increase sizes to accommodate spanning items crossing flexible tracks:
-    increaseSizesToAccommodateSpanningItemsCrossingFlexibleTracks(resolveIntrinsicTrackSizesContext, unsizedTracks);
+    resolveIntrinsicTrackSizesWithSpanningItems(resolveIntrinsicTrackSizesContext, unsizedTracks, ResolveIntrinsicTrackSizesPhase::FlexibleTracks);
 
     // 5. If any track still has an infinite growth limit, set its growth limit to its base size.
     for (auto& unsizedTrack : unsizedTracks) {
@@ -689,10 +879,9 @@ static UnsizedTracks initializeTrackSizes(const TrackSizingFunctionsList& trackS
             if (minTrackSizingFunction.isLength()) {
                 auto& trackBreadthLength = minTrackSizingFunction.length();
                 if (auto fixedValue = trackBreadthLength.tryFixed())
-                    return LayoutUnit { fixedValue->resolveZoom(Style::ZoomNeeded { }) };
+                    return Style::evaluate<LayoutUnit>(*fixedValue, trackSizingFunctions.zoom);
                 if (trackBreadthLength.isPercentOrCalculated())
-                    return Style::evaluate<LayoutUnit>(trackBreadthLength, availableGridSpace, Style::ZoomNeeded { });
-
+                    return Style::evaluate<LayoutUnit>(trackBreadthLength, availableGridSpace, trackSizingFunctions.zoom);
             }
 
             // An intrinsic sizing function
@@ -713,9 +902,9 @@ static UnsizedTracks initializeTrackSizes(const TrackSizingFunctionsList& trackS
             if (maxTrackSizingFunction.isLength()) {
                 auto trackBreadthLength = maxTrackSizingFunction.length();
                 if (auto fixedValue = trackBreadthLength.tryFixed())
-                    return LayoutUnit { fixedValue->resolveZoom(Style::ZoomNeeded { }) };
+                    return Style::evaluate<LayoutUnit>(*fixedValue, trackSizingFunctions.zoom);
                 if (trackBreadthLength.isPercentOrCalculated())
-                    return Style::evaluate<LayoutUnit>(trackBreadthLength, availableGridSpace, Style::ZoomNeeded { });
+                    return Style::evaluate<LayoutUnit>(trackBreadthLength, availableGridSpace, trackSizingFunctions.zoom);
             }
 
             // An intrinsic sizing function
@@ -979,7 +1168,7 @@ TrackSizes TrackSizingAlgorithm::sizeTracks(const TrackSizingItemList& trackSizi
     auto unsizedTracks = initializeTrackSizes(trackSizingFunctions, availableGridSpace.value_or(0_lu));
 
     // 2. Resolve Intrinsic Track Sizes
-    resolveIntrinsicTrackSizes(ResolveIntrinsicTrackSizesContext(trackSizingItems, gridItemSizingFunctions, trackSizingFunctions, axisConstraint), unsizedTracks);
+    resolveIntrinsicTrackSizes(ResolveIntrinsicTrackSizesContext(trackSizingItems, gridItemSizingFunctions, trackSizingFunctions, axisConstraint, gapSize), unsizedTracks);
 
     // 3. Maximize Tracks
     maximizeTracks(unsizedTracks, axisConstraint, gapSize);

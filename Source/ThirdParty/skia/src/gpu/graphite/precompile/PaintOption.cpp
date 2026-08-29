@@ -75,9 +75,11 @@ void PaintOption::toKey(const KeyContext& keyContext) const {
 
     // Root Node 0 is the source color, which is the output of all effects post dithering
     // TODO(michaelludwig): This will be used to change from src-over to src in certain scenarios.
+    keyContext.paintParamsKeyBuilder()->addRootBlockHeader(RootBlockType::kSrcColor);
     [[maybe_unused]] bool isOpaque = this->handleDithering(keyContext);
 
     // Root Node 1 is the final blender
+    keyContext.paintParamsKeyBuilder()->addRootBlockHeader(RootBlockType::kFinalBlend);
     std::optional<SkBlendMode> finalBlendMode =
             this->finalBlender() ? this->finalBlender()->priv().asBlendMode()
                                  : SkBlendMode::kSrcOver;
@@ -109,6 +111,15 @@ void PaintOption::toKey(const KeyContext& keyContext) const {
                                                         fTargetFormat,
                                                         *finalBlendMode,
                                                         effectiveCoverage);
+        // Match PaintParams::toKey's logic to convert kSrcOver to kSrc
+        if (finalBlendMode == SkBlendMode::kSrcOver && isOpaque) {
+            const bool dstUsageNone = !hasAnalyticClip && fRendererCoverage == Coverage::kNone;
+            if (dstUsageNone && optimizeSrcBlend) {
+                SkASSERT(CanUseHardwareBlending(keyContext.caps(), fTargetFormat,
+                                                SkBlendMode::kSrc, fRendererCoverage));
+                finalBlendMode = SkBlendMode::kSrc;
+            }
+        }
         if (!dstReadReq || (finalBlendMode == SkBlendMode::kSrc && optimizeSrcBlend)) {
             AddFixedBlendMode(keyContext, *finalBlendMode);
         } else {
@@ -117,7 +128,10 @@ void PaintOption::toKey(const KeyContext& keyContext) const {
     }
 
     // Optional Root Node 2 is the clip
-    this->handleClipping(keyContext);
+    if (fClipShader.first || fAnalyticClip) {
+        keyContext.paintParamsKeyBuilder()->addRootBlockHeader(RootBlockType::kClip);
+        this->handleClipping(keyContext);
+    }
 }
 
 bool PaintOption::addPaintColorToKey(const KeyContext& keyContext) const {
@@ -249,7 +263,9 @@ bool PaintOption::handleDithering(const KeyContext& keyContext) const {
 }
 
 void PaintOption::handleClipping(const KeyContext& keyContext) const {
+    SkASSERT(fAnalyticClip || fClipShader.first);
     if (fAnalyticClip) {
+#if defined(SK_GRAPHITE_USE_LEGACY_RRECT_CLIP_SHADER)
         NonMSAAClipBlock::NonMSAAClipData data(
                 /* rect= */ {},
                 /* radiusPlusHalf= */ {},
@@ -276,8 +292,40 @@ void PaintOption::handleClipping(const KeyContext& keyContext) const {
             // Without a clip shader, the analytic clip can be the clipping root node.
             NonMSAAClipBlock::AddBlock(keyContext, data);
         }
-    } else if (fClipShader.first) {
+#else
+        NonMSAAClip clip{
+            .fAnalyticClip = {
+                .fBounds = {0, 0, 1, 1}, // just needs to be non-empty
+            },
+            // TODO: kAnalyticAndAtlasClip vs. kAnalyticClip decision is based on this being
+            // a valid TextureProxy
+            .fAtlasClip = {
+                .fMaskBounds = {},
+                .fOutPos = {},
+                .fAtlasTexture = nullptr,
+            },
+        };
+        if (fClipShader.first) {
+            // For both an analytic clip and clip shader, we need to compose them together into
+            // a single clipping root node.
+            Blend(keyContext,
+                    /* addBlendToKey= */ [&]() -> void {
+                        AddFixedBlendMode(keyContext, SkBlendMode::kModulate);
+                    },
+                    /* addSrcToKey= */ [&]() -> void {
+                        AddAnalyticClip(keyContext, clip);
+                    },
+                    /* addDstToKey= */ [&]() -> void {
+                        fClipShader.first->priv().addToKey(keyContext, fClipShader.second);
+                    });
+        } else {
+            // Without a clip shader, the analytic clip can be the clipping root node.
+            AddAnalyticClip(keyContext, clip);
+        }
+#endif // SK_GRAPHITE_USE_LEGACY_RRECT_CLIP_SHADER
+    } else {
         // Since there's no analytic clip, the clipping root node can be fClipShader directly.
+        SkASSERT(fClipShader.first);
         fClipShader.first->priv().addToKey(keyContext, fClipShader.second);
     }
 }

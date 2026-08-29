@@ -7,16 +7,24 @@
 
 #include "src/gpu/graphite/dawn/DawnGraphiteUtils.h"
 
+#include "include/core/SkContext.h"
 #include "include/gpu/ShaderErrorHandler.h"
 #include "include/gpu/graphite/Context.h"
 #include "include/gpu/graphite/dawn/DawnBackendContext.h"
-#include "include/private/base/SkTArray.h"
+#include "include/private/SkTArray.h"
 #include "src/gpu/graphite/ContextPriv.h"
 #include "src/gpu/graphite/TextureFormat.h"
 #include "src/gpu/graphite/dawn/DawnQueueManager.h"
 #include "src/gpu/graphite/dawn/DawnSharedContext.h"
 
 using namespace skia_private;
+
+namespace SkContexts {
+std::unique_ptr<SkContext> MakeGraphite(const skgpu::graphite::DawnBackendContext& dawnContext,
+                              const SkContextOptions& options) {
+    return nullptr;
+}
+}  // namespace SkContexts
 
 namespace skgpu::graphite {
 

@@ -1405,6 +1405,11 @@ bool HTMLInputElement::willRespondToMouseClickEventsWithEditability(Editability 
     return HTMLTextFormControlElement::willRespondToMouseClickEventsWithEditability(editability);
 }
 
+bool HTMLInputElement::hasActivationBehavior() const
+{
+    return true;
+}
+
 bool HTMLInputElement::isURLAttribute(const Attribute& attribute) const
 {
     return attribute.name() == srcAttr || attribute.name() == formactionAttr || HTMLTextFormControlElement::isURLAttribute(attribute);
@@ -1519,8 +1524,10 @@ void HTMLInputElement::setAutofilled(bool autoFilled)
     if (autoFilled == m_isAutoFilled)
         return;
 
-    if (autoFilled)
+    if (autoFilled) {
         logUserInteraction();
+        didCompleteAutofill();
+    }
 
     Style::PseudoClassChangeInvalidation styleInvalidation(*this, CSSSelector::PseudoClass::Autofill, autoFilled);
     m_isAutoFilled = autoFilled;
@@ -1594,6 +1601,12 @@ void HTMLInputElement::setAutofillVisibility(AutofillVisibility state)
         setAutofilledAndObscured(true);
         break;
     }
+}
+
+void HTMLInputElement::didCompleteAutofill()
+{
+    if (RefPtr page = document().page())
+        page->chrome().client().didCompleteAutofill(*this);
 }
 
 bool HTMLInputElement::alpha()

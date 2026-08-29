@@ -95,6 +95,10 @@
 #include "DocumentFullscreen.h"
 #endif
 
+#if ENABLE(AX_CUSTOM_COLOR_MODE)
+#include <WebKitAdditions/StyleAdjusterAdditions.cpp>
+#endif
+
 namespace WebCore {
 namespace Style {
 
@@ -631,6 +635,21 @@ void Adjuster::adjust(Style::ComputedStyle& style) const
         if (m_document->settings().detailsAutoExpandEnabled() && m_element->isInUserAgentShadowTree() && m_element->userAgentPart() == UserAgentParts::detailsContent())
             style.setAutoRevealsWhenFound();
 
+#if ENABLE(IMAGE_ANALYSIS)
+        // Don't allow selecting individual glyphs on text recognized inside an image:
+        if (m_element->isInUserAgentShadowTree() && m_element->userAgentPart() == UserAgentParts::internalImageOverlayText()) {
+            switch (style.webkitUserSelect()) {
+            case UserSelect::All:
+            case UserSelect::None:
+                break;
+            case UserSelect::Auto:
+            case UserSelect::Text:
+                style.setWebkitUserSelect(UserSelect::All);
+                break;
+            }
+        }
+#endif
+
         if (RefPtr htmlElement = dynamicDowncast<HTMLElement>(element); htmlElement && htmlElement->isHiddenUntilFound())
             style.setAutoRevealsWhenFound();
     }
@@ -801,6 +820,10 @@ void Adjuster::adjust(Style::ComputedStyle& style) const
         style.setContainIntrinsicWidth(style.containIntrinsicWidth().addingAuto());
         style.setContainIntrinsicHeight(style.containIntrinsicHeight().addingAuto());
     }
+
+#if ENABLE(AX_CUSTOM_COLOR_MODE)
+    adjustForAXCustomColorMode(style);
+#endif
 
     adjustForSiteSpecificQuirks(style);
 }
@@ -1067,7 +1090,7 @@ void Adjuster::adjustForSiteSpecificQuirks(Style::ComputedStyle& style) const
     if (documentQuirks.needsPrimeVideoUserSelectNoneQuirk()) {
         static MainThreadNeverDestroyed<const AtomString> className("webPlayerSDKUiContainer"_s);
         if (m_element->hasClassName(className))
-            style.setUserSelect(UserSelect::None);
+            style.setWebkitUserSelect(UserSelect::None);
     }
 
     if (auto tikTokOverflowingContentQuery = documentQuirks.needsTikTokOverflowingContentQuirk(protect(*m_element), m_parentStyle)) {

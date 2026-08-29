@@ -1258,6 +1258,14 @@ struct WKWebsiteData {
     return protect(*_websiteDataStore)->hasServiceWorkerBackgroundActivityForTesting();
 }
 
+- (NSNumber *)_isolatedSiteSignalsForTesting:(NSURL *)url
+{
+    auto signals = protect(*_websiteDataStore)->isolatedSiteSignalsForTesting(url);
+    if (!signals)
+        return nil;
+    return @(signals->toRaw());
+}
+
 - (void)_getPendingPushMessage:(void(^)(NSDictionary *))completionHandler
 {
     RELEASE_LOG(Push, "Getting pending push message");
@@ -1600,10 +1608,15 @@ struct WKWebsiteData {
 
 - (void)_installMockParentalControlsURLFilterForTestingWithBlockedURLs:(NSArray<NSURL *> *)blockedURLs completionHandler:(void(^)(void))completionHandler
 {
+    [self _installMockParentalControlsURLFilterForTestingWithBlockedURLs:blockedURLs replacementData:nil completionHandler:completionHandler];
+}
+
+- (void)_installMockParentalControlsURLFilterForTestingWithBlockedURLs:(NSArray<NSURL *> *)blockedURLs replacementData:(NSData *)replacementData completionHandler:(void(^)(void))completionHandler
+{
 #if HAVE(WEBCONTENTRESTRICTIONS)
     auto urls = makeVector<URL>(blockedURLs);
 
-    protect(*_websiteDataStore)->installMockParentalControlsURLFilterForTesting(WTF::move(urls), [completionHandler = makeBlockPtr(completionHandler)] {
+    protect(*_websiteDataStore)->installMockParentalControlsURLFilterForTesting(WTF::move(urls), span(replacementData), [completionHandler = makeBlockPtr(completionHandler)] {
         completionHandler();
     });
 #else

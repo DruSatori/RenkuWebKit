@@ -1272,7 +1272,7 @@ bool Node::canStartSelection() const
         if (style.userDrag() == UserDrag::Element && style.usedUserSelect() == UserSelect::None)
             return false;
     }
-    return parentOrShadowHostNode() ? protect(parentOrShadowHostNode())->canStartSelection() : true;
+    return !parentOrShadowHostNode() || protect(parentOrShadowHostNode())->canStartSelection();
 }
 
 Element* Node::shadowHost() const
@@ -2888,6 +2888,11 @@ Node::Editability Node::computeEditabilityForMouseClickEvents(const Style::Compu
 bool Node::willRespondToMouseClickEvents(const Style::ComputedStyle* styleToUse) const
 {
     return willRespondToMouseClickEventsWithEditability(computeEditabilityForMouseClickEvents(styleToUse));
+}
+
+bool Node::hasActivationBehavior() const
+{
+    return false;
 }
 
 bool Node::willRespondToMouseClickEventsWithEditability(Editability editability) const

@@ -33,6 +33,7 @@
 #import "ImageAdapter.h"
 #import "Logging.h"
 #import "MediaPlayer.h"
+#import "MediaSessionManagerClient.h"
 #import "MediaStrategy.h"
 #import "NowPlayingInfo.h"
 #import "Page.h"
@@ -98,7 +99,7 @@ MediaSessionManagerCocoa::MediaSessionManagerCocoa(std::optional<PageIdentifier>
 {
 }
 
-void MediaSessionManagerCocoa::updateSessionState()
+Ref<GenericPromise> MediaSessionManagerCocoa::updateSessionState()
 {
     constexpr auto delayBeforeSettingCategoryNone = 2_s;
     int videoCount = 0;
@@ -173,7 +174,7 @@ void MediaSessionManagerCocoa::updateSessionState()
     sharedSession->setPreferredBufferSize(bufferSize);
 
     if (!DeprecatedGlobalSettings::shouldManageAudioSessionCategory())
-        return;
+        return GenericPromise::createAndResolve();
 
     auto category = AudioSession::CategoryType::None;
     auto mode = AudioSession::Mode::Default;
@@ -219,6 +220,8 @@ void MediaSessionManagerCocoa::updateSessionState()
     forEachSession([&] (auto& session) {
         session.audioSessionCategoryChanged(category, mode, policy);
     });
+
+    return GenericPromise::createAndResolve();
 }
 
 void MediaSessionManagerCocoa::possiblyChangeAudioCategory()
@@ -313,15 +316,15 @@ void MediaSessionManagerCocoa::removeSession(PlatformMediaSessionInterface& sess
 
     if (session.isActiveNowPlayingSession()) {
         session.setActiveNowPlayingSession(false);
-        // FIXME: Make a better abstraction so we don't need to access a WebCore::Page from a PlatformMediaSessionManager.
-        if (RefPtr page = pageIdentifier() ? Page::fromPageIdentifier(*pageIdentifier()) : nullptr)
-            page->hasActiveNowPlayingSessionChanged();
+        client().hasActiveNowPlayingSessionChanged(&session);
     }
 
     if (hasNoSession()) {
         if (m_nowPlayingManager)
             m_nowPlayingManager->removeClient(*this);
         m_audioHardwareListener = nullptr;
+        m_delayCategoryChangeTimer.stop();
+        m_previousCategory = AudioSession::CategoryType::None;
     }
 
     scheduleSessionStatusUpdate();
@@ -468,7 +471,7 @@ void MediaSessionManagerCocoa::setNowPlayingInfo(bool setAsNowPlayingApplication
     auto cfIdentifier = adoptCF(CFNumberCreate(kCFAllocatorDefault, kCFNumberLongLongType, &lastUpdatedNowPlayingInfoUniqueIdentifier));
     CFDictionarySetValue(info.get(), kMRMediaRemoteNowPlayingInfoUniqueIdentifier, cfIdentifier.get());
 
-    if (std::isfinite(nowPlayingInfo.currentTime) && !std::isnan(nowPlayingInfo.currentTime) && nowPlayingInfo.supportsSeeking) {
+    if (std::isfinite(nowPlayingInfo.currentTime) && !std::isnan(nowPlayingInfo.currentTime)) {
         auto cfCurrentTime = adoptCF(CFNumberCreate(kCFAllocatorDefault, kCFNumberDoubleType, &nowPlayingInfo.currentTime));
         CFDictionarySetValue(info.get(), kMRMediaRemoteNowPlayingInfoElapsedTime, cfCurrentTime.get());
     }
@@ -526,9 +529,7 @@ void MediaSessionManagerCocoa::updateActiveNowPlayingSession(RefPtr<PlatformMedi
     });
 
     if (activeSessionChanged) {
-        // FIXME: Make a better abstraction so we don't need to access a WebCore::Page from a PlatformMediaSessionManager.
-        if (RefPtr page = pageIdentifier() ? Page::fromPageIdentifier(*pageIdentifier()) : nullptr)
-            page->hasActiveNowPlayingSessionChanged();
+        client().hasActiveNowPlayingSessionChanged(activeNowPlayingSession.get());
 
         adjustNowPlayingUpdateInterval();
     }
@@ -601,8 +602,10 @@ bool MediaSessionManagerCocoa::shouldUpdateNowPlaying(const NowPlayingInfo& nowP
 
     auto currentTime = nowPlayingInfo.currentTime;
 
-    // Always update when currentTime changes while paused.
-    if (nowPlayingInfo.supportsSeeking && !nowPlayingInfo.isPlaying) {
+    // Always update when currentTime changes while paused. This is not gated on
+    // seekability: position is reported even for non-seekable sessions, so a seek
+    // performed through the page's own controls must still refresh the elapsed time.
+    if (!nowPlayingInfo.isPlaying) {
         bool didChange = m_nowPlayingInfo->currentTime != currentTime;
         INFO_LOG_IF(didChange, LOGIDENTIFIER, "paused and current time changed");
         return didChange;
@@ -733,7 +736,7 @@ void MediaSessionManagerCocoa::updateNowPlayingInfo()
 
     m_lastUpdatedNowPlayingInfoUniqueIdentifier = nowPlayingInfo->uniqueIdentifier;
 
-    if (std::isfinite(currentTime) && !std::isnan(currentTime) && nowPlayingInfo->supportsSeeking)
+    if (std::isfinite(currentTime) && !std::isnan(currentTime))
         m_lastUpdatedNowPlayingElapsedTime = currentTime;
 
     m_nowPlayingActive = nowPlayingInfo->allowsNowPlayingControlsVisibility;

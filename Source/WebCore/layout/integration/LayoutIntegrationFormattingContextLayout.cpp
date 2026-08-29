@@ -33,8 +33,8 @@
 #include "LayoutIntegrationUtils.h"
 #include "RenderBlock.h"
 #include "RenderBlockFlowInlines.h"
+#include "RenderStyleConstants.h"
 #include "RenderBoxInlines.h"
-#include "RenderFlexibleBox.h"
 #include "RenderLayoutState.h"
 #include "RenderObjectInlines.h"
 #include "TextBoxTrimmer.h"
@@ -53,30 +53,55 @@ static inline const Layout::ElementBox& rootLayoutBox(const Layout::ElementBox& 
     return *ancestor;
 }
 
-void layoutWithFormattingContextForBox(const Layout::ElementBox& box, std::optional<LayoutUnit> widthConstraint, std::optional<LayoutUnit> heightConstraint, Layout::LayoutState& layoutState)
+static void layoutRendererWithOverridingBorderBoxSize(RenderBox& renderer, std::optional<LayoutUnit> overridingBorderBoxLogicalWidth, std::optional<LayoutUnit> overridingBorderBoxLogicalHeight)
 {
-    CheckedRef renderer = downcast<RenderBox>(*box.rendererForIntegration());
-
-    if (widthConstraint) {
-        renderer->setOverridingBorderBoxLogicalWidth(*widthConstraint);
-        renderer->setNeedsLayout(MarkingBehavior::MarkOnlyThis);
+    if (overridingBorderBoxLogicalWidth) {
+        renderer.setOverridingBorderBoxLogicalWidth(*overridingBorderBoxLogicalWidth);
+        renderer.setNeedsLayout(MarkingBehavior::MarkOnlyThis);
     }
 
-    if (heightConstraint) {
-        renderer->setOverridingBorderBoxLogicalHeight(*heightConstraint);
-        renderer->setNeedsLayout(MarkingBehavior::MarkOnlyThis);
+    if (overridingBorderBoxLogicalHeight) {
+        renderer.setOverridingBorderBoxLogicalHeight(*overridingBorderBoxLogicalHeight);
+        renderer.setNeedsLayout(MarkingBehavior::MarkOnlyThis);
     }
 
-    renderer->layoutIfNeeded();
+    renderer.layoutIfNeeded();
 
-    if (widthConstraint)
-        renderer->clearOverridingBorderBoxLogicalWidth();
+    if (overridingBorderBoxLogicalWidth)
+        renderer.clearOverridingBorderBoxLogicalWidth();
 
-    if (heightConstraint)
-        renderer->clearOverridingBorderBoxLogicalHeight();
+    if (overridingBorderBoxLogicalHeight)
+        renderer.clearOverridingBorderBoxLogicalHeight();
+}
+
+// Lay the renderer out at the given overriding border-box size, then feed the result back into modern
+// layout's BoxGeometry. containingBlockInlineSize is the inline size positions resolve against.
+static void layoutRendererAndUpdateBoxGeometry(const Layout::ElementBox& box, RenderBox& renderer, std::optional<LayoutUnit> overridingBorderBoxLogicalWidth, std::optional<LayoutUnit> overridingBorderBoxLogicalHeight, LayoutUnit containingBlockInlineSize, Layout::LayoutState& layoutState)
+{
+    layoutRendererWithOverridingBorderBoxSize(renderer, overridingBorderBoxLogicalWidth, overridingBorderBoxLogicalHeight);
 
     auto updater = BoxGeometryUpdater { layoutState, rootLayoutBox(box) };
-    updater.updateBoxGeometryAfterIntegrationLayout(box, widthConstraint.value_or(renderer->containingBlock()->contentBoxLogicalWidth()));
+    updater.updateBoxGeometryAfterIntegrationLayout(box, containingBlockInlineSize);
+}
+
+void layoutWithFormattingContextForBox(const Layout::ElementBox& box, std::optional<LayoutUnit> overridingBorderBoxLogicalWidth, std::optional<LayoutUnit> overridingBorderBoxLogicalHeight, Layout::LayoutState& layoutState)
+{
+    CheckedRef renderer = downcast<RenderBox>(*box.rendererForIntegration());
+    auto containingBlockInlineSize = overridingBorderBoxLogicalWidth.value_or(renderer->containingBlock()->contentBoxLogicalWidth());
+    layoutRendererAndUpdateBoxGeometry(box, renderer.get(), overridingBorderBoxLogicalWidth, overridingBorderBoxLogicalHeight, containingBlockInlineSize, layoutState);
+}
+
+void layoutGridItemWithFormattingContext(const Layout::ElementBox& box, std::optional<LayoutUnit> overridingBorderBoxLogicalWidth, std::optional<LayoutUnit> overridingBorderBoxLogicalHeight, LayoutUnit gridAreaInlineSize, Layout::LayoutState& layoutState)
+{
+    ASSERT(box.isGridItem());
+    CheckedRef renderer = downcast<RenderBox>(*box.rendererForIntegration());
+
+    // A grid item's containing block is its grid area. Keep the grid area's inline size set on the renderer so
+    // descendants resolve percentage/calc sizes against it during layout, and resolve the item's own geometry
+    // against it below rather than against the grid container's content box.
+    renderer->setGridAreaContentLogicalWidth(gridAreaInlineSize);
+    layoutRendererAndUpdateBoxGeometry(box, renderer.get(), overridingBorderBoxLogicalWidth, overridingBorderBoxLogicalHeight, gridAreaInlineSize, layoutState);
+    renderer->clearGridAreaContentSize();
 }
 
 static inline void populateRootRendererWithFloatsFromIFC(auto& rootBlockContainer, auto& placedFloats)
@@ -135,30 +160,51 @@ static inline void populateIFCWithNewlyPlacedFloats(auto& blockRenderer, auto& p
     }
 }
 
-static inline void NODELETE updateRenderTreeLegacyLineClamp(auto& inlineLayoutState, auto& renderTreeLayoutState)
+static inline void NODELETE updateRenderTreeLineClampBeforeLayout(auto& inlineLayoutState, auto& renderTreeLayoutState)
 {
     auto& parentBlockLayoutState = inlineLayoutState.parentBlockLayoutState();
 
-    if (!parentBlockLayoutState.lineClamp())
+    auto lineClamp = parentBlockLayoutState.lineClamp();
+    if (!lineClamp)
         return;
-    auto legacyLineClamp = renderTreeLayoutState.legacyLineClamp();
-    if (!legacyLineClamp)
+
+    auto currentLineCount = inlineLayoutState.lineCountWithInlineContentIncludingNestedBlocks();
+
+    if (auto legacyLineClamp = renderTreeLayoutState.legacyLineClamp()) {
+        legacyLineClamp->currentLineCount += currentLineCount;
+        renderTreeLayoutState.setLegacyLineClamp(legacyLineClamp);
         return;
-    legacyLineClamp->currentLineCount += inlineLayoutState.lineCountWithInlineContentIncludingNestedBlocks();
-    renderTreeLayoutState.setLegacyLineClamp(legacyLineClamp);
+    }
+
+    // The lines we have already put on the parent's own lines are part of the clamp's budget, and the nested block
+    // has to lay out within what is left of it. A block level sibling gets this from LineClampUpdater, which drops
+    // each preceding sibling's line count from the budget as it goes.
+    if (auto renderTreeLineClamp = renderTreeLayoutState.lineClamp()) {
+        auto maximumLines = renderTreeLineClamp->maximumLines;
+        renderTreeLayoutState.setLineClamp(RenderLayoutState::LineClamp { maximumLines - std::min(maximumLines, currentLineCount), renderTreeLineClamp->shouldDiscardOverflow });
+    }
 }
 
-static inline void NODELETE updateIFCLineClamp(auto& inlineLayoutState, auto& renderTreeLayoutState)
+static inline void NODELETE updateIFCLineClampAfterLayout(auto& inlineLayoutState, auto& renderTreeLayoutState, const RenderBox& blockRenderer)
 {
     auto& parentBlockLayoutState = inlineLayoutState.parentBlockLayoutState();
 
     if (!parentBlockLayoutState.lineClamp())
         return;
-    auto legacyLineClamp = renderTreeLayoutState.legacyLineClamp();
-    if (!legacyLineClamp)
+
+    auto currentLineCount = inlineLayoutState.lineCountWithInlineContentIncludingNestedBlocks();
+
+    if (auto legacyLineClamp = renderTreeLayoutState.legacyLineClamp()) {
+        auto newlyConstructedLineCount = legacyLineClamp->currentLineCount - currentLineCount;
+        inlineLayoutState.setLineCountWithInlineContentIncludingNestedBlocks(currentLineCount + newlyConstructedLineCount);
         return;
-    auto newlyConstructedLineCount = legacyLineClamp->currentLineCount - inlineLayoutState.lineCountWithInlineContentIncludingNestedBlocks();
-    inlineLayoutState.setLineCountWithInlineContentIncludingNestedBlocks(inlineLayoutState.lineCountWithInlineContentIncludingNestedBlocks() + newlyConstructedLineCount);
+    }
+
+    // The lines the nested block just produced count towards the clamp for the lines that follow it, the way a block
+    // level sibling's do.
+    CheckedPtr blockFlow = dynamicDowncast<RenderBlockFlow>(blockRenderer);
+    if (blockFlow && blockFlow->childrenInline())
+        inlineLayoutState.setLineCountWithInlineContentIncludingNestedBlocks(currentLineCount + blockFlow->lineCount());
 }
 
 void layoutWithFormattingContextForBlockInInline(const Layout::ElementBox& block, LayoutPoint blockLineLogicalTopLeft, Layout::InlineLayoutState& inlineLayoutState, Layout::LayoutState& layoutState)
@@ -171,7 +217,7 @@ void layoutWithFormattingContextForBlockInInline(const Layout::ElementBox& block
 
     auto updateRenderTreeBeforeLayout = [&] {
         populateRootRendererWithFloatsFromIFC(rootBlockContainer.get(), placedFloats);
-        updateRenderTreeLegacyLineClamp(inlineLayoutState, renderTreeLayoutState);
+        updateRenderTreeLineClampBeforeLayout(inlineLayoutState, renderTreeLayoutState);
     };
     updateRenderTreeBeforeLayout();
 
@@ -204,12 +250,18 @@ void layoutWithFormattingContextForBlockInInline(const Layout::ElementBox& block
             blockGeometry.setVerticalMargin({ { }, { } });
         } else {
             borderBoxTop = positionAndMargin.childLogicalTop - blockLineLogicalTopLeft.y();
-            blockGeometry.setVerticalMargin({ borderBoxTop, { } });
+            auto forcedBreakAfterAdvance = LayoutUnit { };
+            if (alwaysPageBreak(blockRenderer->style().breakAfter())) {
+                // A forced break after the box moves the container's logical height to the top of the next page.
+                forcedBreakAfterAdvance = std::max(0_lu, positionAndMargin.containerLogicalBottom - positionAndMargin.childLogicalTop - blockRenderer->logicalHeight());
+            }
+            blockGeometry.setVerticalMargin({ borderBoxTop, forcedBreakAfterAdvance });
         }
         blockGeometry.setTopLeft(LayoutPoint { blockGeometry.marginStart(), borderBoxTop });
 
-        updateIFCLineClamp(inlineLayoutState, renderTreeLayoutState);
-        populateIFCWithNewlyPlacedFloats(blockRenderer.get(), placedFloats, blockLineLogicalTopLeft);
+        updateIFCLineClampAfterLayout(inlineLayoutState, renderTreeLayoutState, blockRenderer.get());
+        // Floats are positioned relative to their containing block's border box, which sits at borderBoxTop within the line (see setTopLeft above) and not at the line's top left.
+        populateIFCWithNewlyPlacedFloats(blockRenderer.get(), placedFloats, blockLineLogicalTopLeft + LayoutSize { blockGeometry.marginStart(), borderBoxTop });
         parentBlockLayoutState.marginState() = Layout::IntegrationUtils::toMarginState(positionAndMargin.marginInfo);
     };
     updateIFCAfterLayout();
@@ -238,16 +290,11 @@ LayoutUnit formattingContextRootLogicalWidthForType(const Layout::ElementBox& bo
 
 LayoutUnit formattingContextRootLogicalHeightForType(const Layout::ElementBox& box, LogicalHeightType logicalHeightType)
 {
+    UNUSED_PARAM(box);
     ASSERT(box.establishesFormattingContext());
 
-    CheckedRef renderer = downcast<RenderBox>(*box.rendererForIntegration());
     switch (logicalHeightType) {
     case LogicalHeightType::MinContent: {
-        // Since currently we can't ask RenderBox for content height, this is limited to flex items
-        // where the legacy flex layout "fixed" this by caching the content height in RenderBox::updateLogicalHeight
-        // before additional height constraints applied.
-        if (CheckedPtr flexContainer = dynamicDowncast<RenderFlexibleBox>(renderer->parent()))
-            return flexContainer->flexItemContentLogicalHeight(renderer.get());
         ASSERT_NOT_IMPLEMENTED_YET();
         return { };
     }

@@ -1127,7 +1127,7 @@ void PDFDiscretePresentationController::buildRows()
         rowSelectionLayer->setAnchorPoint({ });
         rowSelectionLayer->setDrawsContent(true);
         rowSelectionLayer->setAcceleratesDrawing(true);
-        rowSelectionLayer->setBlendMode(BlendMode::Multiply);
+        rowSelectionLayer->setBlendMode(pdfSelectionBlendMode(accessibilityDisplayMode()));
         m_layerToRowIndexMap.set(WTF::move(rowSelectionLayer), rowIndex);
 
         parentRowLayers(row);
@@ -1320,6 +1320,32 @@ void PDFDiscretePresentationController::updateDebugBorders(bool showDebugBorders
 
     if (RefPtr asyncRenderer = asyncRendererIfExists())
         asyncRenderer->setShowDebugBorders(showDebugBorders);
+}
+
+void PDFDiscretePresentationController::updateLayersForAccessibilityDisplayModeChange()
+{
+    auto displayMode = accessibilityDisplayMode();
+
+    auto applyToBackgroundLayer = [backgroundColor = pdfPageBackgroundColor(displayMode)](GraphicsLayer& layer) {
+        layer.setBackgroundColor(backgroundColor);
+        layer.setNeedsDisplay();
+    };
+
+    for (auto& row : m_rows) {
+        if (row.leftPageContainerLayer)
+            applyToBackgroundLayer(row.leftPageBackgroundLayer());
+
+        if (RefPtr rightPageBackgroundLayer = row.rightPageBackgroundLayer())
+            applyToBackgroundLayer(*rightPageBackgroundLayer);
+
+        if (RefPtr contentsLayer = row.contentsLayer)
+            contentsLayer->setNeedsDisplay();
+
+        if (RefPtr selectionLayer = row.selectionLayer) {
+            selectionLayer->setBlendMode(pdfSelectionBlendMode(displayMode));
+            selectionLayer->setNeedsDisplay();
+        }
+    }
 }
 
 void PDFDiscretePresentationController::updateForCurrentScrollability(OptionSet<TiledBackingScrollability> scrollability)

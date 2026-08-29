@@ -25,7 +25,10 @@
 
 #import "LegacySocketProvider.h"
 
+#import <WebCore/EmptyClients.h>
+
 #if defined(BUILDING_WITH_CMAKE) && !OS(HAIKU)
+#ifdef BUILDING_WITH_CMAKE
 // WebSocketChannel.cpp (in Sources.txt, not loaded by CMake) depends on SocketStreamHandle.
 // Stub out -- WK2 NetworkProcess handles WebSockets.
 #import <WebCore/ThreadableWebSocketChannel.h>
@@ -47,7 +50,7 @@ RefPtr<WebCore::ThreadableWebSocketChannel> LegacySocketProvider::createWebSocke
 }
 #endif
 
-std::pair<RefPtr<WebCore::WebTransportSession>, Ref<WebCore::WebTransportSessionPromise>> LegacySocketProvider::initializeWebTransportSession(WebCore::ScriptExecutionContext&, WebCore::WebTransportSessionClient&, const URL&, const WebCore::WebTransportOptions&)
+Ref<WebCore::WebTransportSession> LegacySocketProvider::createWebTransportSession(WebCore::ScriptExecutionContext& context, WebCore::WebTransportSessionClient& client)
 {
-    return { nullptr, WebCore::WebTransportSessionPromise::createAndReject() };
+    return WebCore::emptySocketProvider()->createWebTransportSession(context, client);
 }

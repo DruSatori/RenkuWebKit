@@ -9,14 +9,13 @@
 #define skgpu_graphite_DawnTypesPriv_DEFINED
 
 #include "include/gpu/graphite/dawn/DawnGraphiteTypes.h"
-#include "src/base/SkEnumBitMask.h"
+#include "include/private/SkEnumBitMask.h"
 #include "src/gpu/SkSLToBackend.h"
 #include "src/gpu/graphite/ResourceTypes.h"
 #include "src/sksl/SkSLProgramKind.h"
 #include "src/sksl/codegen/SkSLNativeShader.h"
 #include "src/sksl/codegen/SkSLWGSLCodeGenerator.h"
 #include "src/sksl/ir/SkSLProgram.h"
-
 #include "webgpu/webgpu_cpp.h"  // NO_G3_REWRITE
 
 namespace SkSL {

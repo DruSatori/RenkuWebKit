@@ -528,7 +528,7 @@ UserSelect ComputedStyle::usedUserSelect() const
     if (effectiveInert())
         return UserSelect::None;
 
-    auto value = userSelect();
+    auto value = webkitUserSelect();
     if (userModify() != UserModify::ReadOnly && userDrag() != UserDrag::Element)
         return value == UserSelect::None ? UserSelect::Text : value;
 
@@ -595,11 +595,11 @@ Style::LineWidth ComputedStyle::usedColumnRuleWidth() const
     return columnRuleWidth();
 }
 
-Style::Length<CSS::AllUnzoomed> ComputedStyle::usedOutlineOffset() const
+Style::Length<> ComputedStyle::usedOutlineOffset() const
 {
     auto& outline = this->outline();
     if (outline.outlineOffset.isInset())
-        return Style::Length<CSS::AllUnzoomed> { -usedOutlineWidth().unresolvedValue() };
+        return Style::Length<> { -usedOutlineWidth().unresolvedValue() };
     return *outline.outlineOffset.tryLength();
 }
 

@@ -460,6 +460,29 @@ void WebPage::getPlatformEditorState(LocalFrame& frame, EditorState& result) con
         if (shouldComputeEnclosingLayerID)
             computeEnclosingLayerID(result, selection);
     }
+
+    // When the selection is in a cross-origin subframe, the rects above are in this frame's local
+    // root-view coordinates. Map them to main-frame coordinates -- applying the frame's offset within
+    // the top-level page as well as any CSS transforms on the remote ancestor frames -- so UIKit reads
+    // the correct location synchronously without a UI-process round-trip. A plain translation offset
+    // could not represent a scale on an ancestor iframe.
+    if (!frame.localMainFrame()) {
+        auto convertRect = [&](IntRect& rect) {
+            rect = roundedIntRect(view->convertToRootViewAcrossIsolatedFrames(FloatRect { rect }));
+        };
+        auto convertGeometries = [&](Vector<SelectionGeometry>& geometries) {
+            for (auto& geometry : geometries)
+                geometry.setQuad(view->convertToRootViewAcrossIsolatedFrames(geometry.quad()));
+        };
+        convertRect(visualData.caretRectAtStart);
+        convertRect(visualData.caretRectAtEnd);
+        convertRect(visualData.selectionClipRect);
+        convertRect(visualData.editableRootBounds);
+        convertRect(visualData.markedTextCaretRectAtStart);
+        convertRect(visualData.markedTextCaretRectAtEnd);
+        convertGeometries(visualData.selectionGeometries);
+        convertGeometries(visualData.markedTextRects);
+    }
 }
 
 void WebPage::platformWillPerformEditingCommand()
@@ -722,14 +745,13 @@ void WebPage::getSelectionContext(CompletionHandler<void(const String&, const St
     completionHandler(selectedText, textBefore, textAfter);
 }
     
-void WebPage::updateRemotePageAccessibilityOffset(WebCore::FrameIdentifier, WebCore::IntPoint offset)
+void WebPage::updateRemotePageOffsetInMainFrame(WebCore::FrameIdentifier, WebCore::IntPoint offset)
 {
-#if ENABLE(ACCESSIBILITY_LOCAL_FRAME)
-    // With local frame support, position data is sent from the UI process in frameScreenPosition.
-    UNUSED_PARAM(offset);
-#else
-    [protect(accessibilityRemoteObject()) setRemoteFrameOffset:offset];
-#endif
+    // Store the offset unconditionally (even when accessibility is not active) so that
+    // remoteFrameOffsetInMainFrame() returns it for both accessibility and selection; the latter is
+    // used by getPlatformEditorStateCommon() to convert selection rects to main-frame coordinates in
+    // the web process.
+    m_remoteFrameOffsetInMainFrame = offset;
 }
 
 static RetainPtr<NSDictionary> createAccessibillityTokenDictionary(WebCore::AccessibilityRemoteToken elementToken)
@@ -772,9 +794,9 @@ void WebPage::getDataSelectionForPasteboard(const String, CompletionHandler<void
     completionHandler({ });
 }
 
-WebCore::IntPoint WebPage::accessibilityRemoteFrameOffset()
+WebCore::IntPoint WebPage::remoteFrameOffsetInMainFrame()
 {
-    return [m_mockAccessibilityElement accessibilityRemoteFrameOffset];
+    return m_remoteFrameOffsetInMainFrame;
 }
 
 bool WebPage::platformCanHandleRequest(const WebCore::ResourceRequest& request)
@@ -1264,11 +1286,20 @@ static std::pair<std::optional<SimpleRange>, SelectionWasFlipped> rangeForPointI
     VisibleSelection existingSelection = frame.selection().selection();
     VisiblePosition selectionStart = existingSelection.visibleStart();
     VisiblePosition selectionEnd = existingSelection.visibleEnd();
+
     RefPtr localMainFrame = frame.localMainFrame();
-    if (!localMainFrame)
+    RefPtr frameView = frame.view();
+    if (!frameView)
         return { std::nullopt, SelectionWasFlipped::No };
 
-    auto pointInDocument = protect(frame.view())->rootViewToContents(pointInRootViewCoordinates.constrainedWithin(protect(localMainFrame->view())->unobscuredContentRect()));
+    // Constrain the drag point (in this frame's root-view coordinates) to the visible viewport so the
+    // selection can't be extended outside it. For the main frame its unobscured content rect is used
+    // directly (root-view and contents coincide there). For a cross-origin subframe -- whose main
+    // frame is remote -- use this frame's own unobscured content rect converted to root-view
+    // coordinates; clamping against the contents-space rect directly would fold the frame's scroll
+    // offset into the point, which rootViewToContents would then apply a second time.
+    auto viewportToConstrainWithin = localMainFrame ? protect(localMainFrame->view())->unobscuredContentRect() : frameView->contentsToRootView(frameView->unobscuredContentRect());
+    auto pointInDocument = frameView->rootViewToContents(pointInRootViewCoordinates.constrainedWithin(viewportToConstrainWithin));
 
     if (!selectionFlippingEnabled) {
         RefPtr node = selectionStart.deepEquivalent().containerNode();
@@ -1577,13 +1608,15 @@ void WebPage::updateSelectionWithTouches(const IntPoint& point, SelectionTouch s
     if (selectionTouch == SelectionTouch::Started)
         addTextInteractionSources(TextInteractionSource::Touch);
 
-    IntPoint pointInDocument = RefPtr(frame->view())->rootViewToContents(point);
+    auto localPoint = mainFrameCoordinatesToRootView(point);
+
+    IntPoint pointInDocument = RefPtr(frame->view())->rootViewToContents(localPoint);
     VisiblePosition position = frame->visiblePositionForPoint(pointInDocument);
     if (position.isNull())
         return completionHandler(point, selectionTouch, { });
 
     if (shouldDispatchSyntheticMouseEventsWhenModifyingSelection())
-        dispatchSyntheticMouseEventsForSelectionGesture(selectionTouch, point);
+        dispatchSyntheticMouseEventsForSelectionGesture(selectionTouch, localPoint);
 
     std::optional<SimpleRange> range;
     OptionSet<SelectionFlags> flags;
@@ -1598,7 +1631,7 @@ void WebPage::updateSelectionWithTouches(const IntPoint& point, SelectionTouch s
         if (frame->selection().selection().isContentEditable())
             range = makeSimpleRange(closestWordBoundaryForPosition(position));
         else
-            std::tie(range, selectionFlipped) = rangeForPointInRootViewCoordinates(*frame, point, baseIsStart, selectionFlippingEnabled());
+            std::tie(range, selectionFlipped) = rangeForPointInRootViewCoordinates(*frame, localPoint, baseIsStart, selectionFlippingEnabled());
         break;
 
     case SelectionTouch::EndedMovingForward:
@@ -1607,7 +1640,7 @@ void WebPage::updateSelectionWithTouches(const IntPoint& point, SelectionTouch s
         break;
 
     case SelectionTouch::Moved:
-        std::tie(range, selectionFlipped) = rangeForPointInRootViewCoordinates(*frame, point, baseIsStart, selectionFlippingEnabled());
+        std::tie(range, selectionFlipped) = rangeForPointInRootViewCoordinates(*frame, localPoint, baseIsStart, selectionFlippingEnabled());
         break;
     }
 
@@ -2148,10 +2181,8 @@ void WebPage::replaceDictatedText(const String& oldText, const String& newText)
     if (frame->selection().isNone())
         return;
 
-    Ref editor = frame->editor();
-
-    if (editor->hasComposition()) {
-        editor->setComposition(newText, { }, { }, { }, newText.length(), newText.length());
+    if (frame->selection().isRange()) {
+        protect(frame->editor())->deleteSelectionWithSmartDelete(false);
         return;
     }
 
@@ -2162,13 +2193,7 @@ void WebPage::replaceDictatedText(const String& oldText, const String& newText)
     // We don't want to notify the client that the selection has changed until we are done inserting the new text.
     IgnoreSelectionChangeForScope ignoreSelectionChanges { *frame };
     protect(frame->selection())->setSelectedRange(*range, Affinity::Upstream, WebCore::FrameSelection::ShouldCloseTyping::Yes);
-    editor->deleteSelectionWithSmartDelete(false);
-
-    // Avoid dispatching a spurious compositionend by calling setComposition with empty text.
-    if (newText.isEmpty())
-        return;
-
-    editor->setComposition(newText, { }, { }, { }, newText.length(), newText.length());
+    protect(frame->editor())->insertText(newText, 0);
 }
 
 void WebPage::willInsertFinalDictationResult()

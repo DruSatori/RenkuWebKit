@@ -37,6 +37,8 @@
 #include "WebPageProxy.h"
 #include "WebProcessPool.h"
 #include "WebProcessProxy.h"
+#include <WebCore/IPAddressSpace.h>
+#include <WebCore/SecurityOrigin.h>
 
 namespace WebKit {
 
@@ -46,17 +48,31 @@ BrowsingContextGroup::BrowsingContextGroup() = default;
 
 BrowsingContextGroup::~BrowsingContextGroup() = default;
 
+static bool isLoopbackOrLocalNetworkSite(const Site& site)
+{
+    if (determineIPAddressSpace(site) != IPAddressSpace::Public)
+        return true;
+    return SecurityOrigin::isLocalHostOrLoopbackIPAddress(site.domain().string());
+}
+
 void BrowsingContextGroup::sharedProcessForSite(WebsiteDataStore& websiteDataStore, API::WebsitePolicies* websitePolicies, const WebPreferences& preferences, const WebCore::Site& site, const WebCore::Site& mainFrameSite,
     WebProcessProxy::LockdownMode lockdownMode, EnhancedSecurity enhancedSecurity, API::PageConfiguration& pageConfiguration, IsMainFrame isMainFrame, CompletionHandler<void(FrameProcess*)>&& completionHandler)
 {
     if (!preferences.siteIsolationEnabled() || !preferences.siteIsolationSharedProcessEnabled())
         return completionHandler(nullptr);
+
     if (site.isEmpty() || m_processMap.contains(site))
         return completionHandler(nullptr);
+
+    if (isLoopbackOrLocalNetworkSite(site))
+        return completionHandler(nullptr);
+
     if (!m_sharedProcessSites.contains(site)) {
         if (isMainFrame == IsMainFrame::Yes)
             return completionHandler(nullptr);
         if (websitePolicies && !websitePolicies->allowSharedProcess())
+            return completionHandler(nullptr);
+        if (websiteDataStore.isolatedSiteStore().contains(site))
             return completionHandler(nullptr);
     }
     websiteDataStore.fetchDomainsWithUserInteraction([
@@ -77,6 +93,7 @@ void BrowsingContextGroup::sharedProcessForSite(WebsiteDataStore& websiteDataSto
         if (RefPtr frameProcess = protectedThis->m_sharedProcess.get()) {
             ASSERT(frameProcess->isSharedProcess());
             RELEASE_ASSERT(!frameProcess->process().isInProcessCache());
+            frameProcess->process().addSharedProcessDomain(site.domain());
             return completionHandler(frameProcess.get());
         }
 
@@ -96,6 +113,8 @@ Ref<FrameProcess> BrowsingContextGroup::ensureProcessForSite(const Site& site, c
     if (preferences.siteIsolationEnabled()) {
         if ((m_sharedProcess && m_sharedProcessSites.contains(site)) || process.isSharedProcess()) {
             ASSERT(&m_sharedProcess->process() == &process);
+            if (m_sharedProcessSites.add(site).isNewEntry)
+                process.addSharedProcessDomain(site.domain());
             return *m_sharedProcess;
         }
         if (RefPtr existingProcess = processForSite(site)) {

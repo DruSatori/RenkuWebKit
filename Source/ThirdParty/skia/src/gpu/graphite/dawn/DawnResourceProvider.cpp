@@ -11,8 +11,8 @@
 #include "include/gpu/graphite/BackendTexture.h"
 #include "include/gpu/graphite/TextureInfo.h"
 #include "include/gpu/graphite/dawn/DawnGraphiteTypes.h"
-#include "include/private/base/SingleOwner.h"
-#include "include/private/base/SkAlign.h"
+#include "include/private/SingleOwner.h"
+#include "include/private/SkAlign.h"
 #include "src/gpu/graphite/ComputePipeline.h"
 #include "src/gpu/graphite/RenderPassDesc.h"
 #include "src/gpu/graphite/dawn/DawnBuffer.h"
@@ -661,18 +661,19 @@ wgpu::BindGroup DawnResourceProvider::findOrCreateSingleUniformBindGroup(
     combinedUniformEntry.buffer  = buffer->dawnBuffer();
     combinedUniformEntry.size    = SkAlignTo(bufferInfo.fSize, kBufferBindingSizeAlignment);
 
-    wgpu::BindGroupEntry gradientBufferNullEntry;
-    gradientBufferNullEntry.binding = DawnGraphicsPipeline::kGradientBufferIndex;
-    gradientBufferNullEntry.buffer  = this->getOrCreateNullBuffer();
+    wgpu::BindGroupEntry storageBufferNullEntry;
+    storageBufferNullEntry.binding = DawnGraphicsPipeline::kStorageBufferIndex;
+    storageBufferNullEntry.buffer  = this->getOrCreateNullBuffer();
 
     std::array<wgpu::BindGroupEntry, kNumUniformEntries> entries = {
         intrinsicConstantNullEntry,
         combinedUniformEntry,
-        gradientBufferNullEntry
+        storageBufferNullEntry
     };
 
     wgpu::BindGroup bindGroup = this->createBindGroup(
-            entries, this->dawnSharedContext()->getUniformBuffersBindGroupLayout());
+            entries,
+            this->dawnSharedContext()->getUniformBuffersBindGroupLayout(wgpu::ShaderStage::None));
 
     buffer->addCachedSingleBufferBindGroup(bindGroup, bufferInfo.fSize);
 

@@ -89,6 +89,18 @@ module WebKit_Internal [system] {
         export *
     }
 
+    module WKAlternatePDFHUDView {
+        requires objc
+        header "../../UIProcess/PDF/WKAlternatePDFHUDView.h"
+        export *
+    }
+
+    module WKDefaultPDFHUDView {
+        requires objc
+        header "../../UIProcess/PDF/WKDefaultPDFHUDView.h"
+        export *
+    }
+
     module WKTextSelectionRect {
         requires cplusplus20
         header "../../UIProcess/Cocoa/WKTextSelectionRect.h"
@@ -326,6 +338,12 @@ module WebKit_Internal [system] {
         requires objc
     }
 
+    module WKBackForwardListItemInternal {
+        header "../../UIProcess/API/Cocoa/WKBackForwardListItemInternal.h"
+        export *
+        requires objc
+    }
+
     module WKScrollGeometry {
         header "../../UIProcess/API/Cocoa/WKScrollGeometry.h"
         export *
@@ -382,7 +400,7 @@ module WebKit_Internal [system] {
 
     module WKAppKitGestureController {
         requires cplusplus20
-        header "../../UIProcess/mac/WKAppKitGestureController.h"
+        header "../../UIProcess/mac/AppKitGestures/WKAppKitGestureController.h"
         export *
     }
 

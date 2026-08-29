@@ -12,8 +12,8 @@
 #include "include/gpu/graphite/PersistentPipelineStorage.h"
 #include "include/gpu/vk/VulkanBackendContext.h"
 #include "include/gpu/vk/VulkanExtensions.h"
-#include "include/private/base/SkLog.h"
-#include "include/private/base/SkMutex.h"
+#include "include/private/SkLog.h"
+#include "include/private/SkMutex.h"
 #include "src/gpu/GpuTypesPriv.h"
 #include "src/gpu/graphite/ResourceTypes.h"
 #include "src/gpu/graphite/vk/VulkanBuffer.h"
@@ -49,7 +49,7 @@ sk_sp<SharedContext> VulkanSharedContext::Make(const VulkanBackendContext& conte
 
     uint32_t physDevVersion = 0;
     sk_sp<const skgpu::VulkanInterface> interface =
-            skgpu::MakeInterface(context, extensions, &physDevVersion, nullptr);
+            skgpu::MakeInterface(context, extensions, nullptr, &physDevVersion);
     if (!interface) {
         SKIA_LOG_E("Failed to create VulkanInterface.");
         return nullptr;

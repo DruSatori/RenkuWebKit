@@ -73,6 +73,12 @@ inline void ComputedStyleBase::setUsesTreeCountingFunctions()
     m_nonInheritedFlags.useTreeCountingFunctions = true;
 }
 
+inline void ComputedStyleBase::setColorIsCurrentColorForHighlight(bool colorIsCurrentColorForHighlight)
+{
+    if (m_inheritedData->colorIsCurrentColorForHighlight != colorIsCurrentColorForHighlight)
+        m_inheritedData.access().colorIsCurrentColorForHighlight = colorIsCurrentColorForHighlight;
+}
+
 inline void ComputedStyleBase::setInsideLink(InsideLink insideLink)
 {
     m_inheritedFlags.insideLink = static_cast<unsigned>(insideLink);
@@ -236,11 +242,6 @@ inline void ComputedStyleBase::setPseudoElementIdentifier(std::optional<PseudoEl
 }
 
 // MARK: - Zoom
-
-inline void ComputedStyleBase::setEvaluationTimeZoomEnabled(bool value)
-{
-    SET(m_inheritedRareData, evaluationTimeZoomEnabled, value);
-}
 
 inline void ComputedStyleBase::setUseSVGZoomRulesForLength(bool value)
 {

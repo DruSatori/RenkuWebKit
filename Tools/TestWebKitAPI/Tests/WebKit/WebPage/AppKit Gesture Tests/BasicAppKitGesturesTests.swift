@@ -28,7 +28,6 @@ import struct Foundation.URL
 @_spi(WebKitAdditions_Testing) @_spi(Testing) import WebKit
 import SwiftUI
 import struct Swift.String
-import struct _Concurrency.Task
 private import struct TestWebKitAPILibrary.DOMRect
 import Testing
 private import TestWebKitAPILibrary
@@ -38,7 +37,7 @@ private import AppKit_Private.NSMenu_Private
 extension AppKitGesturesTests {
     @MainActor
     @Suite(.serialized, .timeLimit(.minutes(1)))
-    struct Basic: AppKitGestureTestSuite {
+    final class Basic: AppKitGestureTestSuite {
         static let text = "Here's to the crazy ones."
 
         let recap = Recap.shared
@@ -49,19 +48,15 @@ extension AppKitGesturesTests {
             return WebPage(configuration: configuration)
         }()
 
-        let window: NSWindow
+        let windowHost: TestWindowHost
 
         init() async throws {
             let contentSize = NSSize(width: 800, height: 600)
 
-            self.window = NSWindow(size: contentSize) { [page] in
+            self.windowHost = TestWindowHost(size: contentSize) { [page] in
                 WebView(page)
                     .webViewBackForwardNavigationGestures(.enabled)
             }
-
-            self.window.setFrameOrigin(.zero)
-            NSApp.activate(ignoringOtherApps: true)
-            self.window.makeKeyAndOrderFront(nil)
 
             await NSApp.waitForActivation()
         }
@@ -505,9 +500,12 @@ extension AppKitGesturesTests.Basic {
     }
 
     @Test(
-        .bug("https://webkit.org/b/314804", "Triple click does not generate a line selection on PDF")
+        .bug("https://webkit.org/b/314804", "Triple click does not generate a line selection on PDF"),
+        arguments: [true, false]
     )
-    func tripleClickingInPDFSelectsLine() async throws {
+    func tripleClickingInPDFSelectsLine(useAlternatePDFHUD: Bool) async throws {
+        page.setWebFeature("UseAlternatePDFHUD", enabled: useAlternatePDFHUD)
+
         let pdfURL = try #require(Bundle.testResources.url(forResource: "test", withExtension: "pdf"))
         try await page.load(pdfURL).wait()
         await page.waitForNextPresentationUpdate()
@@ -527,6 +525,68 @@ extension AppKitGesturesTests.Basic {
 
         let selectedText = await page.copySelection()
         #expect(selectedText == "Test PDF Content")
+    }
+
+    @Test(arguments: [true, false])
+    func clickingOnPDFHUDButtonPerformsAction(useAlternatePDFHUD: Bool) async throws {
+        page.setWebFeature("UseAlternatePDFHUD", enabled: useAlternatePDFHUD)
+
+        let pdfURL = try #require(Bundle.testResources.url(forResource: "test", withExtension: "pdf"))
+        try await page.load(pdfURL).wait()
+        await page.waitForNextPresentationUpdate()
+
+        let hud = try #require(page.pdfHUDs.first?.subviews.first)
+        let hudCenterInWindow = hud.convert(CGPoint(x: hud.bounds.midX, y: hud.bounds.midY), to: nil)
+        let hudCenterInScreen = screenBounds(ofPointInWindowCoordinates: hudCenterInWindow)
+        let zoomInButton = NSPoint(x: hudCenterInScreen.x - 20, y: hudCenterInScreen.y)
+
+        let scaleBeforeZooming = page.pageZoom
+
+        await recap.play { composer in
+            composer._wk_click(at: zoomInButton, for: .seconds(0.1))
+            composer.advanceTime(0.1)
+        }
+
+        let scaleAfterZooming = page.pageZoom
+
+        #expect(scaleAfterZooming > scaleBeforeZooming)
+    }
+
+    @Test(arguments: [true, false])
+    func clickingOnPDFShowsHUD(useAlternatePDFHUD: Bool) async throws {
+        page.setWebFeature("UseAlternatePDFHUD", enabled: useAlternatePDFHUD)
+
+        let pdfURL = try #require(Bundle.testResources.url(forResource: "test", withExtension: "pdf"))
+        try await page.load(pdfURL).wait()
+        await page.waitForNextPresentationUpdate()
+
+        let clickPoint = screenBounds(ofPointInWindowCoordinates: .init(x: 100, y: 350))
+
+        let hud = try #require(page.pdfHUDs.first)
+
+        unsafe hud.perform(Selector(("_hideForTesting")))
+
+        // Reach in to the view hierarchy and get the view whose opacity actually changes,
+        // which is dependent on the implementation.
+        // FIXME: Depending on implementation-specific details like this is very not great.
+
+        let visibleView =
+            if useAlternatePDFHUD {
+                try #require(hud.subviews.first?.subviews.first)
+            } else {
+                try #require(hud.subviews.first)
+            }
+
+        try await Task.sleep(for: .seconds(1))
+        #expect(visibleView.alphaValue == 0)
+
+        await recap.play { composer in
+            composer._wk_click(at: clickPoint, for: .seconds(0.1))
+            composer.advanceTime(0.1)
+        }
+
+        try await Task.sleep(for: .seconds(1))
+        #expect(visibleView.alphaValue == 1)
     }
 
     @Test(arguments: [0.1, 0.5, 0.9])
@@ -1018,18 +1078,7 @@ extension AppKitGesturesTests.Basic {
 
         let dragEnd = CGPoint(x: linkBounds.maxX + 50, y: linkBounds.midY)
 
-        let dragInitiated = Future()
-
-        let implementation: @convention(block) (NSView, NSArray, NSGestureRecognizer, AnyObject) -> NSDraggingSession? = { _, _, _, _ in
-            dragInitiated.signal()
-            return NSDraggingSession()
-        }
-
-        await withSwizzledObjectiveCInstanceMethod(
-            replacing: NSView.self,
-            name: #selector(NSView.beginDraggingSession(items:gesture:source:)),
-            with: implementation
-        ) {
+        await withSwizzledDraggingSession {
             await recap.play { composer in
                 composer._wk_drag(
                     withStart: linkBounds.center,
@@ -1038,8 +1087,6 @@ extension AppKitGesturesTests.Basic {
                     pressAndWait: .seconds(1.0)
                 )
             }
-
-            await dragInitiated.wait()
         }
 
         await page.waitForNextPresentationUpdate()
@@ -1058,33 +1105,12 @@ extension AppKitGesturesTests.Basic {
             """
         try await page.load(html: html, baseURL: baseURL).wait()
 
-        try await page.callJavaScript {
-            """
-            const img = document.getElementById("img");
-            if (img.complete && img.naturalWidth > 0) {
-                return;
-            }
-            await new Promise(resolve => img.addEventListener("load", resolve, { once: true }));
-            """
-        }
-
         let imgViewportBounds = try await page.callJavaScript(JavaScriptMessages.BoundingClientRect(elementID: "img"))
         let imgBounds = screenBounds(ofRectInViewportCoordinates: imgViewportBounds)
 
         let dragEnd = CGPoint(x: imgBounds.maxX + 50, y: imgBounds.midY)
 
-        let dragInitiated = Future()
-
-        let implementation: @convention(block) (NSView, NSArray, NSGestureRecognizer, AnyObject) -> NSDraggingSession? = { _, _, _, _ in
-            dragInitiated.signal()
-            return NSDraggingSession()
-        }
-
-        try await withSwizzledObjectiveCInstanceMethod(
-            replacing: NSView.self,
-            name: #selector(NSView.beginDraggingSession(items:gesture:source:)),
-            with: implementation
-        ) {
+        await withSwizzledDraggingSession {
             await recap.play { composer in
                 composer._wk_drag(
                     withStart: imgBounds.center,
@@ -1093,19 +1119,9 @@ extension AppKitGesturesTests.Basic {
                     pressAndWait: .seconds(1.0)
                 )
             }
-
-            // If a drag cannot happen, the text selection gestures take over and the
-            // gesture falls through to a range selection. Detect that early so the test
-            // fails with a diagnostic instead of timing out on `dragInitiated.wait()`.
-            await page.waitForNextPresentationUpdate()
-            let selection = try await page.callJavaScript(JavaScriptMessages.GetSelection())
-            if case .range = selection {
-                Issue.record("press-drag on <img> produced a range selection (\(selection)) instead of initiating a drag")
-                return
-            }
-
-            await dragInitiated.wait()
         }
+
+        // The test succeeds if it does not timeout.
     }
 
     @Test(
@@ -1228,8 +1244,8 @@ extension AppKitGesturesTests.Basic {
         #expect(page.backForwardList.backList.count == 1)
     }
 
-    @Test(.disabled())
-    func longPressAndDragOnImageSelectsEntireTextUsingLiveText() async throws {
+    @Test(arguments: [Duration.zero, .seconds(1)])
+    func longPressAndDragOnImageSelectsEntireText(delay: Duration) async throws {
         let baseURL = try #require(Bundle.testResources.resourceURL)
         let html = """
             <img id="img" src="love-and-coffee.jpeg" style="display: block; height: 100vh; margin: 0">
@@ -1250,7 +1266,7 @@ extension AppKitGesturesTests.Basic {
         let start = firstWord.center.normalized(in: imageScreenBounds)
         let end = lastWord.center.normalized(in: imageScreenBounds)
 
-        await withMockedImageAnalyzer(response: .success(analysis)) {
+        await withMockedImageAnalyzer(response: .success(analysis), after: delay) {
             await recap.play { composer in
                 composer._wk_drag(withStart: start, end: end, duration: .seconds(2), pressAndWait: .seconds(1.0))
             }
@@ -1263,6 +1279,237 @@ extension AppKitGesturesTests.Basic {
         }
 
         #expect(selection == "EVERYONE\nDESERVES\nLOVE AND\nCOFFEE")
+    }
+
+    @Test
+    func pressDragOnImageWithoutTextInitiatesDragAndDrop() async throws {
+        let baseURL = try #require(Bundle.testResources.resourceURL)
+        let html = """
+            <img id="img" src="400x400-green.png" style="display: block; height: 100vh; margin: 0">
+            """
+        try await page.load(html: html, baseURL: baseURL).wait()
+
+        let imageViewportBounds = try await page.callJavaScript(JavaScriptMessages.BoundingClientRect(elementID: "img"))
+        let imageScreenBounds = screenBounds(ofRectInViewportCoordinates: imageViewportBounds)
+
+        await page.waitForNextPresentationUpdate()
+
+        let dragEnd = CGPoint(x: imageScreenBounds.maxX + 50, y: imageScreenBounds.midY)
+
+        await withMockedImageAnalyzer(response: .success(.init(lines: [])), after: .zero) {
+            await withSwizzledDraggingSession {
+                await recap.play { composer in
+                    composer._wk_drag(
+                        withStart: imageScreenBounds.center,
+                        end: dragEnd,
+                        duration: .seconds(1.5),
+                        pressAndWait: .seconds(1.0)
+                    )
+                }
+            }
+        }
+
+        // The test succeeds if it does not timeout.
+    }
+
+    @Test
+    func consecutiveQuickFlicksAccelerateScrolling() async throws {
+        let html = """
+            <body style="margin: 0; width: 100%; height: 200000px;
+                         background: repeating-linear-gradient(to bottom, blue 0 50px, white 50px 100px);">
+            </body>
+            """
+
+        let center = screenBounds(ofPointInWindowCoordinates: window.frame.center)
+        let down = CGPoint(x: center.x, y: center.y - 250)
+        let up = CGPoint(x: center.x, y: center.y + 250)
+
+        func finalFlingDistance(flicks count: Int, reverseLast: Bool = false) async throws -> Double {
+            try await page.load(html: html).wait()
+            await page.waitForNextPresentationUpdate()
+
+            await recap.play { composer in
+                for i in 0..<count {
+                    let isLast = i == count - 1
+                    composer._wk_scroll(withStart: center, end: (isLast && reverseLast) ? up : down, duration: .seconds(0.08))
+                    if !isLast {
+                        composer.advanceTime(0.05)
+                    }
+                }
+            }
+
+            let flingStart = try await page.callJavaScript(JavaScriptMessages.ScrollPosition()).y
+            let settled = try await settledScrollPosition()
+            return abs(settled.y - flingStart)
+        }
+
+        let single = try await finalFlingDistance(flicks: 1) // count 1 -> multiplier 1
+        let accelerated = try await finalFlingDistance(flicks: 6) // final count 5 -> ~5x
+        let reversed = try await finalFlingDistance(flicks: 6, reverseLast: true) // reversal resets -> ~1x
+
+        // Accelerated final fling travels far beyond an unaccelerated one (actual ratio ~5x).
+        #expect(accelerated > single * 2)
+        // Reversing the final swipe resets the chain, so that fling is not accelerated.
+        #expect(accelerated > reversed * 2)
+    }
+
+    @Test
+    func diagonalScrollMovesBothAxes() async throws {
+        try await loadScrollableGrid()
+        await page.waitForNextPresentationUpdate()
+
+        try await page.callJavaScript { "window.scrollTo(2000, 8000);" }
+        await page.waitForNextPresentationUpdate()
+        let start = try await page.callJavaScript(JavaScriptMessages.ScrollPosition())
+
+        let center = screenBounds(ofPointInWindowCoordinates: window.frame.center)
+        await recap.play { composer in
+            // ~45°: neither axis is locked out.
+            composer._wk_scroll(
+                withStart: center,
+                end: CGPoint(x: center.x - 250, y: center.y - 250),
+                duration: .seconds(0.3)
+            )
+        }
+        await page.waitForNextPresentationUpdate()
+
+        let end = try await settledScrollPosition()
+
+        #expect(end.x - start.x > 20)
+        #expect(end.y - start.y > 20)
+    }
+
+    @Test
+    func shallowScrollLocksToHorizontalAxis() async throws {
+        try await loadScrollableGrid()
+        await page.waitForNextPresentationUpdate()
+
+        try await page.callJavaScript { "window.scrollTo(2000, 8000);" }
+        await page.waitForNextPresentationUpdate()
+        let start = try await page.callJavaScript(JavaScriptMessages.ScrollPosition())
+
+        let center = screenBounds(ofPointInWindowCoordinates: window.frame.center)
+        await recap.play { composer in
+            // ~7°: the vertical component is suppressed.
+            composer._wk_scroll(
+                withStart: center,
+                end: CGPoint(x: center.x - 250, y: center.y - 30),
+                duration: .seconds(0.3)
+            )
+        }
+        await page.waitForNextPresentationUpdate()
+
+        let end = try await settledScrollPosition()
+
+        #expect(end.x - start.x > 20)
+        #expect(abs(end.y - start.y) < 1)
+    }
+
+    @Test(
+        .bug("https://webkit.org/b/321650", "Certain diagonal scrolls should be able to bypass directional locking")
+    )
+    func diagonallySwipingBetweenSpacesScrollsBothAxes() async throws {
+        try await loadScrollableGrid()
+        await page.waitForNextPresentationUpdate()
+
+        try await page.callJavaScript { "window.scrollTo(2000, 8000);" }
+        await page.waitForNextPresentationUpdate()
+        let start = try await page.callJavaScript(JavaScriptMessages.ScrollPosition())
+
+        let center = screenBounds(ofPointInWindowCoordinates: window.frame.center)
+        await recap.play { composer in
+            composer._wk_scroll(
+                withStart: center,
+                end: CGPoint(x: center.x - 250, y: center.y - 80),
+                duration: .seconds(0.3),
+                multiFinger: true
+            )
+        }
+        await page.waitForNextPresentationUpdate()
+
+        let end = try await settledScrollPosition()
+
+        #expect(end.x - start.x > 20)
+        #expect(end.y - start.y > 20)
+    }
+
+    @Test
+    func steepScrollLocksToVerticalAxis() async throws {
+        try await loadScrollableGrid()
+        await page.waitForNextPresentationUpdate()
+
+        try await page.callJavaScript { "window.scrollTo(2000, 8000);" }
+        await page.waitForNextPresentationUpdate()
+        let start = try await page.callJavaScript(JavaScriptMessages.ScrollPosition())
+
+        let center = screenBounds(ofPointInWindowCoordinates: window.frame.center)
+        await recap.play { composer in
+            // ~7° from vertical: the horizontal component is suppressed.
+            composer._wk_scroll(
+                withStart: center,
+                end: CGPoint(x: center.x - 30, y: center.y - 250),
+                duration: .seconds(0.3)
+            )
+        }
+        await page.waitForNextPresentationUpdate()
+
+        let end = try await settledScrollPosition()
+
+        #expect(end.y - start.y > 20)
+        #expect(abs(end.x - start.x) < 1)
+    }
+
+    @Test
+    func scrollCatchingMomentumCanChangeAxis() async throws {
+        try await loadScrollableGrid()
+        await page.waitForNextPresentationUpdate()
+
+        try await page.callJavaScript { "window.scrollTo(2000, 8000);" }
+        await page.waitForNextPresentationUpdate()
+
+        let center = screenBounds(ofPointInWindowCoordinates: window.frame.center)
+
+        await recap.play { composer in
+            composer._wk_scroll(withStart: center, end: CGPoint(x: center.x - 250, y: center.y), duration: .seconds(0.08))
+        }
+        await page.waitForNextPresentationUpdate()
+
+        let after = try await page.callJavaScript(JavaScriptMessages.ScrollPosition())
+
+        await recap.play { composer in
+            composer._wk_scroll(withStart: center, end: CGPoint(x: center.x, y: center.y - 250), duration: .seconds(0.3))
+        }
+        await page.waitForNextPresentationUpdate()
+
+        let end = try await settledScrollPosition()
+        #expect(end.y - after.y > 20)
+    }
+
+    @Test
+    func shallowScrollOnVerticalOnlyPageStillScrollsVertically() async throws {
+        try await loadScrollableText()
+        await page.waitForNextPresentationUpdate()
+
+        try await page.callJavaScript { "window.scrollTo(0, 1000);" }
+        await page.waitForNextPresentationUpdate()
+        let start = try await page.callJavaScript(JavaScriptMessages.ScrollPosition())
+
+        let center = screenBounds(ofPointInWindowCoordinates: window.frame.center)
+        await recap.play { composer in
+            // ~18°: shallow enough to be inside the horizontal lock band, but the page can't scroll
+            // horizontally, so that branch is skipped. The drag is not steep enough for the vertical
+            // branch either, so no lock is taken at all and both components flow — which is what lets
+            // the vertical one scroll here.
+            composer._wk_scroll(
+                withStart: center,
+                end: CGPoint(x: center.x - 250, y: center.y - 80),
+                duration: .seconds(0.3)
+            )
+        }
+        await page.waitForNextPresentationUpdate()
+
+        let end = try await settledScrollPosition()
+        #expect(end.y - start.y > 20)
     }
 }
 
@@ -1286,6 +1533,27 @@ nonisolated(nonsending) private func withSwizzledContextMenu(perform body: () as
         await body()
 
         await future.wait()
+    }
+}
+
+nonisolated(nonsending) private func withSwizzledDraggingSession(perform body: () async -> Void) async {
+    typealias ObjCImplementation = @convention(block) (NSView, NSArray, NSGestureRecognizer, AnyObject) -> NSDraggingSession?
+
+    let dragInitiated = Future()
+
+    let implementation: ObjCImplementation = { _, _, _, _ in
+        dragInitiated.signal()
+        return NSDraggingSession()
+    }
+
+    await withSwizzledObjectiveCInstanceMethod(
+        replacing: NSView.self,
+        name: #selector(NSView.beginDraggingSession(items:gesture:source:)),
+        with: implementation
+    ) {
+        await body()
+
+        await dragInitiated.wait()
     }
 }
 
@@ -1314,6 +1582,43 @@ extension AppKitGesturesTests.Basic {
             <div id="text" style="font-size: 60px; margin: 0;">\(lines)</div>
             """
         try await page.load(html: html).wait()
+    }
+
+    private func loadScrollableGrid() async throws {
+        let html = """
+            <body style="margin: 0; width: 5000px; height: 20000px;
+                         background: repeating-linear-gradient(45deg, blue 0 50px, white 50px 100px);">
+            </body>
+            """
+        try await page.load(html: html).wait()
+    }
+
+    private func settledScrollPosition() async throws -> CGPoint {
+        func read() async throws -> CGPoint {
+            try await CGPoint(page.callJavaScript(JavaScriptMessages.ScrollPosition()))
+        }
+
+        var previous = try await read()
+        var stableSamples = 0
+
+        for _ in 0..<60 {
+            try await Task.sleep(for: .milliseconds(100))
+            let current = try await read()
+
+            if abs(current.x - previous.x) < 1, abs(current.y - previous.y) < 1 {
+                stableSamples += 1
+                if stableSamples >= 2 {
+                    return current
+                }
+            } else {
+                stableSamples = 0
+            }
+
+            previous = current
+        }
+
+        Issue.record("scroll position never settled; last sample was \(previous)")
+        return previous
     }
 }
 
