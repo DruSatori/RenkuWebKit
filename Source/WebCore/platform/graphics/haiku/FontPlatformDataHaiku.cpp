@@ -108,8 +108,6 @@ FontPlatformData::FontPlatformData(const FontDescription& fontDescription, const
         fontDescription.fontStyleSlope() != std::nullopt, &fontStyle);
 
     m_font->SetFamilyAndStyle(fontFamily, fontStyle);
-
-    m_size = m_font->Size();
 }
 
 
@@ -127,14 +125,11 @@ FontPlatformData::FontPlatformData(const BFont& font, const FontDescription& fon
         fontDescription.fontStyleSlope() != std::nullopt, &fontStyle);
 
     m_font->SetFamilyAndStyle(fontFamily, fontStyle);
-
-    m_size = m_font->Size();
 }
 
 
 void FontPlatformData::updateSize(float size)
 {
-	m_size = size;
 	// The default copy constructor does not create a copy of the underlying font!
 	// Here is a weird time to do it, bu that's what FreeType and Core Text do, so let's follow
 	// them. Some kind of copy-on-write optimization.
