@@ -59,6 +59,8 @@ public:
     void close();
     void closeNetworkProcess();
 
+    void setInspectorHostView(BView*);
+
     virtual void MessageReceived(BMessage*);
 	void MouseDown(BPoint where) override;
 	void MakeFocus(bool focused) override;

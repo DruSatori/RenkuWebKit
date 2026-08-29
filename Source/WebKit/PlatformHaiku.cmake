@@ -43,6 +43,7 @@ list(APPEND WebKit_SOURCES
     UIProcess/haiku/WebContextMenuProxyHaiku.cpp
     UIProcess/haiku/WebPageProxyHaiku.cpp
     UIProcess/haiku/WebProcessPoolHaiku.cpp
+    UIProcess/Inspector/haiku/WebInspectorUIProxyHaiku.cpp
     UIProcess/Launcher/haiku/ProcessLauncherHaiku.cpp
     UIProcess/WebsiteData/haiku/WebsiteDataStoreHaiku.cpp
 
@@ -114,6 +115,7 @@ list(APPEND WebKit_INCLUDE_DIRECTORIES
     "${WEBKIT_DIR}/UIProcess/API/C/haiku"
     "${WEBKIT_DIR}/UIProcess/API/haiku"
     "${WEBKIT_DIR}/UIProcess/haiku"
+    "${WEBKIT_DIR}/UIProcess/Inspector"
     "${WEBKIT_DIR}/UIProcess/CoordinatedGraphics"
     "${WEBKIT_DIR}/WebProcess/InjectedBundle"
     "${WEBKIT_DIR}/WebProcess/InjectedBundle/API/c"

@@ -67,6 +67,8 @@ OBJC_CLASS WKInspectorViewController;
 #include "WPEWebView.h"
 #include <wtf/glib/GRefPtr.h>
 typedef struct _WPEToplevel WPEToplevel;
+#elif PLATFORM(HAIKU)
+#include "WebViewBase.h"
 #endif
 
 namespace WebCore {
@@ -265,7 +267,7 @@ private:
     void platformLoad(const String& path, CompletionHandler<void(const String&)>&&);
     void platformPickColorFromScreen(CompletionHandler<void(const std::optional<WebCore::Color>&)>&&);
 
-#if PLATFORM(MAC) || PLATFORM(GTK) || PLATFORM(WIN)
+#if PLATFORM(MAC) || PLATFORM(GTK) || PLATFORM(WIN) || PLATFORM(HAIKU)
     bool platformCanAttach(bool webProcessCanAttach);
 #elif PLATFORM(WPE)
     bool platformCanAttach(bool) { return false; }
@@ -375,6 +377,11 @@ private:
     HWND m_inspectorViewWindow { nullptr };
     HWND m_inspectorDetachWindow { nullptr };
     RefPtr<WebView> m_inspectorView;
+#elif PLATFORM(HAIKU)
+    BWindow* m_inspectorHaikuWindow { nullptr };
+    BView* m_inspectorHaikuHostView { nullptr };
+    RefPtr<WebViewBase> m_inspectorHaikuView;
+    String m_inspectedURLString;
 #endif
 };
 

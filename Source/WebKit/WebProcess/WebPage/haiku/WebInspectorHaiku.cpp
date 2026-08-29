@@ -1,6 +1,7 @@
 /*
  * Copyright (C) 2011 Samsung Electronics
  * Copyright (C) 2019 Haiku, Inc.
+ * Copyright (C) 2026 Haiku, Inc.
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions
@@ -26,33 +27,67 @@
 
 #include "config.h"
 #include "WebInspectorUI.h"
+#include "WebInspectorResourcesHaiku.h"
 #include "RemoteWebInspectorUI.h"
 
-#if ENABLE(INSPECTOR)
-
+#include <WebCore/InspectorFrontendClient.h>
 #include <WebCore/NotImplemented.h>
+#include <wtf/FileSystem.h>
+#include <wtf/text/MakeString.h>
 #include <wtf/text/WTFString.h>
 
 namespace WebKit {
 
-bool WebInspectorUI::canSave()
+static String inspectorLocalizedStringsURL()
+{
+    return makeString("file://"_s, inspectorBaseDirectory(),
+        "/Localizations/en.lproj/localizedStrings.js"_s);
+}
+
+// WebInspectorUI
+bool WebInspectorUI::canSave(WebCore::InspectorFrontendClient::SaveMode)
 {
     return false;
 }
 
-String WebInspectorUI::localizedStringsURL()
+bool WebInspectorUI::canLoad()
 {
-    notImplemented();
-    return "file:///localizedStrings.js";
+    return false;
 }
 
-String RemoteWebInspectorUI::localizedStringsURL()
+bool WebInspectorUI::canPickColorFromScreen()
 {
-    notImplemented();
-    return "file:///localizedStrings.js";
+    return false;
 }
-    
+
+String WebInspectorUI::localizedStringsURL() const
+{
+    return inspectorLocalizedStringsURL();
+}
+
+void WebInspectorUI::didEstablishConnection()
+{
+}
+
+// RemoteWebInspectorUI
+bool RemoteWebInspectorUI::canSave(WebCore::InspectorFrontendClient::SaveMode)
+{
+    return false;
+}
+
+bool RemoteWebInspectorUI::canLoad()
+{
+    return false;
+}
+
+bool RemoteWebInspectorUI::canPickColorFromScreen()
+{
+    return false;
+}
+
+String RemoteWebInspectorUI::localizedStringsURL() const
+{
+    return inspectorLocalizedStringsURL();
+}
+
 } // namespace WebKit
-
-#endif // ENABLE(INSPECTOR)
-

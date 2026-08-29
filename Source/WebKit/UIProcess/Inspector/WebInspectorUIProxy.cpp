@@ -907,7 +907,7 @@ void WebInspectorUIProxy::dispatchDidChangeLocalInspectorAttachment()
 
 // Unsupported configurations can use the stubs provided here.
 
-#if !PLATFORM(MAC) && !PLATFORM(GTK) && !PLATFORM(WIN) && !ENABLE(WPE_PLATFORM)
+#if !PLATFORM(MAC) && !PLATFORM(GTK) && !PLATFORM(WIN) && !ENABLE(WPE_PLATFORM) && !PLATFORM(HAIKU)
 
 RefPtr<WebPageProxy> WebInspectorUIProxy::platformCreateFrontendPage()
 {
@@ -1051,6 +1051,6 @@ void WebInspectorUIProxy::platformAttachAvailabilityChanged(bool)
     notImplemented();
 }
 
-#endif // !PLATFORM(MAC) && !PLATFORM(GTK) && !PLATFORM(WIN)
+#endif // !PLATFORM(MAC) && !PLATFORM(GTK) && !PLATFORM(WIN) && !PLATFORM(HAIKU)
 
 } // namespace WebKit

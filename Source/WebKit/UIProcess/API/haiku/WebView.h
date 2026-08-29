@@ -31,6 +31,7 @@
 
 class BLooper;
 class BMessage;
+class BView;
 class BWindow;
 
 namespace WebKit {
@@ -57,6 +58,8 @@ public:
     double progress();
     bool isLoading();
     const char* title();
+    void toggleInspector();
+    void setInspectorHost(BView*);
     void shutdown();
 
 private:

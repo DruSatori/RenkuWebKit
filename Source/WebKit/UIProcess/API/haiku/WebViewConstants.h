@@ -31,5 +31,7 @@ enum {
     DID_CHANGE_PROGRESS = 'dcpr',
     DID_CHANGE_TITLE = 'dctt',
     URL_LOAD_HANDLE = 'urlh',
-    READY_TO_PAINT = 'retp'
+    READY_TO_PAINT = 'retp',
+    INSPECTOR_PANE_SHOW = 'ipsh',
+    INSPECTOR_PANE_HIDE = 'ipnh'
 };

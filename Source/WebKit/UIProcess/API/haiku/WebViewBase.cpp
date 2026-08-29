@@ -32,9 +32,11 @@
 #include "NativeWebKeyboardEvent.h"
 #include "NativeWebWheelEvent.h"
 
+#include "Logging.h"
 #include "PageClientImplHaiku.h"
 #include "PageLoadState.h"
 #include "WebPageGroup.h"
+#include "WebPageProxy.h"
 #include "WebProcessPool.h"
 #include <WebCore/ActivityState.h>
 #include "WebCore/IntRect.h"
@@ -214,6 +216,12 @@ void WebViewBase::close()
     }
 
 	// NetworkProcess is shared — do NOT kill it here
+}
+
+void WebViewBase::setInspectorHostView(BView* host)
+{
+    if (fPageClient)
+        fPageClient->setInspectorHostView(host);
 }
 
 void WebViewBase::closeNetworkProcess()

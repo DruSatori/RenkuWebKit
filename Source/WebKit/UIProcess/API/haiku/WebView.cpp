@@ -142,6 +142,31 @@ const char* BWebView::title()
     return fWebViewBase->page()->pageLoadState().title().utf8().data();
 }
 
+void BWebView::toggleInspector()
+{
+    if (!fWebViewBase)
+        return;
+
+    // show()/close() both RELEASE_ASSERT the main thread
+    RunLoop::mainSingleton().dispatch([view = RefPtr { fWebViewBase }] {
+        auto* page = view->page();
+        if (!page)
+            return;
+        auto* inspector = page->inspector();
+        if (!inspector)
+            return;
+        if (inspector->isVisible())
+            inspector->close();
+        else
+            inspector->show();
+    });
+}
+
+void BWebView::setInspectorHost(BView* host)
+{
+    fWebViewBase->setInspectorHostView(host);
+}
+
 void BWebView::detach()
 {
     WebViewBase* renderView = getRenderView();

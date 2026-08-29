@@ -473,7 +473,7 @@ WebCore::Page* WebInspectorUI::frontendPage()
     return m_page->corePage();
 }
 
-#if !PLATFORM(MAC) && !PLATFORM(GTK) && !PLATFORM(WIN) && !ENABLE(WPE_PLATFORM)
+#if !PLATFORM(MAC) && !PLATFORM(GTK) && !PLATFORM(WIN) && !ENABLE(WPE_PLATFORM) && !PLATFORM(HAIKU)
 bool WebInspectorUI::canSave(InspectorFrontendClient::SaveMode)
 {
     notImplemented();
@@ -502,6 +502,6 @@ void WebInspectorUI::didEstablishConnection()
 {
     notImplemented();
 }
-#endif // !PLATFORM(MAC) && !PLATFORM(GTK) && !PLATFORM(WIN)
+#endif // !PLATFORM(MAC) && !PLATFORM(GTK) && !PLATFORM(WIN) && !PLATFORM(HAIKU)
 
 } // namespace WebKit

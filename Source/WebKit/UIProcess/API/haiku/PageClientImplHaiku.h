@@ -33,6 +33,8 @@
 #include <WebCore/IntPoint.h>
 #include <WebCore/IntRect.h>
 
+class BView;
+
 namespace WebKit {
 
 class DrawingAreaProxy;
@@ -45,6 +47,8 @@ public:
     WebViewBase* viewWidget();
     void setWindowActive(bool active) { m_isWindowActive = active; }
     void setViewFocused(bool focused) { m_isViewFocused = focused; }
+    void setInspectorHostView(BView* view) { m_inspectorHostView = view; }
+    BView* inspectorHostView() const { return m_inspectorHostView; }
 private:
     // page client def's
     WTF::Ref<DrawingAreaProxy> createDrawingAreaProxy(WebKit::WebProcessProxy&) override;
@@ -129,8 +133,9 @@ private:
     WebViewBase& fWebView;
     bool handleRunOpenPanel(const WebPageProxy&, const WebFrameProxy&, const FrameInfoData&, API::OpenPanelParameters&, WebOpenPanelResultListenerProxy&) override;
     
-	bool m_isWindowActive { false };
-	bool m_isViewFocused { false };
+    bool m_isWindowActive { false };
+    bool m_isViewFocused { false };
+    BView* m_inspectorHostView { nullptr };
 };
 
 }

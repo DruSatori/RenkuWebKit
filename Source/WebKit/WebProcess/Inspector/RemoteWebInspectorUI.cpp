@@ -44,7 +44,7 @@
 #include "WebInspectorUIExtensionController.h"
 #endif
 
-#if !PLATFORM(MAC) && !PLATFORM(GTK) && !PLATFORM(WIN)
+#if !PLATFORM(MAC) && !PLATFORM(GTK) && !PLATFORM(WIN) && !PLATFORM(HAIKU)
 #include <WebCore/NotImplemented.h>
 #endif
 
@@ -337,7 +337,7 @@ WebCore::Page* RemoteWebInspectorUI::frontendPage()
 }
 
 
-#if !PLATFORM(MAC) && !PLATFORM(GTK) && !PLATFORM(WIN)
+#if !PLATFORM(MAC) && !PLATFORM(GTK) && !PLATFORM(WIN) && !PLATFORM(HAIKU)
 bool RemoteWebInspectorUI::canSave(InspectorFrontendClient::SaveMode)
 {
     notImplemented();

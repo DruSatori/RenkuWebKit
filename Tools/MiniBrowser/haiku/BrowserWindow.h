@@ -17,6 +17,7 @@ class BButton;
 class BCheckBox;
 class BLayoutItem;
 class BMenuBar;
+class BSplitView;
 class BStatusBar;
 class BStringView;
 class BTextControl;
@@ -75,6 +76,11 @@ private:
 
 	std::vector<BWebView*> fWebViews;
 	BrowserTabView* fTabView;
+	BSplitView* fSplitView;
+	// Container with a BCardLayout: one child BView per tab (see fInspectorCards)
+	BView* fInspectorHost;
+	std::vector<BView*> fInspectorCards;
+
 	bool fClosing;
 
 	BMenuBar* m_menuBar;

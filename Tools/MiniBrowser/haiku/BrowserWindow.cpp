@@ -8,6 +8,7 @@
 
 #include <interface/StringView.h>
 #include <Button.h>
+#include <CardLayout.h>
 #include <Entry.h>
 #include <GridLayoutBuilder.h>
 #include <GroupLayout.h>
@@ -15,8 +16,10 @@
 #include <MenuBar.h>
 #include <MenuItem.h>
 #include <Path.h>
+#include <GroupView.h>
 #include <SeparatorView.h>
 #include <SpaceLayoutItem.h>
+#include <SplitView.h>
 #include <StatusBar.h>
 #include <StringView.h>
 #include <TabView.h>
@@ -50,8 +53,10 @@ BrowserWindow::BrowserWindow()
 		B_DOCUMENT_WINDOW_LOOK,B_NORMAL_WINDOW_FEEL,
 		B_AUTO_UPDATE_SIZE_LIMITS | B_ASYNCHRONOUS_CONTROLS
 		| B_QUIT_ON_WINDOW_CLOSE ),
-	fTabView(NULL),
-	fClosing(false)
+        fTabView(NULL),
+        fSplitView(NULL),
+        fInspectorHost(NULL),
+        fClosing(false)
 {
 	SetLayout(new BGroupLayout(B_HORIZONTAL));
 
@@ -217,6 +222,24 @@ void BrowserWindow::Construct(BWebView* webView)
 	if (tab)
 		tab->SetLabel("New Tab");
 
+    // WebInspector frontend
+    fInspectorHost = new BView("inspector_host", B_WILL_DRAW);
+    fInspectorHost->SetLayout(new BCardLayout());
+
+    BView* firstCard = new BView("inspector_card", B_WILL_DRAW);
+    firstCard->SetLayout(new BGroupLayout(B_VERTICAL));
+    fInspectorHost->AddChild(firstCard);
+    fInspectorCards.push_back(firstCard);
+    static_cast<BCardLayout*>(fInspectorHost->GetLayout())->SetVisibleItem(int32(0));
+
+    fSplitView = new BSplitView(B_VERTICAL, 0);
+    fSplitView->AddChild(fTabView);
+    fSplitView->AddChild(fInspectorHost);
+    fSplitView->SetCollapsible(1, true);
+    fSplitView->SetItemCollapsed(1, true);
+
+    webView->setInspectorHost(firstCard);
+        
 	const float kInsetSpacing = 5;
 	const float kElementSpacing = 7;
 	AddChild(BGroupLayoutBuilder(B_VERTICAL)
@@ -230,7 +253,7 @@ void BrowserWindow::Construct(BWebView* webView)
 			.SetInsets(kInsetSpacing, kInsetSpacing, kInsetSpacing, kInsetSpacing)
 		)
 		.Add(new BSeparatorView(B_HORIZONTAL, B_PLAIN_BORDER))
-		.Add(fTabView)
+		.Add(fSplitView)
 		.Add(BGroupLayoutBuilder(B_HORIZONTAL, kElementSpacing)
 			.Add(m_statusText)
 			.Add(m_loadingProgressBar, 0.2)
@@ -245,6 +268,15 @@ void BrowserWindow::AddTab(BWebView* webView)
 	fWebViews.push_back(webView);
 	fTabView->AddTab(webView->getRenderView());
 
+    BView* card = nullptr;
+    if (fInspectorHost) {
+        card = new BView("inspector_card", B_WILL_DRAW);
+        card->SetLayout(new BGroupLayout(B_VERTICAL));
+        fInspectorHost->AddChild(card);
+        webView->setInspectorHost(card);
+    }
+    fInspectorCards.push_back(card);
+        
 	int32 newIndex = fTabView->CountTabs() - 1;
 	BTab* tab = fTabView->TabAt(newIndex);
 	if (tab)
@@ -275,6 +307,13 @@ void BrowserWindow::CloseTab(int32 index)
 	webView->detach();
 	fWebViews.erase(fWebViews.begin() + index);
 
+        if (index < (int32)fInspectorCards.size()) {
+                BView* card = fInspectorCards[index];
+                if (card && card->Parent() == fInspectorHost)
+                        fInspectorHost->RemoveChild(card);
+                fInspectorCards.erase(fInspectorCards.begin() + index);
+        }
+        
 	UpdateUIForActiveTab();
 	UpdateTabWidths();
 }
@@ -409,9 +448,29 @@ void BrowserWindow::MessageReceived(BMessage* message)
 			break;
 		}
 
-		case TAB_CHANGED:
-			UpdateUIForActiveTab();
-			break;
+        case TAB_CHANGED:
+        {
+            UpdateUIForActiveTab();
+
+            // Swap the visible inspector card to match the active tab, and
+            // collapse the pane if the active tab has no inspector open.
+            if (fInspectorHost && fSplitView) {
+                int32 activeIdx = fTabView->Selection();
+                if (activeIdx >= 0
+                    && activeIdx < (int32)fInspectorCards.size()) {
+                    if (auto* cards = dynamic_cast<BCardLayout*>(
+                            fInspectorHost->GetLayout())) {
+                        cards->SetVisibleItem(activeIdx);
+                    }
+                    BView* activeCard = fInspectorCards[activeIdx];
+                    bool hasInspector = activeCard
+                        && activeCard->CountChildren() > 0;
+                    if (fSplitView->IsItemCollapsed(1) == hasInspector)
+                        fSplitView->SetItemCollapsed(1, !hasInspector);
+                }
+            }
+            break;
+        }
 
 		case NEW_TAB:
 		{
@@ -433,6 +492,38 @@ void BrowserWindow::MessageReceived(BMessage* message)
 			CloseTab(index);
 			break;
 		}
+
+        case OPEN_INSPECTOR:
+        {
+            BWebView* webView = ActiveWebView();
+            if (webView)
+                webView->toggleInspector();
+            break;
+        }
+
+        case INSPECTOR_PANE_SHOW:
+        {
+            if (fSplitView) {
+                if (fSplitView->ItemWeight((int32)1) <= 0.0f)
+                    fSplitView->SetItemWeight(1, 1.0f, true);
+                if (fSplitView->IsItemCollapsed(1))
+                    fSplitView->SetItemCollapsed(1, false);
+            }
+            break;
+        }
+
+        case INSPECTOR_PANE_HIDE:
+        {
+            if (fSplitView && !fSplitView->IsItemCollapsed(1)) {
+                int32 activeIdx = fTabView ? fTabView->Selection() : -1;
+                BView* activeCard = (activeIdx >= 0
+                    && activeIdx < (int32)fInspectorCards.size())
+                    ? fInspectorCards[activeIdx] : nullptr;
+                if (!activeCard || activeCard->CountChildren() == 0)
+                    fSplitView->SetItemCollapsed(1, true);
+            }
+            break;
+        }
 
 		case STOP:
 		{

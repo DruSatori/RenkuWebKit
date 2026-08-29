@@ -81,6 +81,8 @@ list(APPEND WebCore_SOURCES
 
   page/haiku/DragControllerHaiku.cpp
   page/haiku/EventHandlerHaiku.cpp
+  page/haiku/ResourceUsageOverlayHaiku.cpp
+  page/haiku/ResourceUsageThreadHaiku.cpp
 
   page/PointerLockController.cpp
 

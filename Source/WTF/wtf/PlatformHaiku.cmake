@@ -26,6 +26,7 @@ list(APPEND WTF_SOURCES
 
 list(APPEND WTF_PUBLIC_HEADERS
     haiku/BeDC.h
+    haiku/CurrentProcessMemoryStatus.h
 
     unix/UnixFileDescriptor.h
 )
