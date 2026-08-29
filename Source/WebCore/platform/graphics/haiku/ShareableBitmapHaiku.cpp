@@ -80,23 +80,23 @@ RefPtr<Image> ShareableBitmap::createImage()
     return BitmapImage::create(std::move(surface));
 }
 
-CheckedUint32 ShareableBitmapConfiguration::calculateBitsPerComponent(const DestinationColorSpace& colorSpace)
+CheckedUint32 ShareableBitmapConfiguration::calculateBitsPerComponent(WebCore::PixelFormat fmt, const DestinationColorSpace& colorSpace)
 {
-    return (calculateBytesPerPixel(colorSpace) / 4) * 8;
+    return (calculateBytesPerPixel(fmt, colorSpace) / 4) * 8;
 }
 
 CheckedUint32 ShareableBitmapConfiguration::calculateBytesPerRow(const WebCore::IntSize& size,
-    const WebCore::DestinationColorSpace& config)
+    WebCore::PixelFormat, const WebCore::DestinationColorSpace& config)
 {
     return 4 * size.width();
 }
 
-CheckedUint32 ShareableBitmapConfiguration::calculateBytesPerPixel(const WebCore::DestinationColorSpace&)
+CheckedUint32 ShareableBitmapConfiguration::calculateBytesPerPixel(WebCore::PixelFormat, const WebCore::DestinationColorSpace&)
 {
     return 4;
 }
 
-std::optional<WebCore::DestinationColorSpace> ShareableBitmapConfiguration::validateColorSpace(std::optional<WebCore::DestinationColorSpace> space)
+DestinationColorSpace ShareableBitmapConfiguration::validateColorSpace(WebCore::DestinationColorSpace const& space)
 {
         return space;
 }

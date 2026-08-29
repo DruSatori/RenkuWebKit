@@ -34,6 +34,7 @@
 #import <WebCore/ThreadableWebSocketChannel.h>
 #import <WebCore/WebTransportSession.h>
 #import <wtf/CompletionHandler.h>
+#endif
 
 RefPtr<WebCore::ThreadableWebSocketChannel> LegacySocketProvider::createWebSocketChannel(WebCore::Document&, WebCore::WebSocketChannelClient&, WebCore::IsInitiatedByDedicatedWorker)
 {

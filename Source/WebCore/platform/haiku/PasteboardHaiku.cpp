@@ -420,7 +420,7 @@ Vector<String> Pasteboard::typesSafeForBindings(const String&)
 	return typesForLegacyUnsafeBindings();
 }
 
-void Pasteboard::writeCustomData(const WTF::Vector<PasteboardCustomData>& data)
+void Pasteboard::writeCustomData(const WTF::Vector<PasteboardCustomData>& data, WebCore::PasteboardWriteType)
 {
 	if (!data.isEmpty()) {
 		const auto& customData = data[0];
