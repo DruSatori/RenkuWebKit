@@ -46,6 +46,7 @@
 #include "ReadableStream.h"
 #include "ScriptExecutionContextInlines.h"
 #include "SocketProvider.h"
+#include "TaskSource.h"
 #include "WebTransportBidirectionalStreamSource.h"
 #include "WebTransportCloseInfo.h"
 #include "WebTransportCongestionControl.h"
@@ -55,10 +56,12 @@
 #include "WebTransportError.h"
 #include "WebTransportOptions.h"
 #include "WebTransportReceiveStream.h"
+#include "WebTransportReceiveStreamByteSource.h"
 #include "WebTransportReceiveStreamSource.h"
 #include "WebTransportReliabilityMode.h"
 #include "WebTransportSendGroup.h"
 #include "WebTransportSendStream.h"
+#include "WebTransportSendStreamOptions.h"
 #include "WebTransportSendStreamSink.h"
 #include "WebTransportSession.h"
 #include "WorkerGlobalScope.h"
@@ -111,7 +114,7 @@ ExceptionOr<Ref<WebTransport>> WebTransport::create(ScriptExecutionContext& cont
 
     RefPtr<DatagramSource> datagramSource;
     RefPtr<ReadableStream> incomingDatagrams;
-    if (options.datagramsReadableMode) {
+    if (options.datagramsReadableType) {
         Ref datagramByteSource = DatagramByteSource::create();
         ReadableByteStreamController::PullAlgorithm pullAlgorithm = [datagramByteSource](auto& globalObject, auto&& controller) {
             auto [promise, deferred] = createPromiseAndWrapper(globalObject);
@@ -163,6 +166,7 @@ void WebTransport::initializeOverHTTP(SocketProvider& provider, ScriptExecutionC
 
     // FIXME: Rename SocketProvider to NetworkProvider or something to reflect that it provides a little more than just simple sockets. SocketAndTransportProvider?
     auto [session, promise] = provider.initializeWebTransportSession(context, *this, url, options);
+    ASSERT(!m_session);
     m_session = WTF::move(session);
     m_datagrams->attachTo(*this);
 
@@ -193,6 +197,8 @@ WebTransport::WebTransport(ScriptExecutionContext& context, JSDOMGlobalObject& g
     , m_receiveStreamSource(WTF::move(receiveStreamSource))
     , m_bidirectionalStreamSource(WTF::move(bidirectionalStreamSource))
 {
+    // FIXME: Change initializeWebTransportSession to being called in the constructor,
+    // and change m_session to being a const Ref.
 }
 
 WebTransport::~WebTransport() = default;
@@ -210,10 +216,8 @@ bool WebTransport::virtualHasPendingActivity() const
 
 void WebTransport::suspend(ReasonForSuspension why)
 {
-    if (why == ReasonForSuspension::BackForwardCache) {
-        if (RefPtr context = scriptExecutionContext())
-            cleanupContext(*context);
-    }
+    if (why == ReasonForSuspension::BackForwardCache)
+        cleanupContext();
 }
 
 void WebTransport::receiveDatagram(std::span<const uint8_t> datagram, bool withFin, std::optional<Exception>&& exception)
@@ -234,7 +238,7 @@ void WebTransport::receiveIncomingUnidirectionalStream(WebTransportStreamIdentif
         return;
 
     auto& jsDOMGlobalObject = *downcast<JSDOMGlobalObject>(globalObject);
-    Ref incomingStream = WebTransportReceiveStreamSource::createIncomingDataSource(*this, identifier);
+    Ref incomingStream = WebTransportReceiveStreamByteSource::create(*this, identifier);
     auto stream = [&] {
         Locker<JSC::JSLock> locker(jsDOMGlobalObject.vm().apiLock());
         return WebTransportReceiveStream::create(identifier, *session, jsDOMGlobalObject, incomingStream.copyRef());
@@ -249,15 +253,15 @@ void WebTransport::receiveIncomingUnidirectionalStream(WebTransportStreamIdentif
         ASSERT(!m_readStreamSources.contains(identifier));
         m_readStreamSources.add(identifier, WTF::move(incomingStream));
     } else
-        protect(m_session)->destroyStream(identifier, std::nullopt);
+        session->destroyStream(identifier, std::nullopt);
 }
 
-static ExceptionOr<Ref<WebTransportBidirectionalStream>> createBidirectionalStream(WebTransport& transport, WebTransportSession& session, JSDOMGlobalObject& globalObject, Ref<WebTransportSendStreamSink>&& sink, Ref<WebTransportReceiveStreamSource>&& source)
+static ExceptionOr<Ref<WebTransportBidirectionalStream>> createBidirectionalStream(WebTransport& transport, WebTransportSession& session, JSDOMGlobalObject& globalObject, Ref<WebTransportSendStreamSink>&& sink, Ref<WebTransportReceiveStreamByteSource>&& source, const WebTransportSendStreamOptions& options)
 {
     auto identifier = sink->identifier();
     auto sendStream = [&] {
         Locker<JSC::JSLock> locker(globalObject.vm().apiLock());
-        return WebTransportSendStream::create(transport, globalObject, WTF::move(sink));
+        return WebTransportSendStream::create(transport, globalObject, WTF::move(sink), options);
     } ();
     if (sendStream.hasException())
         return sendStream.releaseException();
@@ -284,8 +288,8 @@ void WebTransport::receiveBidirectionalStream(WebTransportStreamIdentifier ident
 
     Ref sink = WebTransportSendStreamSink::create(*this, identifier);
     auto& jsDOMGlobalObject = *downcast<JSDOMGlobalObject>(globalObject);
-    Ref incomingStream = WebTransportReceiveStreamSource::createIncomingDataSource(*this, identifier);
-    auto stream = WebCore::createBidirectionalStream(*this, *session, jsDOMGlobalObject, sink.copyRef(), incomingStream.copyRef());
+    Ref incomingStream = WebTransportReceiveStreamByteSource::create(*this, identifier);
+    auto stream = WebCore::createBidirectionalStream(*this, *session, jsDOMGlobalObject, sink.copyRef(), incomingStream.copyRef(), WebTransportSendStreamOptions { });
     if (stream.hasException())
         return;
     Ref bidiStream = stream.releaseReturnValue();
@@ -300,7 +304,7 @@ void WebTransport::receiveBidirectionalStream(WebTransportStreamIdentifier ident
         ASSERT(!m_sendStreamSinks.contains(identifier));
         m_sendStreamSinks.add(identifier, WTF::move(sink));
     } else
-        protect(m_session)->destroyStream(identifier, std::nullopt);
+        session->destroyStream(identifier, std::nullopt);
 }
 
 void WebTransport::streamReceiveBytes(WebTransportStreamIdentifier identifier, std::span<const uint8_t> span, bool withFin, std::optional<Exception>&& exception)
@@ -364,6 +368,9 @@ void WebTransport::getStats(ScriptExecutionContext& context, Ref<DeferredPromise
 {
     RefPtr session = m_session;
     if (!session)
+        return promise->reject(ExceptionCode::InvalidStateError);
+
+    if (m_state == State::Failed)
         return promise->reject(ExceptionCode::InvalidStateError);
 
     context.enqueueTaskWhenSettled(session->getStats(), WebCore::TaskSource::Networking, [promise = WTF::move(promise)] (auto&& stats) mutable {
@@ -454,15 +461,17 @@ void WebTransport::cleanupWithSessionError()
     }), std::nullopt);
 }
 
-void WebTransport::cleanupContext(ScriptExecutionContext& context)
+void WebTransport::cleanupContext()
 {
     // https://www.w3.org/TR/webtransport/#web-transport-context-cleanup-steps
+    // Use a suspendable event-loop task, not postTask: postTask would run during back/forward cache entry
+    // (frame detached, null global object) and drop the rejection; this instead runs on resume.
     if (m_state == State::Connected) {
         m_state = State::Failed;
-        if (auto session = std::exchange(m_session, nullptr))
+        if (RefPtr session = m_session)
             session->terminate(0, { });
-        context.postTask([protectedThis = Ref { *this }] (auto&) {
-            protectedThis->cleanupWithSessionError();
+        queueTaskKeepingObjectAlive(*this, TaskSource::Networking, [](auto& transport) {
+            transport.cleanupWithSessionError();
         });
     }
     if (m_state == State::Connecting)
@@ -476,7 +485,7 @@ void WebTransport::close(WebTransportCloseInfo&& closeInfo)
         return;
     if (m_state == State::Connecting)
         return cleanupWithSessionError();
-    if (auto session = std::exchange(m_session, nullptr))
+    if (RefPtr session = m_session)
         session->terminate(closeInfo.closeCode, trimToValidUTF8Length1024(closeInfo.reason.utf8()));
     cleanup(DOMException::create(ExceptionCode::AbortError), WTF::move(closeInfo));
 }
@@ -532,8 +541,6 @@ void WebTransport::cleanup(Ref<DOMException>&& exception, std::optional<WebTrans
         for (Ref datagramsWritable : std::exchange(m_datagramsWritables, { }))
             datagramsWritable->errorIfPossible(jsDOMGlobalObject, jsException);
     }
-
-    m_session = nullptr;
 }
 
 void WebTransport::datagramsWritableCreated(WebTransportDatagramsWritable& writable)
@@ -546,7 +553,7 @@ WebTransportDatagramDuplexStream& WebTransport::datagrams()
     return m_datagrams.get();
 }
 
-void WebTransport::createBidirectionalStream(ScriptExecutionContext& context, WebTransportSendStreamOptions&&, Ref<DeferredPromise>&& promise)
+void WebTransport::createBidirectionalStream(ScriptExecutionContext& context, WebTransportSendStreamOptions&& options, Ref<DeferredPromise>&& promise)
 {
     // https://www.w3.org/TR/webtransport/#dom-webtransport-createbidirectionalstream
     RefPtr session = m_session;
@@ -557,7 +564,8 @@ void WebTransport::createBidirectionalStream(ScriptExecutionContext& context, We
         promise = WTF::move(promise),
         context = WeakPtr { context },
         protectedThis = Ref { *this },
-        session
+        session,
+        options = WTF::move(options)
     ] (auto&& identifier) mutable {
         if (!identifier)
             return promise->reject(ExceptionCode::InvalidStateError);
@@ -569,8 +577,8 @@ void WebTransport::createBidirectionalStream(ScriptExecutionContext& context, We
 
         Ref sink = WebTransportSendStreamSink::create(protectedThis.get(), *identifier);
         auto& jsDOMGlobalObject = *downcast<JSDOMGlobalObject>(globalObject);
-        Ref incomingStream = WebTransportReceiveStreamSource::createIncomingDataSource(protectedThis.get(), *identifier);
-        auto stream = WebCore::createBidirectionalStream(protectedThis, *session, jsDOMGlobalObject, sink.copyRef(), incomingStream.copyRef());
+        Ref incomingStream = WebTransportReceiveStreamByteSource::create(protectedThis.get(), *identifier);
+        auto stream = WebCore::createBidirectionalStream(protectedThis, *session, jsDOMGlobalObject, sink.copyRef(), incomingStream.copyRef(), options);
         if (stream.hasException())
             return promise->reject(stream.releaseException());
         Ref bidiStream = stream.releaseReturnValue();
@@ -591,7 +599,7 @@ ReadableStream& WebTransport::incomingBidirectionalStreams()
     return m_incomingBidirectionalStreams.get();
 }
 
-void WebTransport::createUnidirectionalStream(ScriptExecutionContext& context, WebTransportSendStreamOptions&&, Ref<DeferredPromise>&& promise)
+void WebTransport::createUnidirectionalStream(ScriptExecutionContext& context, WebTransportSendStreamOptions&& options, Ref<DeferredPromise>&& promise)
 {
     // https://www.w3.org/TR/webtransport/#dom-webtransport-createunidirectionalstream
     RefPtr session = m_session;
@@ -602,7 +610,8 @@ void WebTransport::createUnidirectionalStream(ScriptExecutionContext& context, W
         promise = WTF::move(promise),
         context = WeakPtr { context },
         protectedThis = Ref { *this },
-        session
+        session,
+        options = WTF::move(options)
     ] (auto&& identifier) mutable {
         if (!identifier)
             return promise->reject(ExceptionCode::InvalidStateError);
@@ -616,7 +625,7 @@ void WebTransport::createUnidirectionalStream(ScriptExecutionContext& context, W
         auto& jsDOMGlobalObject = *downcast<JSDOMGlobalObject>(globalObject);
         auto stream = [&] {
             Locker<JSC::JSLock> locker(jsDOMGlobalObject.vm().apiLock());
-            return WebTransportSendStream::create(protectedThis, jsDOMGlobalObject, sink.copyRef());
+            return WebTransportSendStream::create(protectedThis, jsDOMGlobalObject, sink.copyRef(), options);
         } ();
         if (stream.hasException())
             return promise->reject(stream.releaseException());

@@ -44,6 +44,13 @@ public:
     void enqueueDelta(int32_t delta);
     void cancel();
 
+    // Release any deltas held while a traversal was in flight, once it settles (commit or failure).
+    void traversalDidSettle();
+
+    // -1 for a back traversal, +1 for forward, 0 when none is in flight. A dispatched traversal always
+    // has a non-zero delta, so this doubles as the "traversal in flight" flag.
+    int32_t inFlightDirection() const { return m_inFlightDirection; }
+
 private:
     void flush();
 
@@ -51,6 +58,7 @@ private:
     int32_t m_pendingDelta { 0 };
     RunLoop::Timer m_flushTimer;
     bool m_hasPending { false };
+    int8_t m_inFlightDirection { 0 };
 };
 
 } // namespace WebKit

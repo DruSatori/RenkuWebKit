@@ -450,6 +450,8 @@ String ShorthandSerializer::serialize()
     case CSSPropertyViewTimeline:
         return serializeCoordinatingListPropertyGroup();
     case CSSPropertyAnimationRange:
+    case CSSPropertyTimelineTriggerActivationRange:
+    case CSSPropertyTimelineTriggerActiveRange:
         return serializeAnimationRange();
     default:
         ASSERT_NOT_REACHED();

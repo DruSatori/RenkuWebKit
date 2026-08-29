@@ -24,6 +24,13 @@ list(APPEND WebKit_COMPILE_OPTIONS
 
 set(MACOSX_FRAMEWORK_IDENTIFIER com.apple.WebKit)
 
+# FIXME: Generate WebKit.framework and XPC service entitlements
+set(WebKit_CODE_SIGN_INPUTS
+    "$<TARGET_FILE:GPUProcess>"
+    "$<TARGET_FILE:NetworkProcess>"
+    "$<TARGET_FILE:WebProcess>"
+)
+
 include(Headers.cmake)
 
 list(APPEND WebKit_UNIFIED_SOURCE_LIST_FILES
@@ -124,11 +131,13 @@ list(APPEND WebKit_PRIVATE_INCLUDE_DIRECTORIES
     "${WEBKIT_DIR}/Platform/ios"
     "${WEBKIT_DIR}/Platform/mac"
     "${WEBKIT_DIR}/Platform/unix"
+    "${WEBKIT_DIR}/WebKitSwift/GroupActivities"
     "${WEBKIT_DIR}/WebKitSwift/MarketplaceKit"
     "${WEBKIT_DIR}/WebKitSwift/WritingTools"
     "${WEBKIT_DIR}/Platform/spi/Cocoa"
     "${WEBKIT_DIR}/Platform/spi/ios"
     "${WEBKIT_DIR}/Platform/spi/mac"
+    "${WEBKIT_DIR}/Platform/spi/visionos"
     "${WEBKIT_DIR}/Platform/IPC/darwin"
     "${WEBKIT_DIR}/Platform/IPC/mac"
     "${WEBKIT_DIR}/Platform/IPC/cocoa"

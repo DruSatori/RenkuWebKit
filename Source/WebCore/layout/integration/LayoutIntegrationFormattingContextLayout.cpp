@@ -72,6 +72,9 @@ void layoutWithFormattingContextForBox(const Layout::ElementBox& box, std::optio
     if (widthConstraint)
         renderer->clearOverridingBorderBoxLogicalWidth();
 
+    if (heightConstraint)
+        renderer->clearOverridingBorderBoxLogicalHeight();
+
     auto updater = BoxGeometryUpdater { layoutState, rootLayoutBox(box) };
     updater.updateBoxGeometryAfterIntegrationLayout(box, widthConstraint.value_or(renderer->containingBlock()->contentBoxLogicalWidth()));
 }
@@ -145,7 +148,7 @@ static inline void NODELETE updateRenderTreeLegacyLineClamp(auto& inlineLayoutSt
     renderTreeLayoutState.setLegacyLineClamp(legacyLineClamp);
 }
 
-static inline void NODELETE udpdateIFCLineClamp(auto& inlineLayoutState, auto& renderTreeLayoutState)
+static inline void NODELETE updateIFCLineClamp(auto& inlineLayoutState, auto& renderTreeLayoutState)
 {
     auto& parentBlockLayoutState = inlineLayoutState.parentBlockLayoutState();
 
@@ -205,7 +208,7 @@ void layoutWithFormattingContextForBlockInInline(const Layout::ElementBox& block
         }
         blockGeometry.setTopLeft(LayoutPoint { blockGeometry.marginStart(), borderBoxTop });
 
-        udpdateIFCLineClamp(inlineLayoutState, renderTreeLayoutState);
+        updateIFCLineClamp(inlineLayoutState, renderTreeLayoutState);
         populateIFCWithNewlyPlacedFloats(blockRenderer.get(), placedFloats, blockLineLogicalTopLeft);
         parentBlockLayoutState.marginState() = Layout::IntegrationUtils::toMarginState(positionAndMargin.marginInfo);
     };

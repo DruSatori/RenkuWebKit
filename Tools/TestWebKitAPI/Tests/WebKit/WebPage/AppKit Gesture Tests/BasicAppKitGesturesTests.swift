@@ -56,6 +56,7 @@ extension AppKitGesturesTests {
 
             self.window = NSWindow(size: contentSize) { [page] in
                 WebView(page)
+                    .webViewBackForwardNavigationGestures(.enabled)
             }
 
             self.window.setFrameOrigin(.zero)
@@ -75,17 +76,9 @@ extension AppKitGesturesTests.Basic {
     func singleClickFiresPointerMouseAndClickEvents(contentEditable: Bool) async throws {
         try await loadHTML(contentEditable: contentEditable)
 
-        let expectedEvents = ["pointerdown", "mousedown", "pointerup", "mouseup", "click"]
+        let expectedEvents: [DOMEventType] = [.pointerdown, .mousedown, .pointerup, .mouseup, .click]
 
-        try await page.callJavaScript(arguments: ["events": expectedEvents]) {
-            """
-            window.eventLog = [];
-            const target = document.getElementById("div");
-            for (const eventType of events) {
-                target.addEventListener(eventType, e => window.eventLog.push(e.type));
-            }
-            """
-        }
+        try await page.callJavaScript(JavaScriptMessages.InstallEventLog(in: "div", for: expectedEvents))
 
         if contentEditable {
             // FIXME: <rdar://177201499> This workaround establishes a selection first so that the synthetic click does not change insertion point.
@@ -102,14 +95,10 @@ extension AppKitGesturesTests.Basic {
         await page.waitForPendingMouseEvents()
         await page.waitForNextPresentationUpdate()
 
-        let eventLog = try await page.callJavaScript(returning: [String].self) {
-            """
-            return window.eventLog;
-            """
-        }
+        let eventLog = try await page.callJavaScript(JavaScriptMessages.EventLog())
 
         for eventType in expectedEvents {
-            #expect(eventLog.contains(eventType))
+            #expect(eventLog.contains { $0.type == eventType })
         }
     }
 
@@ -613,6 +602,30 @@ extension AppKitGesturesTests.Basic {
         #expect(selection == expected)
     }
 
+    @Test(arguments: [6, 8], [Duration.seconds(0.1), .seconds(0.5), .seconds(1.0)])
+    func scrollingOnScrollBarChangesScrollPosition(inset: Int, pressAndWait: Duration) async throws {
+        let html = """
+            <body style="width: 100%; height: 2000px; margin: 0; background: repeating-linear-gradient(to bottom, blue 0 50px, white 50px 100px);">
+            </body>
+            """
+
+        try await page.load(html: html).wait()
+
+        let topOfScrollBarInWindowCoordinates = NSPoint(x: window.frame.maxX - CGFloat(inset), y: window.frame.maxY - 160)
+        let start = screenBounds(ofPointInWindowCoordinates: topOfScrollBarInWindowCoordinates)
+        let end = CGPoint(x: start.x, y: start.y + 200)
+
+        await recap.play { composer in
+            composer._wk_drag(withStart: start, end: end, duration: .seconds(1.0), pressAndWait: pressAndWait)
+        }
+
+        try await Task.sleep(for: .seconds(1))
+
+        let finalScrollPosition = try await page.callJavaScript(JavaScriptMessages.ScrollPosition())
+        #expect(finalScrollPosition.x == 0)
+        #expect(finalScrollPosition.y > 0)
+    }
+
     @Test(arguments: [true, false])
     func scrollingChangesScrollPosition(scrollOnImage: Bool) async throws {
         let image = scrollOnImage ? #"<img id="img" src="400x400-green.png" style="display: block; margin: 50px;">"# : ""
@@ -646,6 +659,62 @@ extension AppKitGesturesTests.Basic {
     }
 
     @Test
+    func scrollInputSourceUpdatesRubberbandHyperbolicCoefficient() async throws {
+        let html = """
+            <body style="margin: 0; width: 100%; height: 20000px;
+                         background: repeating-linear-gradient(to bottom, blue 0 50px, white 50px 100px);">
+            </body>
+            """
+        try await page.load(html: html).wait()
+        await page.waitForNextPresentationUpdate()
+
+        // No gesture has run yet.
+        #expect(page.rubberbandHyperbolicCoefficient() == 0)
+        try await page.callJavaScript { "window.scrollTo(0, 0);" }
+        #expect(page.rubberbandHyperbolicCoefficient() == 0)
+
+        await page.waitForNextPresentationUpdate()
+
+        let automationLocation = screenBounds(ofPointInWindowCoordinates: window.frame.center)
+        let trackpadLocation = window.frame.center
+
+        func expectCoefficient(_ expected: CGFloat, _ message: Comment) {
+            let actual = page.rubberbandHyperbolicCoefficient()
+            #expect(abs(actual - Double(expected)) < 0.0001, message)
+        }
+
+        // 1. Trackpad scroll.
+        page.scrollWheel(at: trackpadLocation, delta: CGSize(width: 0, height: 600))
+        await page.waitForNextPresentationUpdate()
+        // End the scroll by programatically scrolling back to 0,0.
+        try await page.callJavaScript { "window.scrollTo(0, 0);" }
+
+        expectCoefficient(trackpadRubberbandHyperbolicCoefficient, "after initial trackpad scroll")
+
+        // 2. Automation scroll.
+        await recap.play { composer in
+            composer._wk_scroll(
+                withStart: automationLocation,
+                end: CGPoint(x: automationLocation.x, y: automationLocation.y + 200),
+                duration: .seconds(0.5)
+            )
+        }
+        await page.waitForNextPresentationUpdate()
+        // End the scroll by programatically scrolling back to 0,0.
+        try await page.callJavaScript { "window.scrollTo(0, 0);" }
+
+        expectCoefficient(automationHyperbolicCoefficient, "after automated scroll")
+
+        // 3. Trackpad scroll again.
+        page.scrollWheel(at: trackpadLocation, delta: CGSize(width: 0, height: 600))
+        await page.waitForNextPresentationUpdate()
+        // End the scroll by programatically scrolling back to 0,0.
+        try await page.callJavaScript { "window.scrollTo(0, 0);" }
+
+        expectCoefficient(trackpadRubberbandHyperbolicCoefficient, "after returning to trackpad scroll")
+    }
+
+    @Test
     func interruptingDeceleratingScrollDoesNotFollowLink() async throws {
         let html = """
             <a id="link" href="about:blank"
@@ -672,6 +741,52 @@ extension AppKitGesturesTests.Basic {
         await page.waitForNextPresentationUpdate()
 
         #expect(page.url == initialURL)
+    }
+
+    @Test
+    func clickAfterScrollStillProducesClick() async throws {
+        let html = """
+            <body style="margin: 0;">
+                <div id="content"
+                     onclick="window.clicks = (window.clicks || 0) + 1;"
+                     style="height: 4000px; font-size: 30px;
+                            background: repeating-linear-gradient(to bottom, #eee 0 40px, #fff 40px 80px);">
+                    scroll, then click
+                </div>
+            </body>
+            """
+        try await page.load(html: html).wait()
+        await page.waitForNextPresentationUpdate()
+
+        let center = screenBounds(ofPointInWindowCoordinates: window.frame.center)
+
+        await recap.play { composer in
+            composer._wk_drag(
+                withStart: center,
+                end: CGPoint(x: center.x, y: center.y - 200),
+                duration: .seconds(0.5),
+                release: false
+            )
+            composer.advanceTime(0.5)
+            composer._wk_mouseUp()
+        }
+        await page.waitForNextPresentationUpdate()
+
+        let scrollPosition = try await page.callJavaScript(JavaScriptMessages.ScrollPosition())
+        #expect(scrollPosition.y > 0)
+
+        try await Task.sleep(for: .seconds(1.5))
+
+        await recap.play { composer in
+            composer._wk_click(at: center, for: .seconds(0.1))
+        }
+        await page.waitForPendingMouseEvents()
+        await page.waitForNextPresentationUpdate()
+
+        let clicks = try await page.callJavaScript(returning: Int.self) {
+            "return window.clicks || 0;"
+        }
+        #expect(clicks >= 1)
     }
 
     @Test
@@ -727,6 +842,63 @@ extension AppKitGesturesTests.Basic {
         #expect(clickCount == 1)
     }
 
+    @Test
+    func clickingOtherContentDismissesDataListDropdown() async throws {
+        let html = """
+            <div id="other" style="height: 200px; font-size: 30px;">other content</div>
+            <input id="input" list="pets" style="font-size: 30px;">
+            <datalist id="pets">
+                <option value="Dog">
+                <option value="Cat">
+                <option value="Goose">
+            </datalist>
+            """
+
+        try await page.load(html: html).wait()
+        await page.waitForNextPresentationUpdate()
+
+        try await page.callJavaScript {
+            """
+            window.blurCount = 0;
+            document.getElementById("input").addEventListener("blur", () => window.blurCount++);
+            """
+        }
+
+        let inputBounds = try await screenBounds(ofElementWithID: "input")
+        let otherBounds = try await screenBounds(ofElementWithID: "other")
+
+        await recap.play { composer in
+            composer._wk_click(at: inputBounds.center, for: .seconds(0.1))
+        }
+
+        func isDataListDropdownShowing() -> Bool {
+            guard let childWindows = window.childWindows else {
+                return false
+            }
+
+            return childWindows.contains { NSStringFromClass(type(of: $0)) == "WKDataListSuggestionWindow" }
+        }
+
+        await page.waitForNextPresentationUpdate()
+        #expect(isDataListDropdownShowing())
+
+        await recap.play { composer in
+            composer._wk_click(at: otherBounds.center, for: .seconds(0.1))
+        }
+
+        await page.waitForNextPresentationUpdate()
+        #expect(!isDataListDropdownShowing())
+
+        let (activeElementID, blurCount) = try await page.callJavaScript(returning: (String, Int).self) {
+            """
+            return [document.activeElement?.id ?? "", window.blurCount];
+            """
+        }
+
+        #expect(activeElementID != "input")
+        #expect(blurCount == 1)
+    }
+
     // MARK: - Drag Press Disambiguation Tests
 
     @Test(arguments: [true, false])
@@ -741,7 +913,10 @@ extension AppKitGesturesTests.Basic {
 
         await page.waitForNextPresentationUpdate()
 
-        try await page.callJavaScript(arguments: ["elementID": "custom-slider"], script: styleAdjustmentForCustomWidgetScript)
+        try await page.callJavaScript(
+            arguments: ["elementID": "custom-slider", "interactive": false],
+            script: styleAdjustmentForCustomWidgetScript
+        )
         await page.waitForNextPresentationUpdate()
 
         let sliderBounds = try await page.callJavaScript(JavaScriptMessages.BoundingClientRect(elementID: elementID))
@@ -987,6 +1162,108 @@ extension AppKitGesturesTests.Basic {
                 )
         )
     }
+
+    @Test
+    func scrubbingVideoTimelineDoesNotTriggerBackNavigation() async throws {
+        // Establish a back-forward history entry so that a "swipe back" gesture would have somewhere to navigate to.
+        try await page.load(URL(string: "about:blank?1")).wait()
+
+        let videoPlayerURL = try #require(Bundle.testResources.url(forResource: "playback-scrubber", withExtension: "html"))
+        try await page.load(videoPlayerURL).wait()
+        await page.waitForNextPresentationUpdate()
+
+        let urlBeforeScrub = page.url
+        #expect(page.backForwardList.backList.count == 1)
+
+        let scrubberBounds = try await screenBounds(ofElementWithID: "scrubber")
+        let thumbBounds = try await screenBounds(ofElementWithID: "playhead")
+        let start = thumbBounds.center
+        let end = CGPoint(x: scrubberBounds.maxX - 10, y: start.y)
+
+        await recap.play { composer in
+            composer._wk_scroll(withStart: start, end: end, duration: .seconds(0.5))
+        }
+
+        await page.waitForNextPresentationUpdate()
+
+        // Allow any (incorrectly) triggered back navigation to occur before asserting it did not.
+        try await Task.sleep(for: .seconds(1))
+
+        #expect(page.url == urlBeforeScrub)
+        #expect(page.backForwardList.backList.count == 1)
+
+        let scrubbedValues = try await page.callJavaScript(returning: [Double].self) {
+            "return window.scrubbedValues ?? [];"
+        }
+        let lastScrubbedValue = try #require(scrubbedValues.last)
+        #expect(lastScrubbedValue > 0)
+    }
+
+    @Test(
+        .bug("https://webkit.org/b/319256", "Trackpad swiping between spaces should not trigger back navigation")
+    )
+    func swipingBetweenSpacesShouldNotTriggerBackNavigation() async throws {
+        // Establish a back-forward history entry so that a "swipe back" gesture would have somewhere to navigate to.
+        try await page.load(URL(string: "about:blank?1")).wait()
+
+        let testURL = try #require(Bundle.testResources.url(forResource: "red", withExtension: "html"))
+        try await page.load(testURL).wait()
+        await page.waitForNextPresentationUpdate()
+        let urlBeforeGesture = page.url
+
+        #expect(page.backForwardList.backList.count == 1)
+
+        let start = screenBounds(ofPointInWindowCoordinates: CGPoint(x: window.frame.width / 4, y: window.frame.height / 2))
+        let end = screenBounds(ofPointInWindowCoordinates: CGPoint(x: 3 * window.frame.width / 4, y: window.frame.height / 2))
+
+        await recap.play { composer in
+            composer._wk_scroll(withStart: start, end: end, duration: .seconds(0.5), multiFinger: true)
+        }
+
+        // Allow any (incorrectly) triggered back navigation to occur before asserting it did not.
+        // FIXME: Switch over to `webViewDidBeginNavigationGesture` when we adopt it for positive swipe navigation tests.
+        try await Task.sleep(for: .seconds(1))
+
+        #expect(page.url == urlBeforeGesture)
+        #expect(page.backForwardList.backList.count == 1)
+    }
+
+    @Test(.disabled())
+    func longPressAndDragOnImageSelectsEntireTextUsingLiveText() async throws {
+        let baseURL = try #require(Bundle.testResources.resourceURL)
+        let html = """
+            <img id="img" src="love-and-coffee.jpeg" style="display: block; height: 100vh; margin: 0">
+            """
+        try await page.load(html: html, baseURL: baseURL).wait()
+
+        let imageViewportBounds = try await page.callJavaScript(JavaScriptMessages.BoundingClientRect(elementID: "img"))
+        let imageScreenBounds = screenBounds(ofRectInViewportCoordinates: imageViewportBounds)
+
+        await page.waitForNextPresentationUpdate()
+
+        let responseURL = try #require(Bundle.testResources.url(forResource: "love-and-coffee-analysis", withExtension: "json"))
+        let analysis = try ImageAnalysisResult(parsing: responseURL)
+
+        let firstWord = try #require(analysis.lines.first?.children.first?.quad)
+        let lastWord = try #require(analysis.lines.last?.children.last?.quad)
+
+        let start = firstWord.center.normalized(in: imageScreenBounds)
+        let end = lastWord.center.normalized(in: imageScreenBounds)
+
+        await withMockedImageAnalyzer(response: .success(analysis)) {
+            await recap.play { composer in
+                composer._wk_drag(withStart: start, end: end, duration: .seconds(2), pressAndWait: .seconds(1.0))
+            }
+        }
+
+        let selection = try await page.callJavaScript(returning: String.self) {
+            """
+            return window.getSelection().toString();
+            """
+        }
+
+        #expect(selection == "EVERYONE\nDESERVES\nLOVE AND\nCOFFEE")
+    }
 }
 
 nonisolated(nonsending) private func withSwizzledContextMenu(perform body: () async -> Void) async {
@@ -1012,18 +1289,21 @@ nonisolated(nonsending) private func withSwizzledContextMenu(perform body: () as
     }
 }
 
-extension AppKitGesturesTests.Basic {
-    private func loadHTML(contentEditable: Bool = false, clickHandler: Bool = false) async throws {
-        let contentEditableMarkup = contentEditable ? "contenteditable" : ""
-        let clickHandlerMarkup = clickHandler ? "onclick='void(0)'" : ""
-
-        let html = """
-            <div \(contentEditableMarkup) \(clickHandlerMarkup) id="div" style="font-size: 30px;">\(Self.text)</div>
-            """
-
-        try await page.load(html: html).wait()
+extension ImageAnalysisResult.Quad {
+    fileprivate var center: CGPoint {
+        let x = (topLeft.x + topRight.x + bottomLeft.x + bottomRight.x) / 4.0
+        let y = (topLeft.y + topRight.y + bottomLeft.y + bottomRight.y) / 4.0
+        return CGPoint(x: x, y: y)
     }
+}
 
+extension CGPoint {
+    fileprivate func normalized(in rect: CGRect) -> CGPoint {
+        CGPoint(x: rect.minX + x * rect.width, y: rect.minY + y * rect.height)
+    }
+}
+
+extension AppKitGesturesTests.Basic {
     private func loadScrollableText() async throws {
         let lines = (0..<100)
             .reversed()

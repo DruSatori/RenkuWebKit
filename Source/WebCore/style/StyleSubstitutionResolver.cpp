@@ -26,17 +26,16 @@
 #include "config.h"
 #include "StyleSubstitutionResolver.h"
 
-#include "CSSCalcRandomCachingKey.h"
+#include "CSSCalcTree+Evaluation.h"
 #include "CSSCustomPropertySyntax.h"
 #include "CSSCustomPropertyValue.h"
 #include "CSSPrimitiveValue.h"
 #include "CSSPropertyNames.h"
 #include "CSSPropertyParser.h"
 #include "CSSPropertyParserConsumer+Ident.h"
-#include "CSSPropertyParserConsumer+MetaConsumer.h"
-#include "CSSPropertyParserConsumer+NumberDefinitions.h"
 #include "CSSPropertyParserConsumer+Primitives.h"
 #include "CSSPropertyParserState.h"
+#include "CSSRandomKeyParser.h"
 #include "CSSRegisteredCustomProperty.h"
 #include "CSSSelectorParser.h"
 #include "CSSSerializationContext.h"
@@ -54,6 +53,7 @@
 #include "Element.h"
 #include "ElementInlines.h"
 #include "HTMLSelectElement.h"
+#include "IfConditionEvaluator.h"
 #include "MatchResult.h"
 #include "MutableStyleProperties.h"
 #include "SelectPopoverElement.h"
@@ -409,7 +409,11 @@ bool SubstitutionResolver::substituteDashedFunction(StringView functionName, CSS
         if (blocks.size() == 1 && blocks.first().containerQueries.isEmpty())
             return blocks.first().properties;
 
-        ContainerQueryEvaluator evaluator(*element, ContainerQueryEvaluator::SelectionMode::Element, foundScopeOrdinal, nullptr);
+        // A pseudo-element's queries select containers from its originating element inclusive.
+        auto selectionMode = m_styleBuilder.state().style().pseudoElementIdentifier()
+            ? ContainerQueryEvaluator::SelectionMode::PseudoElement
+            : ContainerQueryEvaluator::SelectionMode::Element;
+        ContainerQueryEvaluator evaluator(*element, selectionMode, foundScopeOrdinal, nullptr);
         auto containerQueriesMatch = [&](const auto& chain) {
             for (auto& containerRule : chain) {
                 if (!evaluator.evaluate(containerRule->containerQuery()))
@@ -420,6 +424,10 @@ bool SubstitutionResolver::substituteDashedFunction(StringView functionName, CSS
 
         auto mutableProperties = MutableStyleProperties::create();
         for (auto& block : blocks) {
+            // A container query in the body makes the result depend on the calling element's
+            // container, not just the matched declarations, so it must not be cached.
+            if (!block.containerQueries.isEmpty())
+                m_styleBuilder.state().setIsContainerDependent();
             if (containerQueriesMatch(block.containerQueries))
                 mutableProperties->mergeAndOverrideOnConflict(block.properties.get());
         }
@@ -771,14 +779,11 @@ bool SubstitutionResolver::substituteInternalAutoBaseFunction(CSSParserTokenRang
     return true;
 }
 
-bool SubstitutionResolver::substituteRandomItemFunction(CSSParserTokenRange range, Vector<CSSParserToken>& tokens, const CSSParserContext& context)
+auto SubstitutionResolver::substituteRandomItemArgumentGrammar(CSSParserTokenRange range, const CSSParserContext& context) -> std::optional<RandomItemArgumentGrammarSubstitution>
 {
-    // https://drafts.csswg.org/css-values-5/#funcdef-random-item
-    //
-    // The argument grammar is validated at parse time:
-    //   <random-item-args> = random-item( <declaration-value>, [ <declaration-value>? ]# )
-    // Here the full grammar is applied: substitute the argument grammar first, then parse the
-    // first argument as <random-key> and select an item. This follows substituteAttrFunction.
+    // https://drafts.csswg.org/css-values-5/#argument-grammars
+    // <random-item-args> = random-item( <declaration-value>, [ <declaration-value>? ]# )
+    // Splits at the literal commas and substitutes the first argument (the <random-key>).
 
     range.consumeWhitespace();
 
@@ -789,10 +794,10 @@ bool SubstitutionResolver::substituteRandomItemFunction(CSSParserTokenRange rang
     auto randomKeyRange = randomKeyStart.rangeUntil(range);
 
     if (!CSSPropertyParserHelpers::consumeCommaIncludingWhitespace(range))
-        return false;
+        return { };
 
     // Collect the item ranges. Each item is a (possibly empty) <declaration-value>; a {}-wrapped
-    // block groups internal commas and is unwrapped when the selected item is substituted below.
+    // block groups internal commas and is unwrapped when the selected item is substituted.
     Vector<CSSParserTokenRange> items;
     do {
         auto itemStart = range;
@@ -802,17 +807,33 @@ bool SubstitutionResolver::substituteRandomItemFunction(CSSParserTokenRange rang
     } while (CSSPropertyParserHelpers::consumeCommaIncludingWhitespace(range));
 
     if (items.isEmpty())
-        return false;
+        return { };
 
     // <random-key> may itself contain arbitrary substitution functions (var(), attr(), ...);
-    // substitute them before parsing it as a <random-key>.
+    // substitute them before parsing it as a <random-key>. Items are substituted lazily, once
+    // the selected one is known.
     auto substitutedRandomKey = substituteTokenRange(randomKeyRange, context);
     if (!substitutedRandomKey)
+        return { };
+
+    return RandomItemArgumentGrammarSubstitution { WTF::move(*substitutedRandomKey), WTF::move(items) };
+}
+
+bool SubstitutionResolver::substituteRandomItemFunction(CSSParserTokenRange range, Vector<CSSParserToken>& tokens, const CSSParserContext& context)
+{
+    // https://drafts.csswg.org/css-values-5/#funcdef-random-item
+
+    // <random-item-args> = random-item( <declaration-value>, [ <declaration-value>? ]# )
+    auto randomItemArgs = substituteRandomItemArgumentGrammar(range, context);
+    if (!randomItemArgs)
         return false;
 
-    auto baseValue = randomItemBaseValue(WTF::move(*substitutedRandomKey));
+    // random-item() = random-item( <random-key> , [ <declaration-value>? ]# )
+    auto baseValue = randomItemBaseValue(WTF::move(randomItemArgs->randomKey));
     if (!baseValue)
         return false;
+
+    auto& items = randomItemArgs->items;
 
     // https://drafts.csswg.org/css-values-5/#random-item
     // "Let index be a random integer less than N (the number of items), given the base value R:
@@ -837,57 +858,13 @@ bool SubstitutionResolver::substituteRandomItemFunction(CSSParserTokenRange rang
 std::optional<double> SubstitutionResolver::randomItemBaseValue(Vector<CSSParserToken> randomKey)
 {
     // <random-key> = auto | <random-cache-key> | fixed <number [0,1]>
-    // The subset supported here matches random()'s current support:
-    //   [ [ auto | <dashed-ident> ] || element-scoped ] | fixed <number [0,1]>
+    // Parsed with the shared consumer so random-item()'s <random-key> stays in sync with random()'s.
+    // The supported subset matches random(): [ [ auto | <dashed-ident> ] || element-scoped ] | fixed <number [0,1]>;
     // property-scoped / property-index-scoped / <random-ua-ident> are a follow-up, in sync with random().
     CSSParserTokenRange randomKeyRange { randomKey };
     randomKeyRange.consumeWhitespace();
-    if (randomKeyRange.atEnd())
-        return { };
 
-    if (randomKeyRange.peek().id() == CSSValueFixed) {
-        randomKeyRange.consumeIncludingWhitespace();
-        // fixed <number [0,1]>, reusing random()'s number consumer so calc()/var()-derived numbers
-        // are accepted identically.
-        auto numberParsingState = CSS::PropertyParserState { .context = m_substitutionValue->context() };
-        auto number = CSSPropertyParserHelpers::MetaConsumer<CSS::Number<CSS::ClosedUnitRange>>::consume(randomKeyRange, numberParsingState);
-        if (!number || !randomKeyRange.atEnd())
-            return { };
-        return Style::toStyle(*number, m_styleBuilder.state()).value;
-    }
-
-    std::optional<CSS::Keyword::ElementScoped> elementScoped;
-    std::optional<AtomString> dashedIdent;
-    bool isAuto = false;
-
-    while (!randomKeyRange.atEnd()) {
-        auto& token = randomKeyRange.peek();
-        if (!elementScoped && token.id() == CSSValueElementScoped) {
-            elementScoped = CSS::Keyword::ElementScoped { };
-            randomKeyRange.consumeIncludingWhitespace();
-            continue;
-        }
-        if (!isAuto && !dashedIdent && token.id() == CSSValueAuto) {
-            isAuto = true;
-            randomKeyRange.consumeIncludingWhitespace();
-            continue;
-        }
-        if (!isAuto && !dashedIdent && token.type() == IdentToken && isCustomPropertyName(token.value())) {
-            dashedIdent = token.value().toAtomString();
-            randomKeyRange.consumeIncludingWhitespace();
-            continue;
-        }
-        break;
-    }
-
-    if (!randomKeyRange.atEnd())
-        return { };
-
-    if (elementScoped && !m_styleBuilder.state().element())
-        return { };
-
-    if (dashedIdent)
-        return m_styleBuilder.state().lookupCSSRandomBaseValue(CSSCalc::RandomCachingKey { Style::CustomIdent { *dashedIdent } }, elementScoped);
+    auto parserState = CSS::PropertyParserState { .context = m_substitutionValue->context() };
 
     // "auto" (or an omitted identifier alongside element-scoped) keys on the current property,
     // disambiguated by a per-resolver index so independent auto instances in one declaration select
@@ -897,12 +874,117 @@ std::optional<double> SubstitutionResolver::randomItemBaseValue(Vector<CSSParser
     // parse-time cssRandomFunctionCount. An auto random-item() and an auto random() in the same
     // property value can therefore land on the same RandomCachingKey and share a base value, and the
     // index follows the selected branch rather than parse position. Unifying this with random()'s
-    // counter is the job of the shared <random-key> helper follow-up.
-    auto autoKey = CSSCalc::RandomSharingOptions::Auto {
-        .property = m_styleBuilder.state().cssPropertyID(),
-        .index = m_randomItemAutoIndex++
-    };
-    return m_styleBuilder.state().lookupCSSRandomBaseValue(CSSCalc::RandomCachingKey { autoKey }, elementScoped);
+    // counter is a follow-up.
+    auto sharing = CSSPropertyParserHelpers::consumeUnresolvedRandomKey(randomKeyRange, parserState, [&] {
+        return CSSCalc::RandomSharingOptions::Auto {
+            .property = m_styleBuilder.state().cssPropertyID(),
+            .index = m_randomItemAutoIndex++
+        };
+    });
+    if (!sharing || !randomKeyRange.atEnd())
+        return { };
+
+    return CSSCalc::resolveRandomBaseValue(*sharing, m_styleBuilder.state());
+}
+
+auto SubstitutionResolver::substituteIfArgumentGrammar(CSSParserTokenRange range, const CSSParserContext& context) -> std::optional<Vector<IfBranch>>
+{
+    // https://drafts.csswg.org/css-values-5/#argument-grammars
+    // <if-args> = if( [ <if-args-branch>; ]* <if-args-branch> ;? )
+    // <if-args-branch> = <declaration-value> : <declaration-value>?
+    // The condition excludes top-level colons, so the first top-level colon separates it from the
+    // value and top-level semicolons separate branches. A single pass consumes both in source order.
+
+    range.consumeWhitespace();
+
+    Vector<IfBranch> branches;
+    while (!range.atEnd()) {
+        auto conditionStart = range;
+        while (!range.atEnd() && range.peek().type() != ColonToken && range.peek().type() != SemicolonToken)
+            range.consumeComponentValue();
+        auto conditionRange = conditionStart.rangeUntil(range);
+
+        // A branch without a colon is invalid, but an empty segment (from a doubled or trailing
+        // semicolon) is skipped.
+        if (range.atEnd() || range.peek().type() == SemicolonToken) {
+            conditionRange.consumeWhitespace();
+            if (!conditionRange.atEnd())
+                return { };
+            if (!range.atEnd())
+                range.consumeIncludingWhitespace(); // semicolon
+            continue;
+        }
+
+        range.consume(); // colon
+
+        auto valueStart = range;
+        while (!range.atEnd() && range.peek().type() != SemicolonToken)
+            range.consumeComponentValue();
+        auto valueRange = valueStart.rangeUntil(range);
+        valueRange.consumeWhitespace();
+
+        if (!range.atEnd())
+            range.consumeIncludingWhitespace(); // semicolon
+
+        auto substitutedCondition = substituteTokenRange(conditionRange, context);
+        if (!substitutedCondition)
+            continue;
+
+        // <if-condition> = <boolean-expr[ <if-test> ]> | else. The else keyword is recognized after
+        // substitution (it may come from a var()), and always matches, so it is stored as a null
+        // condition. Other conditions are evaluated later.
+        auto substitutedRange = CSSParserTokenRange { *substitutedCondition };
+        substitutedRange.consumeWhitespace();
+        if (CSSPropertyParserHelpers::consumeIdentRaw<CSSValueElse>(substitutedRange) && substitutedRange.atEnd()) {
+            branches.append({ std::nullopt, valueRange });
+            continue;
+        }
+
+        branches.append({ WTF::move(*substitutedCondition), valueRange });
+    }
+
+    return branches;
+}
+
+bool SubstitutionResolver::substituteIfFunction(CSSParserTokenRange argumentsRange, Vector<CSSParserToken>& tokens, const CSSParserContext& context)
+{
+    // https://drafts.csswg.org/css-values-5/#funcdef-if
+    auto branches = substituteIfArgumentGrammar(argumentsRange, context);
+    if (!branches)
+        return false;
+
+    for (auto& branch : *branches) {
+        IfConditionEvaluator conditionEvaluator { m_styleBuilder, context };
+        auto conditionResult = branch.condition
+            ? conditionEvaluator.evaluate(*branch.condition)
+            : IfConditionEvaluator::Result::True;
+
+        // An invalid condition makes the whole if() IACVT. This matches the imported WPT but not the
+        // spec algorithm, which continues to the next branch on a condition parse failure.
+        // FIXME: Revisit once the spec/WPT discrepancy is resolved upstream.
+        if (conditionResult == IfConditionEvaluator::Result::Invalid)
+            return false;
+
+        if (conditionResult != IfConditionEvaluator::Result::True)
+            continue;
+
+        // Substitute the value part and return.
+        auto startIndex = tokens.size();
+        auto substitutedValue = substituteTokenRange(branch.valueRange, context);
+        if (!substitutedValue)
+            return false;
+
+        tokens.appendVector(*substitutedValue);
+
+        // A condition that read an attr()-tainted property taints the whole substitution value.
+        if (conditionEvaluator.referencedAttrTaintedValue())
+            propagateAttrTaint(IsAttrTainted::Yes, std::span(tokens).subspan(startIndex));
+
+        return true;
+    }
+
+    // No condition matched. Empty token stream.
+    return true;
 }
 
 std::optional<Vector<CSSParserToken>> SubstitutionResolver::substituteTokenRange(CSSParserTokenRange range, const CSSParserContext& context)
@@ -924,6 +1006,11 @@ std::optional<Vector<CSSParserToken>> SubstitutionResolver::substituteTokenRange
                 if (substituteAttrFunction(range.consumeBlock(), tokens, context))
                     propagateAttrTaint(IsAttrTainted::Yes, std::span(tokens).subspan(startIndex));
                 else
+                    success = false;
+                continue;
+            }
+            if (functionId == CSSValueIf) {
+                if (!substituteIfFunction(range.consumeBlock(), tokens, context))
                     success = false;
                 continue;
             }

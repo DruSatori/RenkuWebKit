@@ -33,6 +33,7 @@
 #import "PluginView.h"
 #import "ShareableBitmapUtilities.h"
 #import "WebPage.h"
+#import <WebCore/AccessibilityObject.h>
 #import <WebCore/ContainerNodeInlines.h>
 #import <WebCore/DataDetection.h>
 #import <WebCore/DataDetectionResultsStorage.h>
@@ -250,6 +251,10 @@ static void imagePositionInformation(WebPage& page, WebCore::Element& element, c
 
     auto& [renderImage, image] = *rendererAndImage;
     info.isImage = true;
+#if PLATFORM(IOS_FAMILY)
+    // UIImageDataWriteToSavedPhotosAlbum works with resource data, and thus only for bitmap images.
+    info.hasSaveableImage = image.isBitmapImage() && !image.isNull();
+#endif
     info.imageURL = page.applyLinkDecorationFiltering(protect(element.document())->encodingParseURL(protect(renderImage.cachedImage())->url().string()), WebCore::LinkDecorationFilteringTrigger::Unspecified);
     info.imageMIMEType = image.mimeType();
     info.isAnimatedImage = image.isAnimated();
@@ -359,7 +364,7 @@ static void selectionPositionInformation(WebPage& page, const InteractionInforma
 
     auto contentsPoint = frameView->rootViewToContents(request.point);
 
-    constexpr OptionSet<WebCore::HitTestRequest::Type> hitType {
+    constexpr OptionSet hitType {
         WebCore::HitTestRequest::Type::ReadOnly,
         WebCore::HitTestRequest::Type::Active,
         WebCore::HitTestRequest::Type::AllowVisibleChildFrameContentOnly
@@ -434,6 +439,28 @@ static void selectionPositionInformation(WebPage& page, const InteractionInforma
         if (info.prefersDraggingOverTextSelection || info.isDHTMLDraggable || info.isColorInput || info.isRangeInput)
             break;
     }
+
+#if HAVE(APPKIT_GESTURES_SUPPORT)
+    if (!info.isRangeInput) {
+        constexpr auto sliderHitType = hitType | OptionSet {
+            WebCore::HitTestRequest::Type::CollectMultipleElements,
+            WebCore::HitTestRequest::Type::IncludeAllElementsUnderPoint,
+        };
+        const auto sliderResult = localMainFrame->eventHandler().hitTestResultAtPoint(contentsPoint, sliderHitType);
+        for (Ref node : sliderResult.listBasedTestResult()) {
+            const RefPtr element = dynamicDowncast<WebCore::Element>(node);
+            if (!element)
+                continue;
+
+            const auto ariaRole = element->attributeWithoutSynchronization(WebCore::HTMLNames::roleAttr);
+            if (WebCore::AccessibilityObject::ariaRoleToWebCoreRole(ariaRole) == WebCore::AccessibilityRole::Slider) {
+                info.isARIASlider = true;
+                break;
+            }
+        }
+    }
+#endif // HAVE(APPKIT_GESTURES_SUPPORT)
+
 #if PLATFORM(MACCATALYST)
     bool isInsideFixedPosition;
     WebCore::VisiblePosition caretPosition(renderer->visiblePositionForPoint(contentsPoint, WebCore::HitTestSource::User));
@@ -598,18 +625,6 @@ static void animationPositionInformation(WebPage& page, const InteractionInforma
 #endif // ENABLE(ACCESSIBILITY_ANIMATION_CONTROL)
 }
 
-static RefPtr<WebCore::LocalDOMWindow> windowWithDoubleClickEventListener(RefPtr<WebCore::LocalFrame> frame)
-{
-    if (!frame)
-        return nullptr;
-
-    RefPtr window = frame->window();
-    if (!window || !window->hasEventListeners(WebCore::eventNames().dblclickEvent))
-        return nullptr;
-
-    return window;
-}
-
 InteractionInformationAtPosition positionInformationForWebPage(WebPage& page, const InteractionInformationRequest& request)
 {
     // `request.point` is in the root-view coordinate space.
@@ -632,7 +647,7 @@ InteractionInformationAtPosition positionInformationForWebPage(WebPage& page, co
     info.adjustedPointForNodeRespondingToClickEvents = adjustedPoint;
 
     if (request.includeHasDoubleClickHandler)
-        info.hitNodeOrWindowHasDoubleClickListener = localMainFrame->nodeRespondingToDoubleClickEvent(request.point, adjustedPoint) || windowWithDoubleClickEventListener(localMainFrame);
+        info.hitNodeOrWindowHasDoubleClickListener = localMainFrame->nodeRespondingToDoubleClickEvent(request.point, adjustedPoint) || localMainFrame->windowWithDoubleClickEventListener();
 
     auto hitTestRequestTypes = OptionSet<WebCore::HitTestRequest::Type> {
         WebCore::HitTestRequest::Type::ReadOnly,

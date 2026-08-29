@@ -26,6 +26,7 @@
 #include "config.h"
 #include "SessionHistoryTraversalQueue.h"
 
+#include "APINavigation.h"
 #include "WebPageProxy.h"
 #include <utility>
 #include <wtf/CheckedArithmetic.h>
@@ -48,18 +49,18 @@ SessionHistoryTraversalQueue::~SessionHistoryTraversalQueue()
 
 void SessionHistoryTraversalQueue::enqueueDelta(int32_t delta)
 {
-    if (m_hasPending) {
-        auto sum = WTF::CheckedInt32 { m_pendingDelta } + delta;
-        if (sum.hasOverflowed()) {
-            cancel();
-            return;
-        }
-        m_pendingDelta = sum.value();
-    } else {
-        m_pendingDelta = delta;
-        m_hasPending = true;
-        m_flushTimer.startOneShot(0_s);
+    auto sum = WTF::CheckedInt32 { m_pendingDelta } + delta;
+    if (sum.hasOverflowed()) {
+        cancel();
+        return;
     }
+    m_pendingDelta = sum.value();
+    m_hasPending = true;
+
+    // While a traversal is in flight the back/forward list's current index has not advanced, so a
+    // delta resolved now would recompute against the stale index; hold it until the traversal settles.
+    if (!m_inFlightDirection)
+        m_flushTimer.startOneShot(0_s);
 }
 
 void SessionHistoryTraversalQueue::cancel()
@@ -67,6 +68,19 @@ void SessionHistoryTraversalQueue::cancel()
     m_flushTimer.stop();
     m_pendingDelta = 0;
     m_hasPending = false;
+    m_inFlightDirection = 0;
+}
+
+void SessionHistoryTraversalQueue::traversalDidSettle()
+{
+    if (!m_inFlightDirection)
+        return;
+
+    m_inFlightDirection = 0;
+
+    // The current index has advanced (commit) or is final (failure); apply any held deltas now.
+    if (m_hasPending)
+        m_flushTimer.startOneShot(0_s);
 }
 
 void SessionHistoryTraversalQueue::flush()
@@ -77,8 +91,10 @@ void SessionHistoryTraversalQueue::flush()
     if (!delta)
         return;
 
+    // Only go in flight if a traversal was actually dispatched; otherwise nothing settles the queue.
     Ref pageProxy = m_pageProxy.get();
-    pageProxy->goToBackForwardItemAtIndex(delta);
+    if (pageProxy->goToBackForwardItemAtIndexForTraversal(delta))
+        m_inFlightDirection = delta < 0 ? -1 : 1;
 }
 
 } // namespace WebKit

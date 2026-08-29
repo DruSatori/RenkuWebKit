@@ -1207,7 +1207,7 @@ void RenderBlock::paintDebugBoxShadowIfApplicable(GraphicsContext& context, cons
     auto shadowRect = paintRect;
     shadowRect.inflate(shadowExtent);
     context.clip(shadowRect);
-    context.setDropShadow({ { -shadowRect.width(), 0 }, 30, flexBox->hasModernLayout() ? SRGBA<uint8_t> { 0, 180, 230, 200 } : SRGBA<uint8_t> { 200, 100, 100, 200 }, ShadowRadiusMode::Default });
+    context.setDropShadow({ { -shadowRect.width(), 0 }, 30, SRGBA<uint8_t> { 0, 180, 230, 200 }, ShadowRadiusMode::Default });
     context.clipOut(paintRect);
     shadowRect.move(shadowRect.width(), 0);
     context.fillRect(shadowRect, Color::black);
@@ -2477,7 +2477,7 @@ std::optional<LayoutUnit> RenderBlock::firstLineBaseline() const
             if (child->isLegend() && child->isExcludedFromNormalLayout())
                 continue;
             if (auto baseline = child->firstLineBaseline())
-                return (settings().subpixelInlineLayoutEnabled() ? LayoutUnit(child->logicalTop()) : LayoutUnit(child->logicalTop().toInt())) + *baseline;
+                return child->logicalTop() + *baseline;
         }
         return { };
     };
@@ -2497,7 +2497,7 @@ std::optional<LayoutUnit> RenderBlock::lastLineBaseline() const
             if (child->isLegend() && child->isExcludedFromNormalLayout())
                 continue;
             if (auto baseline = child->lastLineBaseline())
-                return (settings().subpixelInlineLayoutEnabled() ? LayoutUnit(child->logicalTop()) : LayoutUnit(child->logicalTop().toInt())) + *baseline;
+                return child->logicalTop() + *baseline;
         }
         return { };
     };

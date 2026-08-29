@@ -576,13 +576,60 @@ macro(_WEBKIT_LIBRARY_LINK_FRAMEWORK _target)
     else ()
         # Include the framework headers but don't try and link the frameworks
         foreach (framework IN LISTS ${_target}_FRAMEWORKS)
-            list(APPEND ${_target}_INCLUDE_DIRECTORIES
-                ${${framework}_FRAMEWORK_HEADERS_DIR}
-                ${${framework}_PRIVATE_FRAMEWORK_HEADERS_DIR}
-            )
+            get_target_property(_is_framework ${framework} FRAMEWORK)
+            if (_is_framework)
+                target_compile_options(${_target} PRIVATE -F${CMAKE_BINARY_DIR})
+            else ()
+                list(APPEND ${_target}_INCLUDE_DIRECTORIES
+                    ${${framework}_FRAMEWORK_HEADERS_DIR}
+                    ${${framework}_PRIVATE_FRAMEWORK_HEADERS_DIR}
+                )
+            endif ()
         endforeach ()
     endif ()
 endmacro()
+
+function(_WEBKIT_ADD_CODE_SIGN _target)
+    get_target_property(_skip_codesign ${_target} SKIP_CODESIGN)
+    if (_skip_codesign)
+        return()
+    endif ()
+    set(_identity ${WEBKIT_CODE_SIGN_IDENTITY})
+    if (NOT _identity)
+        set(_identity "-")
+    endif ()
+    cmake_parse_arguments(_arg "" "" "DEPENDS" ${ARGN})
+    get_target_property(_is_framework ${_target} FRAMEWORK)
+    if (_is_framework)
+        set(_sign_path "$<TARGET_BUNDLE_DIR:${_target}>")
+        if (PORT STREQUAL Mac)
+            set(_cstemp_path "${_sign_path}/Versions/A/$<TARGET_FILE_BASE_NAME:${_target}>.cstemp")
+        else ()
+            set(_cstemp_path "${_sign_path}/$<TARGET_FILE_BASE_NAME:${_target}>.cstemp")
+        endif ()
+    else ()
+        set(_sign_path "$<TARGET_FILE:${_target}>")
+        set(_cstemp_path "${_sign_path}.cstemp")
+    endif ()
+    if (${_target}_CODE_SIGN_ENTITLEMENTS)
+        set(_entitlements --entitlements ${${_target}_CODE_SIGN_ENTITLEMENTS})
+    endif ()
+    set(_stamp "${CMAKE_CURRENT_BINARY_DIR}/${_target}-codesign.stamp")
+    add_custom_command(
+        OUTPUT ${_stamp}
+        DEPENDS $<TARGET_FILE:${_target}> ${_arg_DEPENDS}
+        # Work around rdar://145010536 when a previous codesign task was interrupted.
+        COMMAND rm -f ${_cstemp_path}
+        COMMAND set -o pipefail &&
+            ${WEBKITADDITIONS_CODESIGN_PRELUDE}
+            /usr/bin/codesign --force --sign ${_identity} ${_entitlements} ${_sign_path} 2>&1 |
+            sed "/replacing existing signature/d"
+        COMMAND ${CMAKE_COMMAND} -E touch ${_stamp}
+        VERBATIM
+        COMMENT "Code signing ${_target}")
+    add_custom_target(${_target}_CodeSign ALL DEPENDS ${_stamp})
+    add_dependencies(${_target}_CodeSign ${_target})
+endfunction()
 
 macro(_WEBKIT_TARGET_INTERFACE _target)
     add_library(${_target}_PostBuild INTERFACE)
@@ -597,6 +644,9 @@ macro(_WEBKIT_TARGET_INTERFACE _target)
     endif ()
     if (NOT ${_target}_LIBRARY_TYPE STREQUAL "SHARED")
         target_compile_definitions(${_target}_PostBuild INTERFACE "STATICALLY_LINKED_WITH_${_target}")
+    endif ()
+    if (TARGET ${_target}_CodeSign)
+        add_dependencies(${_target}_PostBuild ${_target}_CodeSign)
     endif ()
     add_library(WebKit::${_target} ALIAS ${_target}_PostBuild)
 endmacro()
@@ -625,9 +675,12 @@ macro(WEBKIT_FRAMEWORK _target)
         add_custom_command(TARGET ${_target} POST_BUILD COMMAND ${${_target}_POST_BUILD_COMMAND} VERBATIM)
     endif ()
 
-    if (APPLE AND NOT PORT STREQUAL "GTK" AND NOT ${${_target}_LIBRARY_TYPE} MATCHES STATIC)
+    if (APPLE AND NOT PORT STREQUAL "GTK" AND ${${_target}_LIBRARY_TYPE} MATCHES SHARED)
         set_target_properties(${_target} PROPERTIES FRAMEWORK TRUE)
+        target_compile_options(${_target} BEFORE PUBLIC -F${CMAKE_BINARY_DIR})
         install(TARGETS ${_target} FRAMEWORK DESTINATION ${LIB_INSTALL_DIR})
+        _WEBKIT_CREATE_FRAMEWORK_BUNDLE_STRUCTURE(${_target})
+        _WEBKIT_ADD_CODE_SIGN(${_target} DEPENDS ${${_target}_CODE_SIGN_INPUTS})
     endif ()
 
     _WEBKIT_TARGET_INTERFACE(${_target})
@@ -648,6 +701,10 @@ macro(WEBKIT_LIBRARY _target)
         set_target_properties(${_target} PROPERTIES OUTPUT_NAME ${${_target}_OUTPUT_NAME})
     endif ()
 
+    if (APPLE AND ${${_target}_LIBRARY_TYPE} MATCHES SHARED)
+        _WEBKIT_ADD_CODE_SIGN(${_target} DEPENDS ${${_target}_CODE_SIGN_INPUTS})
+    endif ()
+
     _WEBKIT_TARGET_INTERFACE(${_target})
 endmacro()
 
@@ -658,6 +715,10 @@ macro(WEBKIT_EXECUTABLE _target)
 
     if (${_target}_OUTPUT_NAME)
         set_target_properties(${_target} PROPERTIES OUTPUT_NAME ${${_target}_OUTPUT_NAME})
+    endif ()
+
+    if (APPLE)
+        _WEBKIT_ADD_CODE_SIGN(${_target} DEPENDS ${${_target}_CODE_SIGN_INPUTS})
     endif ()
 endmacro()
 
@@ -683,10 +744,29 @@ function(WEBKIT_PRUNE_STALE_DESTINATION destination flattened)
     endforeach ()
 endfunction()
 
+function(_WEBKIT_CREATE_FRAMEWORK_BUNDLE_STRUCTURE _target)
+    if (PORT STREQUAL Mac)
+        set(_version "Versions/A/")
+        file(MAKE_DIRECTORY
+            "${CMAKE_BINARY_DIR}/${_target}.framework/Versions/A")
+        file(CREATE_LINK "A"
+            "${CMAKE_BINARY_DIR}/${_target}.framework/Versions/Current" SYMBOLIC)
+    endif ()
+
+    foreach (_name Headers Modules PrivateHeaders)
+        file(MAKE_DIRECTORY
+            "${CMAKE_BINARY_DIR}/${_target}.framework/${_version}${_name}")
+        if (PORT STREQUAL Mac)
+            file(CREATE_LINK "Versions/Current/${_name}"
+                "${CMAKE_BINARY_DIR}/${_target}.framework/${_name}" SYMBOLIC)
+        endif ()
+    endforeach ()
+endfunction()
+
 function(WEBKIT_COPY_FILES target_name)
     set(options FLATTENED NO_SYMLINK PRUNE_STALE)
     set(oneValueArgs DESTINATION)
-    set(multiValueArgs FILES)
+    set(multiValueArgs FILES COMMAND)
     cmake_parse_arguments(opt "${options}" "${oneValueArgs}" "${multiValueArgs}" ${ARGN})
     set(files ${opt_FILES})
     set(dst_files)
@@ -712,19 +792,18 @@ function(WEBKIT_COPY_FILES target_name)
         # On macOS, symlink instead of copy so #import deduplicates headers reachable
         # via both forwarded (<WebKit/X.h>) and source-tree paths.
         # NO_SYMLINK for destinations post-processed in-place (e.g. ANGLE headers).
-        if (APPLE AND NOT opt_NO_SYMLINK)
-            add_custom_command(OUTPUT ${dst_file}
-                COMMAND ${CMAKE_COMMAND} -E create_symlink ${src_file} ${dst_file}
-                MAIN_DEPENDENCY ${src_file}
-                VERBATIM
-            )
+        if (opt_COMMAND)
+            set(command ${opt_COMMAND})
+        elseif (APPLE AND NOT opt_NO_SYMLINK)
+            set(command ${CMAKE_COMMAND} -E create_symlink)
         else ()
-            add_custom_command(OUTPUT ${dst_file}
-                COMMAND ${CMAKE_COMMAND} -E copy_if_different ${src_file} ${dst_file}
-                MAIN_DEPENDENCY ${src_file}
-                VERBATIM
-            )
+            set(command ${CMAKE_COMMAND} -E copy_if_different)
         endif ()
+        add_custom_command(OUTPUT ${dst_file}
+            COMMAND ${command} ${src_file} ${dst_file}
+            MAIN_DEPENDENCY ${src_file}
+            VERBATIM
+        )
         list(APPEND dst_files ${dst_file})
     endforeach ()
     add_custom_target(${target_name} ALL DEPENDS ${dst_files})
@@ -886,8 +965,16 @@ function(_webkit_generate_platform_swift_args _target _resp_path _ordering_dep)
     if (NOT EXISTS "${_empty_input}")
         file(WRITE "${_empty_input}" "")
     endif ()
-    set(_clang_cmd
-        ${CMAKE_CXX_COMPILER}
+    set(_clang_cmd ${CMAKE_CXX_COMPILER})
+    if (COMPILER_IS_CLANG_CL)
+        # clang-cl defaults to the MSVC (cl) driver, which silently ignores the
+        # GCC-style preprocess flags below (-std=, -dM, -MF, -include ...) and
+        # then treats their operands as input files, failing with "no such file
+        # or directory: cmakeconfig.h". Flip it to the GCC driver so the flags
+        # are honored. Must precede the flags it governs.
+        list(APPEND _clang_cmd --driver-mode=gcc)
+    endif ()
+    list(APPEND _clang_cmd
         -x c++ -std=c++2b
         -E -P -dM
         -MD -MF "${_depfile}" -MT "${_resp_path}"
@@ -920,6 +1007,8 @@ function(_webkit_generate_platform_swift_args _target _resp_path _ordering_dep)
     if (CMAKE_CXX_FLAGS_${_build_type_upper} MATCHES "NDEBUG" OR CMAKE_CXX_FLAGS MATCHES "NDEBUG")
         list(APPEND _clang_cmd "-DNDEBUG")
     endif ()
+    # -fsanitize=* drives ASAN_ENABLED etc; keep this preprocess in sync with C++.
+    list(APPEND _clang_cmd ${ENABLED_COMPILER_SANITIZERS})
     list(APPEND _clang_cmd "${_empty_input}")
 
     # Order resp generation after the framework's headers are staged: the
@@ -1085,6 +1174,12 @@ macro(WEBKIT_SETUP_SWIFT_AND_GENERATE_SWIFT_CPP_INTEROP_HEADER _target _module_n
         # apinotes version is keyed off the effective Swift language mode, so
         # this also keeps PAL/WebGPU/WebKit on the same module-cache hash.
         list(APPEND _swift_options "-swift-version" "6")
+        if (APPLE)
+            # Swift modules extend their underlying ObjC++ module.
+            list(APPEND _swift_options "-import-underlying-module")
+            # Don't fire the module's own cross-import overlay while compiling it.
+            list(APPEND _swift_options "-Xfrontend" "-disable-cross-import-overlays")
+        endif ()
         if (${_target}_SWIFT_INTEROP_MODULE_PATH_SWIFT_ONLY)
             list(APPEND _swift_options "-I${_interop_module_path}")
         else ()

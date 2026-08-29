@@ -64,6 +64,7 @@ struct Interaction {
     String text;
     std::optional<FloatPoint> locationInRootView;
     std::optional<NodeIdentifier> nodeIdentifier;
+    std::optional<JSHandleIdentifier> targetNodeHandleIdentifier;
     FloatSize scrollDelta;
     bool replaceAll { false };
     bool scrollToVisible { false };
@@ -107,6 +108,7 @@ struct Request {
     bool includeAccessibilityAttributes { false };
     bool includeTextInAutoFilledControls { false };
     bool includeOffscreenPasswordFields { false };
+    bool includeTagName { false };
 #if ENABLE(DATA_DETECTION)
     OptionSet<DataDetectorType> dataDetectorTypes;
 #endif
@@ -226,6 +228,7 @@ struct Item {
     unsigned enclosingBlockNumber { 0 };
     unsigned visualBlockContainerNumber { 0 };
     bool hasLineThrough { false };
+    bool isVisuallyClickable { false };
 
     template<typename T> bool hasData() const
     {

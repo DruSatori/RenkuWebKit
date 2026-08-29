@@ -1,7 +1,11 @@
 set(SWIFT_REQUIRED ON)
 
-# FIXME: AV1 decoding requires dav1d which uses meson. https://bugs.webkit.org/show_bug.cgi?id=314011
-SET_AND_EXPOSE_TO_BUILD(ENABLE_AV1 OFF)
+if (PORT STREQUAL "Mac" AND USE_APPLE_INTERNAL_SDK)
+    set(WEBKIT_CODE_SIGN_IDENTITY "Safari Engineering")
+    WEBKITADDITIONS_FIND_KEYCHAIN()
+else ()
+    set(WEBKIT_CODE_SIGN_IDENTITY "-")
+endif ()
 
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
 set(CMAKE_LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
@@ -60,33 +64,35 @@ find_package(Threads REQUIRED)
 
 # Replace the SDK's availability headers with stubs that defuse availability
 # checks.
-set(_availability_overlay_dir "${CMAKE_SOURCE_DIR}/WebKitLibraries/AvailabilityOverlay")
-set(_availability_overlay_yaml "${CMAKE_BINARY_DIR}/availability-overlay.yaml")
-file(WRITE "${_availability_overlay_yaml}.tmp"
-"{
-  \"version\": 0,
-  \"case-sensitive\": false,
-  \"roots\": [
-    {
-      \"name\": \"${CMAKE_OSX_SYSROOT}/usr/include/os/availability.h\",
-      \"type\": \"file\",
-      \"external-contents\": \"${_availability_overlay_dir}/usr/include/os/availability.h\"
-    },
-    {
-      \"name\": \"${CMAKE_OSX_SYSROOT}/usr/include/Availability.h\",
-      \"type\": \"file\",
-      \"external-contents\": \"${_availability_overlay_dir}/usr/include/Availability.h\"
+if (NOT USE_APPLE_INTERNAL_SDK)
+    set(_availability_overlay_dir "${CMAKE_SOURCE_DIR}/WebKitLibraries/AvailabilityOverlay")
+    set(_availability_overlay_yaml "${CMAKE_BINARY_DIR}/availability-overlay.yaml")
+    file(WRITE "${_availability_overlay_yaml}.tmp"
+    "{
+      \"version\": 0,
+      \"case-sensitive\": false,
+      \"roots\": [
+        {
+          \"name\": \"${CMAKE_OSX_SYSROOT}/usr/include/os/availability.h\",
+          \"type\": \"file\",
+          \"external-contents\": \"${_availability_overlay_dir}/usr/include/os/availability.h\"
+        },
+        {
+          \"name\": \"${CMAKE_OSX_SYSROOT}/usr/include/Availability.h\",
+          \"type\": \"file\",
+          \"external-contents\": \"${_availability_overlay_dir}/usr/include/Availability.h\"
+        }
+      ]
     }
-  ]
-}
-")
-file(COPY_FILE "${_availability_overlay_yaml}.tmp" ${_availability_overlay_yaml} ONLY_IF_DIFFERENT)
-add_compile_options("$<$<NOT:$<COMPILE_LANGUAGE:Swift>>:SHELL:-ivfsoverlay ${_availability_overlay_yaml}>")
-add_compile_options("$<$<COMPILE_LANGUAGE:Swift>:SHELL:-vfsoverlay ${_availability_overlay_yaml}>")
-unset(_availability_overlay_dir)
-unset(_availability_overlay_yaml)
+    ")
+    file(COPY_FILE "${_availability_overlay_yaml}.tmp" ${_availability_overlay_yaml} ONLY_IF_DIFFERENT)
+    add_compile_options("$<$<NOT:$<COMPILE_LANGUAGE:Swift>>:SHELL:-ivfsoverlay ${_availability_overlay_yaml}>")
+    add_compile_options("$<$<COMPILE_LANGUAGE:Swift>:SHELL:-vfsoverlay ${_availability_overlay_yaml}>")
+    unset(_availability_overlay_dir)
+    unset(_availability_overlay_yaml)
+endif ()
 
-if (EXISTS "/usr/local/include/WebKitAdditions" AND NOT EXISTS "/usr/local/include/AppleFeatures/AppleFeatures.h")
+if (NOT USE_APPLE_INTERNAL_SDK AND EXISTS "/usr/local/include/WebKitAdditions" AND NOT EXISTS "/usr/local/include/AppleFeatures/AppleFeatures.h")
     set(_apple_features_stub "${CMAKE_BINARY_DIR}/generated-stubs/AppleFeatures")
     file(MAKE_DIRECTORY "${_apple_features_stub}")
     file(CONFIGURE OUTPUT "${_apple_features_stub}/AppleFeatures.h" CONTENT
@@ -183,4 +189,11 @@ if (CMAKE_EXPORT_COMPILE_COMMANDS AND NOT EXISTS ${CMAKE_SOURCE_DIR}/compile_com
         ${CMAKE_BINARY_DIR}/compile_commands.json
         ${CMAKE_SOURCE_DIR}/compile_commands.json
         SYMBOLIC)
+endif ()
+
+# Profile-Guided Optimization for the Cocoa ports. The Internal overlay resolves
+# the WebKitAdditions PGO profiles and defines WEBKIT_TARGET_USE_PGO,
+# which the relevant framework CMakeLists call.
+if (USE_APPLE_INTERNAL_SDK)
+    include(OptionsPGO)
 endif ()

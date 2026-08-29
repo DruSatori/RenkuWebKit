@@ -149,6 +149,12 @@ void CredentialRequestCoordinator::prepareCredentialRequests(const Document& doc
 
     auto validatedCredentialRequests = validatedRequestsOrException.releaseReturnValue();
 
+    // FIXME: validatedCredentialRequests only reflects org-iso-mdoc validation, so this
+    // empty check is correct only while mdoc is the sole supported protocol; account for
+    // other protocols' surviving requests once one is added (webkit.org/b/317545).
+    if (validatedCredentialRequests.isEmpty())
+        return rejectTheCredentialRequestWith(Exception { ExceptionCode::TypeError, "No valid credential requests remain after validation"_s });
+
     if (signal) {
         ASSERT(!signal->aborted());
         m_abortSignal = signal;
@@ -200,8 +206,10 @@ void CredentialRequestCoordinator::processCredentialChooserResponse(Expected<Dig
 
     // A parked "wait" reply released during abort/teardown can arrive after the
     // request already left Requesting; it is moot, so return before the guard.
-    if (m_interactionState != InteractionState::Requesting)
+    if (m_interactionState != InteractionState::Requesting) {
+        LOG(DigitalCredentials, "Ignoring credential chooser response received while not in the Requesting state.");
         return;
+    }
 
     InteractionStateGuard guard(*this);
 
