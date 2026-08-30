@@ -226,7 +226,7 @@ String FontPlatformData::familyName() const
 	return String::fromUTF8(family);
 }
 
-std::optional<FontPlatformData> FontPlatformData::fromIPCData(float, FontOrientation&&, FontWidthVariant&&, TextRenderingMode&&, bool, bool, IPCData&&)
+std::optional<FontPlatformData> FontPlatformData::fromIPCData(const WebCore::FontMetadata&, IPCData&&)
 {
     ASSERT_NOT_REACHED();
     return std::nullopt;
