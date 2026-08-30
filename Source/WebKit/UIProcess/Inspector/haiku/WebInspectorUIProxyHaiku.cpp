@@ -233,7 +233,7 @@ RefPtr<WebPageProxy> WebInspectorUIProxy::platformCreateFrontendPage()
 
     // The frontend loads from a file:// URL under inspectorBaseDirectory().
     auto baseURL = makeString("file://"_s, inspectorBaseDirectory(), "/"_s);
-    page->legacyMainFrameProcess().assumeReadAccessToBaseURL(page.get(), baseURL, [] { }, /*directoryOnly=*/true);
+    page->legacyMainFrameProcess().assumeReadAccessToBaseURL(page.get(), baseURL, [] { });
 
     return page;
 }
