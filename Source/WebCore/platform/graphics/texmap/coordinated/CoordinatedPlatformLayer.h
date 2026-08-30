@@ -61,7 +61,7 @@ class TextureMapperLayer;
 class SkiaCompositingLayer;
 class SkiaPaintingEngine;
 #endif
-#if USE(CAIRO)
+#if USE(CAIRO) || USE(HAIKU)
 namespace Cairo {
 class PaintingEngine;
 }
