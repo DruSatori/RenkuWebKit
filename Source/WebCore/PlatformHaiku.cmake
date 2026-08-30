@@ -119,6 +119,9 @@ list(APPEND WebCore_SOURCES
   platform/graphics/PlatformDisplay.cpp
   platform/graphics/WOFFFileFormat.cpp
 
+  platform/graphics/egl/BitmapTexture.cpp
+  platform/graphics/egl/BitmapTexturePool.cpp
+
   platform/graphics/haiku/AffineTransformHaiku.cpp
   platform/graphics/haiku/BitmapImageHaiku.cpp
   platform/graphics/haiku/ColorHaiku.cpp
