@@ -147,12 +147,15 @@ struct EventSignalPair {
     Signal signal;
 };
 
-#if !PLATFORM(COCOA) && !PLATFORM(HAIKU)
+#if !PLATFORM(COCOA)
 inline std::optional<EventSignalPair> createEventSignalPair()
 {
     Semaphore event;
 #if PLATFORM(WIN)
     Semaphore signal(Win32Handle { event.m_semaphoreHandle });
+#elif PLATFORM(HAIKU)
+    // FIXME this isn't going to work
+    Semaphore signal;
 #else
     Semaphore signal(event.m_fd.duplicate());
 #endif
