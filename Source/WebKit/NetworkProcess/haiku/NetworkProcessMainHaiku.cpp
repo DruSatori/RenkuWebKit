@@ -31,7 +31,7 @@
 
 namespace WebKit {
 
-class NetworkProcessMainHaiku: public AuxiliaryProcessMainBaseNoSingleton<NetworkProcess> {
+class NetworkProcessMainHaiku: public AuxiliaryProcessMainBase<NetworkProcess> {
 public:
     void platformFinalize() override
     {
