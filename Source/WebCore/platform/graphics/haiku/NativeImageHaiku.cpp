@@ -65,7 +65,7 @@ void NativeImage::clearSubimages()
 uint64_t NativeImage::uniqueID() const
 {
     // FIXME this assumes a single bitmap per area
-    if (auto& image = platformImage())
+    if (const auto& image = platformImage())
         return area_for(image->Bits());
     return 0;
 }
