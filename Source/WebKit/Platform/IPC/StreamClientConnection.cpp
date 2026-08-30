@@ -28,6 +28,8 @@
 #include <wtf/RuntimeApplicationChecks.h>
 #include <wtf/TZoneMallocInlines.h>
 
+#include "IPCEvent.h"
+
 #if PLATFORM(COCOA)
 #include <CoreFoundation/CoreFoundation.h>
 #endif
