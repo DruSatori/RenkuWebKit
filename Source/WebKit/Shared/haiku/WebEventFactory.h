@@ -38,9 +38,9 @@ class WebKeyboardEvent;
 
 class WebEventFactory {
 public:
-    static WebMouseEvent createWebMouseEvent(const BMessage*);
-    static WebWheelEvent createWebWheelEvent(const BMessage*);
-    static WebKeyboardEvent createWebKeyboardEvent(const BMessage*);
+    static WebMouseEventInit createWebMouseEvent(const BMessage*);
+    static WebWheelEventInit createWebWheelEvent(const BMessage*);
+    static WebKeyboardEventInit createWebKeyboardEvent(const BMessage*);
 
 private:
     static int32_t currentMouseButtons;

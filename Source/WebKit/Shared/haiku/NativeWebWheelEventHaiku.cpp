@@ -33,9 +33,14 @@
 
 namespace WebKit {
 
-NativeWebWheelEvent::NativeWebWheelEvent(const BMessage* wheelEvent)
-	: WebWheelEvent(WebEventFactory::createWebWheelEvent(wheelEvent))
-	, m_nativeEvent(wheelEvent)
+Ref<NativeWebWheelEvent> NativeWebWheelEvent::create(const BMessage* wheelEvent)
+{
+	return adoptRef(*new NativeWebWheelEvent(WebEventFactory::createWebWheelEvent(wheelEvent), wheelEvent));
+}
+
+NativeWebWheelEvent::NativeWebWheelEvent(WebWheelEventInit&& init, const BMessage* nativeEvent)
+	: WebWheelEvent(WTF::move(init.event), WTF::move(init.wheel))
+	, m_nativeEvent(nativeEvent)
 {
 }
 

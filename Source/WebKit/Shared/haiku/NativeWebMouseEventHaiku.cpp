@@ -30,9 +30,14 @@
 
 namespace WebKit {
 
-NativeWebMouseEvent::NativeWebMouseEvent(const BMessage* mouseEvent)
-    : WebMouseEvent(WebEventFactory::createWebMouseEvent(mouseEvent))
-    , m_nativeEvent(*mouseEvent)
+Ref<NativeWebMouseEvent> NativeWebMouseEvent::create(const BMessage* mouseEvent)
+{
+	return adoptRef(*new NativeWebMouseEvent(WebEventFactory::createWebMouseEvent(mouseEvent), mouseEvent));
+}
+
+NativeWebMouseEvent::NativeWebMouseEvent(WebMouseEventInit&& init, const BMessage* nativeEvent)
+	: WebMouseEvent(WTF::move(init.event), WTF::move(init.mouse))
+	, m_nativeEvent(*nativeEvent)
 {
 }
 

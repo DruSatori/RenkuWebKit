@@ -81,7 +81,7 @@ public:
 #elif PLATFORM(PLAYSTATION)
     static Ref<NativeWebWheelEvent> create(struct wpe_input_axis_event*, float deviceScaleFactor, WebWheelEvent::Phase, WebWheelEvent::Phase momentumPhase);
 #elif PLATFORM(HAIKU)
-    NativeWebWheelEvent(const BMessage*);
+    static Ref<NativeWebWheelEvent> create(const BMessage*);
 #elif PLATFORM(WIN)
     static Ref<NativeWebWheelEvent> create(HWND, UINT message, WPARAM, LPARAM, float deviceScaleFactor);
 #endif
@@ -112,6 +112,7 @@ private:
 
     GUniquePtr<GdkEvent> m_nativeEvent;
 #elif PLATFORM(HAIKU)
+    NativeWebWheelEvent(WebWheelEventInit&&, const BMessage*);
     const BMessage* m_nativeEvent;
 #elif PLATFORM(WIN)
     NativeWebWheelEvent(WebWheelEventInit&&, const MSG&);

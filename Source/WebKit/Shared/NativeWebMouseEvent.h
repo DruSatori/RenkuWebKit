@@ -91,7 +91,7 @@ public:
 #elif PLATFORM(WIN)
     static Ref<NativeWebMouseEvent> create(HWND, UINT message, WPARAM, LPARAM, bool, float deviceScaleFactor);
 #elif PLATFORM(HAIKU)
-    NativeWebMouseEvent(const BMessage*);
+    static Ref<NativeWebMouseEvent> create(const BMessage*);
 #endif
 
 #if USE(APPKIT)
@@ -130,6 +130,8 @@ private:
 
     MSG m_nativeEvent;
 #elif PLATFORM(HAIKU)
+    NativeWebMouseEvent(WebMouseEventInit&&, const BMessage*);
+
     const BMessage m_nativeEvent;
 #else
     explicit NativeWebMouseEvent(WebMouseEventInit&&);

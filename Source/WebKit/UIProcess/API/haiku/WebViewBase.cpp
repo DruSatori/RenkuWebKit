@@ -109,7 +109,7 @@ void WebViewBase::MessageReceived(BMessage* message)
             message->AddPoint("be:view_where", where);
             message->AddPoint("screen_where", ConvertToScreen(where));
             callOnMainRunLoop([this, message = *message](){
-                fPage->handleNativeWheelEvent(NativeWebWheelEvent(&message));
+                fPage->handleNativeWheelEvent(NativeWebWheelEvent::create(&message));
             });
             break;
         }
@@ -119,7 +119,7 @@ void WebViewBase::MessageReceived(BMessage* message)
         case B_MOUSE_DOWN:
         case B_MOUSE_MOVED:
             callOnMainRunLoop([this, message = *message](){
-                fPage->handleMouseEvent(NativeWebMouseEvent(&message));
+                fPage->handleMouseEvent(NativeWebMouseEvent::create(&message));
             });
             break;
         case B_KEY_DOWN:
@@ -127,7 +127,7 @@ void WebViewBase::MessageReceived(BMessage* message)
         case B_UNMAPPED_KEY_DOWN:
         case B_UNMAPPED_KEY_UP:
             callOnMainRunLoop([this, message = *message](){
-                fPage->handleKeyboardEvent(NativeWebKeyboardEvent(&message));
+                fPage->handleKeyboardEvent(NativeWebKeyboardEvent::create(&message));
             });
             break;
         default:

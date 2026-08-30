@@ -32,9 +32,14 @@
 
 namespace WebKit {
 
-NativeWebKeyboardEvent::NativeWebKeyboardEvent(const BMessage* keyboardEvent)
-	: WebKeyboardEvent(WebEventFactory::createWebKeyboardEvent(keyboardEvent))
-	, m_nativeEvent(keyboardEvent)
+Ref<NativeWebKeyboardEvent> NativeWebKeyboardEvent::create(const BMessage* keyboardEvent)
+{
+	return adoptRef(*new NativeWebKeyboardEvent(WebEventFactory::createWebKeyboardEvent(keyboardEvent), keyboardEvent));
+}
+
+NativeWebKeyboardEvent::NativeWebKeyboardEvent(WebKeyboardEventInit&& init, const BMessage* nativeEvent)
+	: WebKeyboardEvent(WTF::move(init.event), WTF::move(init.keyboard))
+	, m_nativeEvent(nativeEvent)
 {
 }
 

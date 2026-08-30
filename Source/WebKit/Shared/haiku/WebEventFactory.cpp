@@ -44,7 +44,7 @@ using namespace WebCore;
 int32_t WebEventFactory::currentMouseButtons = 0;
 WebMouseEventButton WebEventFactory::currentMouseButton = WebMouseEventButton::None;
 
-WebMouseEvent WebEventFactory::createWebMouseEvent(const BMessage* message)
+WebMouseEventInit WebEventFactory::createWebMouseEvent(const BMessage* message)
 {
     WebEventType type;
     switch (message->what) {
@@ -116,11 +116,23 @@ WebMouseEvent WebEventFactory::createWebMouseEvent(const BMessage* message)
     if (message->FindInt32("be:delta_y", &deltaY) != B_OK)
         deltaY = 0;
 
-    return WebMouseEvent( WebEvent( type, modifiers, MonotonicTime::now() ), button, currentMouseButtons,
-        IntPoint(viewPosition), IntPoint(globalPosition), deltaX, deltaY, 0, clickCount, 0, WebEventInputSource::UserDriven);
+    return { {type, modifiers, MonotonicTime::now()},
+		{
+        .button = button,
+        .buttons = currentMouseButtons,
+        .position = IntPoint(viewPosition),
+        .globalPosition = IntPoint(globalPosition),
+        .deltaX = deltaX,
+        .deltaY = deltaY,
+        .deltaZ = 0,
+        .clickCount = clickCount,
+        .force = 0,
+        .inputSource = WebEventInputSource::UserDriven
+		}
+    };
 }
 
-WebKeyboardEvent WebEventFactory::createWebKeyboardEvent(const BMessage* message)
+WebKeyboardEventInit WebEventFactory::createWebKeyboardEvent(const BMessage* message)
 {  
     int32 nativeVirtualKeyCode;
     int32 nativeModifiers;
@@ -162,8 +174,9 @@ WebKeyboardEvent WebEventFactory::createWebKeyboardEvent(const BMessage* message
     } else {
         WTF_UNREACHABLE();
     }
-    return WebKeyboardEvent(
-        WebEvent{ type, modifiers, MonotonicTime::now() }, //WebEvent
+    return {
+        { type, modifiers, MonotonicTime::now() }, //WebEvent
+		{
         String::fromUTF8(bytes), // text
         String::fromUTF8(bytes), // unmodifiedText
         PlatformKeyboardEvent::KeyValueForKeyEvent(bytes, nativeVirtualKeyCode), // key
@@ -174,10 +187,11 @@ WebKeyboardEvent WebEventFactory::createWebKeyboardEvent(const BMessage* message
         0,
         autorepeat,
         false, // isKeypad
-        false); // isSystemKey
+        false}
+	};	// isSystemKey
 }
 
-WebWheelEvent WebEventFactory::createWebWheelEvent(const BMessage* message)
+WebWheelEventInit WebEventFactory::createWebWheelEvent(const BMessage* message)
 {
     // Is there any purpose to adding current modifiers to this message?
     OptionSet<WebEventModifier> modifiers;
@@ -200,14 +214,15 @@ WebWheelEvent WebEventFactory::createWebWheelEvent(const BMessage* message)
 	BPoint globalWhere;
 	message->FindPoint("screen_where", &globalWhere);
 
-    return WebWheelEvent(
-        WebEvent{ WebEventType::Wheel, modifiers, MonotonicTime::now()},
+    return {
+        { WebEventType::Wheel, modifiers, MonotonicTime::now()}, {
         IntPoint(where.x, where.y), // current position
         IntPoint(globalWhere.x, globalWhere.y), // globalPosition
         FloatSize(wheelDeltaX, wheelDeltaY), //delta
         FloatSize(0,0),// wheelticks
         WebWheelEvent::Granularity::ScrollByPixelWheelEvent// granularity
-        );
+																 }
+	};
 }
 
 }
