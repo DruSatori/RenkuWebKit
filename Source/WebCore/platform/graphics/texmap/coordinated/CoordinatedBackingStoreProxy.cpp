@@ -158,7 +158,9 @@ OptionSet<CoordinatedBackingStoreProxy::UpdateResult> CoordinatedBackingStorePro
     if (dirtyTilesCount) {
         WTFBeginSignpost(this, UpdateTiles, "dirty tiles: %u", dirtyTilesCount);
 
+#if USE(SKIA) || USE(CAIRO)
         auto& paintingEngine = layer.client().paintingEngine();
+#endif
 
 #if USE(SKIA)
         // Record only once the whole layer.
@@ -180,7 +182,9 @@ OptionSet<CoordinatedBackingStoreProxy::UpdateResult> CoordinatedBackingStorePro
             scaledDirtyRect.scale(1 / contentsScale);
 
             auto buffer = CoordinatedUnacceleratedTileBuffer::create(tile.dirtyRect.size(), contentsOpaque ? CoordinatedTileBuffer::NoFlags : CoordinatedTileBuffer::SupportsAlpha);
+#if USE(CAIRO)
             paintingEngine.paint(*layer.owner(), buffer.get(), tile.dirtyRect, enclosingIntRect(scaledDirtyRect), IntRect { { }, tile.dirtyRect.size() }, contentsScale);
+#endif
 #endif
 
             IntRect updateRect(tile.dirtyRect);
