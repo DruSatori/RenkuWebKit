@@ -118,9 +118,6 @@ FloatRect Font::platformBoundsForGlyph(Glyph glyph) const
 
 float Font::platformWidthForGlyph(Glyph glyph) const
 {
-    if (!platformData().size())
-        return 0;
-
     if (glyph == 0)
         glyph = 0xfdd1;
 

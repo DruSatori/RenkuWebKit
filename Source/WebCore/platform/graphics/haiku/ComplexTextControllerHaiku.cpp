@@ -77,6 +77,11 @@ void ComplexTextController::collectComplexTextRunsForCharacters(std::span<const 
             glyphs.append(codepoint);
         }
 
+        // If there is nothing to draw in this run, move on to the next
+        unsigned glyphCount = glyphs.size();
+        if (glyphCount == 0)
+            continue;
+
         if (direction != UBIDI_LTR) {
             for (auto glyph = glyphs.begin(); glyph != glyphs.end(); ++glyph) {
                 if (u_isMirrored(*glyph))
@@ -91,6 +96,8 @@ void ComplexTextController::collectComplexTextRunsForCharacters(std::span<const 
             stringIndices.reverse();
         }
 
+        // Unfortunately BFont only accepts UTF8 as input, so we need to convert our unicodechar
+        // array back into UTF8 to call GetEscapements.
         char buffer[256];
         char* tmp = buffer;
         BString utf8;
@@ -103,10 +110,6 @@ void ComplexTextController::collectComplexTextRunsForCharacters(std::span<const 
         }
         if (tmp != buffer)
             utf8.Append(buffer, tmp - buffer);
-
-        unsigned glyphCount = glyphs.size();
-        if (glyphCount == 0)
-            continue;
 
         BPoint escapements[glyphCount];
         BPoint offsets[glyphCount];
