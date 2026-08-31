@@ -138,11 +138,27 @@ void WebViewBase::MessageReceived(BMessage* message)
 
 void WebViewBase::MakeFocus(bool focused)
 {
+    bool wasFocused = IsFocus();
     BView::MakeFocus(focused);
     fPageClient->setViewFocused(focused);
     fPage->setFocus(focused);
     fPage->activityStateDidChange({ WebCore::ActivityState::IsFocused,
         WebCore::ActivityState::WindowIsActive });
+
+    // When focus enters the WebView because of Tab (or Shift+Tab), hand focus
+    // to the first (or last) focusable element in the page
+    if (focused && !wasFocused && Looper()) {
+        BMessage* current = Looper()->CurrentMessage();
+        if (current && (current->what == B_KEY_DOWN )) {
+            const char* bytes = nullptr;
+            if (current->FindString("bytes", &bytes) == B_OK && bytes && bytes[0] == B_TAB) {
+                int32 modifiers = 0;
+                current->FindInt32("modifiers", &modifiers);
+                bool forward = (modifiers & B_SHIFT_KEY) == 0;
+                fPage->setInitialFocus(forward, false, nullptr, [] { });
+            }
+        }
+    }
 }
 
 void WebViewBase::Draw(BRect update)
@@ -182,6 +198,16 @@ void WebViewBase::paint(const IntRect& dirtyRect)
 void WebViewBase::WindowActivated(bool active)
 {
     // Called when window becomes active/inactive
+    fPageClient->setWindowActive(active);
+    fPage->activityStateDidChange({ WebCore::ActivityState::WindowIsActive });
+}
+
+void WebViewBase::AttachedToWindow()
+{
+    BView::AttachedToWindow();
+    // Sync WindowIsActive on attach, since WindowActivated() won't fire if the window was already active.
+    BWindow* window = Window();
+    bool active = window && window->IsActive();
     fPageClient->setWindowActive(active);
     fPage->activityStateDidChange({ WebCore::ActivityState::WindowIsActive });
 }

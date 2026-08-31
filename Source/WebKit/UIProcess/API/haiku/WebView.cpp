@@ -26,16 +26,21 @@
 #include "config.h"
 #include "WebView.h"
 
+#include "APIContentWorld.h"
 #include "APINavigation.h"
 #include "APIPageConfiguration.h"
 #include "APIProcessPoolConfiguration.h"
+#include "APIUserStyleSheet.h"
 #include "NavigationClient.h"
 #include "PageLoadStateObserver.h"
 #include "WebInspectorUIProxy.h"
 #include "WebPageProxy.h"
 #include "WebPreferences.h"
 #include "WebProcessPool.h"
+#include "WebUserContentControllerProxy.h"
 #include "WebViewBase.h"
+#include <WebCore/UserStyleSheet.h>
+#include <WebCore/UserStyleSheetTypes.h>
 #include <wtf/FastMalloc.h>
 #include <wtf/RefPtr.h>
 #include <wtf/RunLoop.h>
@@ -57,11 +62,25 @@ BWebView::BWebView(BWindow* myWindow)
     RefPtr<WebPreferences> prefs = WebPreferences::create(String(), "WebKit2."_s, "WebKit2."_s);
     prefs->setDeveloperExtrasEnabled(true);
     prefs->setAcceleratedCompositingEnabled(false);
+    // Include links in the tab focus chain not just form controls.
+    prefs->setTabsToLinks(true);
     config->setPreferences(std::move(prefs));
 
     RefPtr<API::ProcessPoolConfiguration> apiConfiguration = API::ProcessPoolConfiguration::create();
     RefPtr<WebProcessPool> processPool = WebProcessPool::create(*apiConfiguration.get());
     config->setProcessPool(std::move(processPool));
+
+    // Force a visible focus ring on keyboard-focused elements even when the
+    // page's CSS uses `outline: none` on :focus.
+    WebCore::UserStyleSheet focusSheet {
+        ":focus-visible { outline: 2px solid Highlight !important; outline-offset: 1px !important; }"_s,
+        URL { }, { }, { },
+        WebCore::UserContentInjectedFrames::InjectInAllFrames,
+        WebCore::UserContentMatchParentFrame::Never,
+        WebCore::UserStyleLevel::User
+    };
+    config->userContentController().addUserStyleSheet(
+        API::UserStyleSheet::create(WTF::move(focusSheet), API::ContentWorld::pageContentWorldSingleton()).get());
 
     fWebViewBase = WebViewBase::create("Webkit", BRect(0, 0, 0, 0), myWindow, *config.get());
 

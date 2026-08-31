@@ -39,7 +39,10 @@
 #include "WebViewBase.h"
 
 #include <WebCore/Cursor.h>
+#include <WebCore/FocusDirection.h>
 #include "WebCore/Region.h"
+
+#include <InterfaceDefs.h>
 
 #include <Entry.h>
 #include <FilePanel.h>
@@ -251,6 +254,32 @@ IntPoint PageClientImpl::rootViewToScreen(const IntPoint& point)
 void PageClientImpl::doneWithKeyEvent(const NativeWebKeyboardEvent& event, bool wasEventHandled)
 {
     notImplemented();
+}
+
+// User tabbed out of the last/first focusable element; hand focus to native browser window
+void PageClientImpl::takeFocus(WebCore::FocusDirection direction)
+{
+    if (!fWebView.LockLooper())
+        return;
+
+    BWindow* window = fWebView.Window();
+    if (!window) {
+        fWebView.UnlockLooper();
+        return;
+    }
+
+    BMessage nav(B_KEY_DOWN);
+    int32 modifiers = B_OPTION_KEY;
+    if (direction == WebCore::FocusDirection::Backward)
+        modifiers |= B_SHIFT_KEY;
+    nav.AddInt32("modifiers", modifiers);
+    const char tab[2] = { B_TAB, 0 };
+    nav.AddString("bytes", tab);
+    nav.AddInt8("byte", B_TAB);
+
+    fWebView.UnlockLooper();
+    // BWindow now takes over focus navigation between native widgets (address bar, buttons, etc).
+    window->PostMessage(&nav);
 }
 
 RefPtr<WebPopupMenuProxy> PageClientImpl::createPopupMenuProxy(WebPageProxy& page)

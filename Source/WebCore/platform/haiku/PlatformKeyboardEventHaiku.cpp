@@ -665,10 +665,12 @@ PlatformKeyboardEvent::PlatformKeyboardEvent(const BMessage* message)
     int32 modifiers = message->FindInt32("modifiers");
     if (modifiers & B_SHIFT_KEY)
         m_modifiers.add(PlatformEvent::Modifier::ShiftKey);
+    // Haiku COMMAND is the shortcut modifier (Cmd+C, etc.); map it to Alt to
+    // match WebEventFactory / WebEditorClient which use AltKey for shortcuts.
     if (modifiers & B_COMMAND_KEY)
-        m_modifiers.add(PlatformEvent::Modifier::ControlKey);
-    if (modifiers & B_CONTROL_KEY)
         m_modifiers.add(PlatformEvent::Modifier::AltKey);
+    if (modifiers & B_CONTROL_KEY)
+        m_modifiers.add(PlatformEvent::Modifier::ControlKey);
     if (modifiers & B_OPTION_KEY)
         m_modifiers.add(PlatformEvent::Modifier::MetaKey);
 }
@@ -699,9 +701,9 @@ OptionSet<WebCore::PlatformEvent::Modifier> PlatformKeyboardEvent::currentStateO
     if (nativeModifiers & B_SHIFT_KEY)
         modifiers.add(PlatformEvent::Modifier::ShiftKey);
     if (nativeModifiers & B_COMMAND_KEY)
-        modifiers.add(PlatformEvent::Modifier::ControlKey);
-    if (nativeModifiers & B_CONTROL_KEY)
         modifiers.add(PlatformEvent::Modifier::AltKey);
+    if (nativeModifiers & B_CONTROL_KEY)
+        modifiers.add(PlatformEvent::Modifier::ControlKey);
     if (nativeModifiers & B_OPTION_KEY)
         modifiers.add(PlatformEvent::Modifier::MetaKey);
 

@@ -35,7 +35,6 @@
 #include <AppDefs.h>
 #include <InterfaceDefs.h>
 #include <Message.h>
-#include <UnicodeChar.h>
 #include <View.h>
 
 namespace WebKit {
@@ -167,10 +166,9 @@ WebKeyboardEventInit WebEventFactory::createWebKeyboardEvent(const BMessage* mes
     if (messageType == B_KEY_UP || messageType == B_UNMAPPED_KEY_UP) {
         type = WebEventType::KeyUp;
     }  else if (messageType == B_UNMAPPED_KEY_DOWN || messageType == B_KEY_DOWN) {
-        // Determine if the key produces a printable character using the full
-        // UTF-8 sequence from the message.
-        bool isPrintable = !BUnicodeChar::IsControl(BUnicodeChar::FromUTF8(bytes));
-        type = isPrintable ? WebEventType::Char : WebEventType::RawKeyDown;
+        // Send a single KeyDown; WebKit's disambiguateKeyDownEvent() will split
+        // it into RawKeyDown + Char.
+        type = WebEventType::KeyDown;
     } else {
         WTF_UNREACHABLE();
     }
