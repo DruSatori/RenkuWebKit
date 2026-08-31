@@ -440,6 +440,13 @@ void DrawingAreaCoordinatedGraphics::resumePainting()
 
 void DrawingAreaCoordinatedGraphics::enterAcceleratedCompositingMode(GraphicsLayer* graphicsLayer)
 {
+    // Stay on the software UpdateInfo path when accelerated compositing is disabled (e.g. Haiku, no GL),
+    // else promoted layers (cross-origin iframes) end up owned by a compositor that never paints.
+    if (!m_webPage->corePage()->settings().acceleratedCompositingEnabled()) {
+        UNUSED_PARAM(graphicsLayer);
+        return;
+    }
+
     m_exitCompositingTimer.stop();
     m_wantsToExitAcceleratedCompositingMode = false;
 
