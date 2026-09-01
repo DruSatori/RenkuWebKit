@@ -38,10 +38,49 @@
 
 namespace WebKit {
 using namespace WebCore;
+
 WebContextMenuProxyHaiku::WebContextMenuProxyHaiku(WebViewBase& view, WebPageProxy& page, FrameInfoData&& frameInfo, ContextMenuContextData&& context, const UserData& userData)
     : WebContextMenuProxy(page, WTF::move(frameInfo), WTF::move(context), userData)
     , m_view(view)
 {
+}
+
+// Appends itemData (and, for submenus, its children) to menu
+static void appendItemToMenu(BMenu* menu, const WebContextMenuItemData& itemData, HashMap<BMenuItem*, const WebContextMenuItemData*>& menuItemToData)
+{
+    switch (itemData.type()) {
+    case ContextMenuItemType::Separator:
+        // Don't add consecutive separators or a separator at the start
+        if (menu->CountItems() > 0 && !dynamic_cast<BSeparatorItem*>(menu->ItemAt(menu->CountItems() - 1)))
+            menu->AddSeparatorItem();
+        break;
+    case ContextMenuItemType::Submenu: {
+        BMenu* submenu = new BMenu(itemData.title().utf8().data());
+        for (const auto& childData : itemData.submenu())
+            appendItemToMenu(submenu, childData, menuItemToData);
+        if (submenu->CountItems() == 0) {
+            delete submenu;
+            break;
+        }
+        BMenuItem* menuItem = new BMenuItem(submenu);
+        menuItem->SetEnabled(itemData.enabled());
+        menu->AddItem(menuItem);
+        break;
+    }
+    case ContextMenuItemType::Action:
+    case ContextMenuItemType::CheckableAction: {
+        // Skip platform-specific items not supported on Haiku (ShareMenu)
+        if (itemData.action() == ContextMenuAction::ContextMenuItemTagShareMenu)
+            break;
+        BMenuItem* menuItem = new BMenuItem(itemData.title().utf8().data(), nullptr);
+        menuItem->SetEnabled(itemData.enabled());
+        if (itemData.type() == ContextMenuItemType::CheckableAction)
+            menuItem->SetMarked(itemData.checked());
+        menu->AddItem(menuItem);
+        menuItemToData.set(menuItem, &itemData);
+        break;
+    }
+    }
 }
 
 void WebContextMenuProxyHaiku::showContextMenuWithItems(Vector<Ref<WebContextMenuItem>>&& items)
@@ -50,38 +89,10 @@ void WebContextMenuProxyHaiku::showContextMenuWithItems(Vector<Ref<WebContextMen
         return;
 
     BPopUpMenu* menu = new BPopUpMenu("contextmenu", false, false);
-    // Map BMenuItem pointers to their indices in the items vector, since separators
-    // and filtered items cause menu item positions to differ from the vector indices.
-    HashMap<BMenuItem*, size_t> menuItemToIndex;
+    HashMap<BMenuItem*, const WebContextMenuItemData*> menuItemToData;
 
-    for (size_t i = 0; i < items.size(); ++i) {
-        const auto& item = items[i];
-        switch (item->data().type()) {
-            case ContextMenuItemType::Separator:
-                // Don't add consecutive separators or a separator at the start
-                if (menu->CountItems() > 0 && !dynamic_cast<BSeparatorItem*>(menu->ItemAt(menu->CountItems() - 1)))
-                    menu->AddSeparatorItem();
-                break;
-            case ContextMenuItemType::Submenu: {
-                // TODO: Implement submenu support
-                break;
-            }
-            case ContextMenuItemType::Action:
-            case ContextMenuItemType::CheckableAction: {
-                // Skip platform-specific items not supported on Haiku (ShareMenu)
-                if (item->data().action() == ContextMenuAction::ContextMenuItemTagShareMenu)
-                    break;
-                BMenuItem* menuItem = new BMenuItem(
-                    item->data().title().utf8().data(), nullptr);
-                menuItem->SetEnabled(item->data().enabled());
-                if (item->data().type() == ContextMenuItemType::CheckableAction)
-                    menuItem->SetMarked(item->data().checked());
-                menu->AddItem(menuItem);
-                menuItemToIndex.set(menuItem, i);
-                break;
-            }
-        }
-    }
+    for (const auto& item : items)
+        appendItemToMenu(menu, item->data(), menuItemToData);
 
     // If no menu items were added, clean up and return
     if (menu->CountItems() == 0) {
@@ -99,9 +110,9 @@ void WebContextMenuProxyHaiku::showContextMenuWithItems(Vector<Ref<WebContextMen
     BMenuItem* selected = menu->Go(location);
     if (selected) {
         // Find the corresponding WebContextMenuItem and notify WebKit
-        auto it = menuItemToIndex.find(selected);
-        if (it != menuItemToIndex.end())
-            page()->contextMenuItemSelected(items[it->value]->data(), frameInfo());
+        auto it = menuItemToData.find(selected);
+        if (it != menuItemToData.end())
+            page()->contextMenuItemSelected(*it->value, frameInfo());
     }
 
     delete menu;
