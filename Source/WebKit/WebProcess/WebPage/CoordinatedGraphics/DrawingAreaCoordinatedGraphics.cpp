@@ -47,8 +47,10 @@
 #include <WebCore/ShareableBitmap.h>
 #include <wtf/SetForScope.h>
 
-#if PLATFORM(PLAYSTATION) || PLATFORM(HAIKU)
+#if PLATFORM(PLAYSTATION)
 #include "LayerTreeHostPlayStation.h"
+#elif PLATFORM(HAIKU)
+#include "LayerTreeHostHaiku.h"
 #endif
 
 #if USE(GLIB_EVENT_LOOP)
@@ -440,8 +442,10 @@ void DrawingAreaCoordinatedGraphics::resumePainting()
 
 void DrawingAreaCoordinatedGraphics::enterAcceleratedCompositingMode(GraphicsLayer* graphicsLayer)
 {
-    // Stay on the software UpdateInfo path when accelerated compositing is disabled (e.g. Haiku, no GL),
-    // else promoted layers (cross-origin iframes) end up owned by a compositor that never paints.
+    // Respect Settings::acceleratedCompositingEnabled() — without this, promoted layers
+    // (e.g. cross-origin iframes) are handed to a compositor that never paints when
+    // accelerated compositing is disabled at the port level. Matches the pattern in
+    // DrawingAreaCoordinatedGraphicsGlib.cpp and DrawingAreaWC.cpp
     if (!m_webPage->corePage()->settings().acceleratedCompositingEnabled()) {
         UNUSED_PARAM(graphicsLayer);
         return;
