@@ -30,14 +30,86 @@
 #include "WebContextMenuItemData.h"
 #include "WebViewBase.h"
 
+#include <Handler.h>
+#include <Looper.h>
 #include <Menu.h>
 #include <MenuItem.h>
+#include <Message.h>
+#include <Messenger.h>
 #include <PopUpMenu.h>
+#include <SeparatorItem.h>
+#include <Window.h>
+
+#include <wtf/MainThread.h>
 
 #if ENABLE(CONTEXT_MENUS)
 
 namespace WebKit {
 using namespace WebCore;
+
+namespace {
+
+constexpr uint32 kMsgContextMenuItemSelected = 'CtMs';
+constexpr uint32 kMsgContextMenuTrackingDone = 'CtMd';
+constexpr const char* kFieldItemDataPointer = "item_data";
+
+// Notifies a target handler when the menu's tracking ends (selection or
+// dismissal). Ordering vs. BMenuItem::Invoke()'s message is NOT guaranteed by
+// BeAPI — see handleItemSelected()/handleTrackingDone() for why that's safe.
+class ContextPopUpMenu : public BPopUpMenu {
+public:
+    explicit ContextPopUpMenu(const BMessenger& doneMessenger)
+        : BPopUpMenu("contextmenu", false, false)
+        , m_doneMessenger(doneMessenger)
+    {
+        // Let the menu delete itself when async tracking ends.
+        SetAsyncAutoDestruct(true);
+    }
+
+    void DetachedFromWindow() override
+    {
+        BMessage done(kMsgContextMenuTrackingDone);
+        m_doneMessenger.SendMessage(&done);
+        BPopUpMenu::DetachedFromWindow();
+    }
+
+private:
+    BMessenger m_doneMessenger;
+};
+
+} // namespace
+
+class WebContextMenuProxyHaiku::MenuHandler final : public BHandler {
+public:
+    explicit MenuHandler(WebContextMenuProxyHaiku& owner)
+        : BHandler("WebContextMenuHandler")
+        , m_owner(owner)
+    {
+    }
+
+    void MessageReceived(BMessage* message) override
+    {
+        switch (message->what) {
+        case kMsgContextMenuItemSelected: {
+            void* ptr = nullptr;
+            if (message->FindPointer(kFieldItemDataPointer, &ptr) == B_OK && ptr)
+                m_owner.handleItemSelected(*static_cast<const WebContextMenuItemData*>(ptr));
+            break;
+        }
+        case kMsgContextMenuTrackingDone:
+            // Defer teardown so we don't destroy this handler from inside its
+            // own MessageReceived callback.
+            m_owner.handleTrackingDone();
+            break;
+        default:
+            BHandler::MessageReceived(message);
+            break;
+        }
+    }
+
+private:
+    WebContextMenuProxyHaiku& m_owner;
+};
 
 WebContextMenuProxyHaiku::WebContextMenuProxyHaiku(WebViewBase& view, WebPageProxy& page, FrameInfoData&& frameInfo, ContextMenuContextData&& context, const UserData& userData)
     : WebContextMenuProxy(page, WTF::move(frameInfo), WTF::move(context), userData)
@@ -45,8 +117,12 @@ WebContextMenuProxyHaiku::WebContextMenuProxyHaiku(WebViewBase& view, WebPagePro
 {
 }
 
-// Appends itemData (and, for submenus, its children) to menu
-static void appendItemToMenu(BMenu* menu, const WebContextMenuItemData& itemData, HashMap<BMenuItem*, const WebContextMenuItemData*>& menuItemToData)
+WebContextMenuProxyHaiku::~WebContextMenuProxyHaiku() = default;
+
+// Recursively append itemData to menu, wiring each leaf item's BMessage to
+// carry a pointer to its WebContextMenuItemData and setting target to handler
+// so BMenuItem::Invoke() delivers the message.
+static void appendItemToMenu(BMenu* menu, const WebContextMenuItemData& itemData, BHandler* target)
 {
     switch (itemData.type()) {
     case ContextMenuItemType::Separator:
@@ -57,7 +133,7 @@ static void appendItemToMenu(BMenu* menu, const WebContextMenuItemData& itemData
     case ContextMenuItemType::Submenu: {
         BMenu* submenu = new BMenu(itemData.title().utf8().data());
         for (const auto& childData : itemData.submenu())
-            appendItemToMenu(submenu, childData, menuItemToData);
+            appendItemToMenu(submenu, childData, target);
         if (submenu->CountItems() == 0) {
             delete submenu;
             break;
@@ -72,12 +148,14 @@ static void appendItemToMenu(BMenu* menu, const WebContextMenuItemData& itemData
         // Skip platform-specific items not supported on Haiku (ShareMenu)
         if (itemData.action() == ContextMenuAction::ContextMenuItemTagShareMenu)
             break;
-        BMenuItem* menuItem = new BMenuItem(itemData.title().utf8().data(), nullptr);
+        BMessage* itemDataMessage = new BMessage(kMsgContextMenuItemSelected);
+        itemDataMessage->AddPointer(kFieldItemDataPointer, &itemData);
+        BMenuItem* menuItem = new BMenuItem(itemData.title().utf8().data(), itemDataMessage);
         menuItem->SetEnabled(itemData.enabled());
         if (itemData.type() == ContextMenuItemType::CheckableAction)
             menuItem->SetMarked(itemData.checked());
+        menuItem->SetTarget(target);
         menu->AddItem(menuItem);
-        menuItemToData.set(menuItem, &itemData);
         break;
     }
     }
@@ -88,15 +166,43 @@ void WebContextMenuProxyHaiku::showContextMenuWithItems(Vector<Ref<WebContextMen
     if (items.isEmpty())
         return;
 
-    BPopUpMenu* menu = new BPopUpMenu("contextmenu", false, false);
-    HashMap<BMenuItem*, const WebContextMenuItemData*> menuItemToData;
+    // Move into member: the per-item WebContextMenuItemData pointers stashed in
+    // BMessages must stay valid until the async selection/dismissal arrives.
+    m_items = std::move(items);
 
-    for (const auto& item : items)
-        appendItemToMenu(menu, item->data(), menuItemToData);
+    // Attach a BHandler to the WebView's window looper so BMenuItem::Invoke()
+    // can deliver its message to us. AddHandler requires the looper lock.
+    BWindow* window = nullptr;
+    if (m_view.LockLooper()) {
+        window = m_view.Window();
+        if (window) {
+            m_handler = std::make_unique<MenuHandler>(*this);
+            window->AddHandler(m_handler.get());
+        }
+        m_view.UnlockLooper();
+    }
 
-    // If no menu items were added, clean up and return
+    if (!window || !m_handler) {
+        m_items.clear();
+        return;
+    }
+
+    BMessenger handlerMessenger(m_handler.get(), window);
+    ContextPopUpMenu* menu = new ContextPopUpMenu(handlerMessenger);
+
+    for (const auto& item : m_items)
+        appendItemToMenu(menu, item->data(), m_handler.get());
+
     if (menu->CountItems() == 0) {
+        // Everything filtered out; tear down synchronously without going async.
         delete menu;
+        if (m_view.LockLooper()) {
+            if (m_handler->Looper())
+                window->RemoveHandler(m_handler.get());
+            m_view.UnlockLooper();
+        }
+        m_handler.reset();
+        m_items.clear();
         return;
     }
 
@@ -107,15 +213,50 @@ void WebContextMenuProxyHaiku::showContextMenuWithItems(Vector<Ref<WebContextMen
         m_view.UnlockLooper();
     }
 
-    BMenuItem* selected = menu->Go(location);
-    if (selected) {
-        // Find the corresponding WebContextMenuItem and notify WebKit
-        auto it = menuItemToData.find(selected);
-        if (it != menuItemToData.end())
-            page()->contextMenuItemSelected(*it->value, frameInfo());
-    }
+    // Keep the proxy alive across async tracking. Cleared in finalCleanup().
+    m_selfDuringMenu = this;
 
-    delete menu;
+    // async=true: Go() returns immediately. autoInvoke=true is required for the
+    // item's message to post — without it nothing is delivered; menu self-destructs via SetAsyncAutoDestruct(true).
+    menu->Go(location, /*autoInvoke*/ true, /*keepOpen*/ false, /*async*/ true);
+}
+
+void WebContextMenuProxyHaiku::handleItemSelected(const WebContextMenuItemData& itemData)
+{
+    // Runs on the BWindow thread; WebKit API needs the main thread, hence the hop.
+    // itemData is copied by value since m_items may be cleared before this runs.
+    RefPtr<WebContextMenuProxyHaiku> protectedThis = this;
+    WebContextMenuItemData dataCopy = itemData;
+    callOnMainRunLoop([protectedThis, dataCopy = std::move(dataCopy)]() {
+        if (auto* proxyPage = protectedThis->page())
+            proxyPage->contextMenuItemSelected(dataCopy, protectedThis->frameInfo());
+    });
+}
+
+void WebContextMenuProxyHaiku::handleTrackingDone()
+{
+    // Runs on the BWindow thread; can't destroy the handler from its own call
+    // stack, so defer to the main thread — any prior item-selected dispatch runs first.
+    RefPtr<WebContextMenuProxyHaiku> protectedThis = this;
+    callOnMainRunLoop([protectedThis]() {
+        protectedThis->finalCleanup();
+    });
+}
+
+void WebContextMenuProxyHaiku::finalCleanup()
+{
+    // On the WebKit main thread. Detach the handler from the WebView's window
+    // looper (requires locking that looper), then drop the self-ref.
+    if (m_handler) {
+        BLooper* looper = m_handler->Looper();
+        if (looper && looper->Lock()) {
+            looper->RemoveHandler(m_handler.get());
+            looper->Unlock();
+        }
+        m_handler.reset();
+    }
+    m_items.clear();
+    m_selfDuringMenu = nullptr; // may drop last ref -> `this` destroyed
 }
 
 } // namespace WebKit

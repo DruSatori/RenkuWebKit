@@ -27,19 +27,42 @@
 #include "WebContextMenuProxy.h"
 #if ENABLE(CONTEXT_MENUS)
 
+#include "WebContextMenuItem.h"
 #include "WebViewBase.h"
+#include <memory>
+#include <wtf/Vector.h>
 
 namespace WebKit {
+
+class WebContextMenuItemData;
+
 class WebContextMenuProxyHaiku final : public WebContextMenuProxy {
 public:
     static auto create(WebViewBase& view, WebPageProxy& page, FrameInfoData&& frameInfo, ContextMenuContextData&& context, const UserData& userData)
     {
         return adoptRef(*new WebContextMenuProxyHaiku(view, page, WTF::move(frameInfo), WTF::move(context), userData));
     }
+    ~WebContextMenuProxyHaiku();
+
 private:
     WebContextMenuProxyHaiku(WebViewBase&, WebPageProxy&, FrameInfoData&&, ContextMenuContextData&&, const UserData&);
     void showContextMenuWithItems(Vector<Ref<WebContextMenuItem>>&&) override;
+
+    class MenuHandler;
+    friend class MenuHandler;
+
+    // Called on the WebView's BWindow thread by MenuHandler::MessageReceived.
+    void handleItemSelected(const WebContextMenuItemData&);
+    void handleTrackingDone();
+    // Runs on the WebKit main thread; safe to detach and destroy the handler.
+    void finalCleanup();
+
     WebViewBase& m_view;
+    // Items outlive the async menu — each BMenuItem's BMessage holds a raw pointer into one.
+    Vector<Ref<WebContextMenuItem>> m_items;
+    std::unique_ptr<MenuHandler> m_handler;
+    // Keeps the proxy alive during async tracking; cleared in finalCleanup() when the menu closes.
+    RefPtr<WebContextMenuProxyHaiku> m_selfDuringMenu;
 };
 } // namespace WebKit
 #endif // ENABLE(CONTEXT_MENUS)
