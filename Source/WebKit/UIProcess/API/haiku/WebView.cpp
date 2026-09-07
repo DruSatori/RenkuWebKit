@@ -26,6 +26,8 @@
 #include "config.h"
 #include "WebView.h"
 
+#include <cmath>
+
 #include "APIContentWorld.h"
 #include "APINavigation.h"
 #include "APIPageConfiguration.h"
@@ -184,6 +186,51 @@ void BWebView::toggleInspector()
 void BWebView::setInspectorHost(BView* host)
 {
     fWebViewBase->setInspectorHostView(host);
+}
+
+// UI zoom bounds are ours to define — WebPageProxy::min/maxPageZoomFactor()
+// bound plugin-specific zoom (PDF etc.), not general page zoom.
+static const double kZoomStep = std::pow(2.0, 0.25);
+static constexpr double kMinZoom = 0.5;
+static constexpr double kMaxZoom = 3.0;
+
+static double clampZoom(double z)
+{
+    if (z < kMinZoom)
+        return kMinZoom;
+    if (z > kMaxZoom)
+        return kMaxZoom;
+    return z;
+}
+
+void BWebView::zoomIn()
+{
+    if (!fWebViewBase)
+        return;
+    auto* page = fWebViewBase->page();
+    if (!page)
+        return;
+    page->setPageZoomFactor(clampZoom(page->pageZoomFactor() * kZoomStep));
+}
+
+void BWebView::zoomOut()
+{
+    if (!fWebViewBase)
+        return;
+    auto* page = fWebViewBase->page();
+    if (!page)
+        return;
+    page->setPageZoomFactor(clampZoom(page->pageZoomFactor() / kZoomStep));
+}
+
+void BWebView::resetZoom()
+{
+    if (!fWebViewBase)
+        return;
+    auto* page = fWebViewBase->page();
+    if (!page)
+        return;
+    page->setPageZoomFactor(1.0);
 }
 
 void BWebView::detach()

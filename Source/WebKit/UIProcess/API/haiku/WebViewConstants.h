@@ -33,5 +33,6 @@ enum {
     URL_LOAD_HANDLE = 'urlh',
     READY_TO_PAINT = 'retp',
     INSPECTOR_PANE_SHOW = 'ipsh',
-    INSPECTOR_PANE_HIDE = 'ipnh'
+    INSPECTOR_PANE_HIDE = 'ipnh',
+    ZOOM_REQUESTED = 'zmrq'
 };

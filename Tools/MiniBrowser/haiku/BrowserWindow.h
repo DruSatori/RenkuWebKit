@@ -33,9 +33,9 @@ enum {
 	GOTO_URL = 'goul',
 	RELOAD = 'reld',
 
-	TEXT_SIZE_INCREASE = 'tsin',
-	TEXT_SIZE_DECREASE = 'tsdc',
-	TEXT_SIZE_RESET = 'tsrs',
+	ZOOM_IN = 'zmin',
+	ZOOM_OUT = 'zmot',
+	ZOOM_RESET = 'zmrs',
 
 	NEW_WINDOW = 'nwnd',
 	WINDOW_OPENED = 'wndo',

@@ -60,6 +60,9 @@ public:
     const char* title();
     void toggleInspector();
     void setInspectorHost(BView*);
+    void zoomIn();
+    void zoomOut();
+    void resetZoom();
     void shutdown();
 
 private:

@@ -85,10 +85,10 @@ BrowserWindow::BrowserWindow()
 	quitItem->SetTarget(be_app);
 	m_menuBar->AddItem(menu);
 
-	menu = new BMenu("Text");
-	menu->AddItem(new BMenuItem("Increase size", new BMessage(TEXT_SIZE_INCREASE), '+'));
-	menu->AddItem(new BMenuItem("Decrease size", new BMessage(TEXT_SIZE_DECREASE), '-'));
-	menu->AddItem(new BMenuItem("Reset size", new BMessage(TEXT_SIZE_RESET), '0'));
+	menu = new BMenu("Zoom");
+	menu->AddItem(new BMenuItem("Zoom in", new BMessage(ZOOM_IN), '+'));
+	menu->AddItem(new BMenuItem("Zoom out", new BMessage(ZOOM_OUT), '-'));
+	menu->AddItem(new BMenuItem("Actual size", new BMessage(ZOOM_RESET), '0'));
 	m_menuBar->AddItem(menu);
 
 
@@ -498,6 +498,46 @@ void BrowserWindow::MessageReceived(BMessage* message)
             BWebView* webView = ActiveWebView();
             if (webView)
                 webView->toggleInspector();
+            break;
+        }
+
+        case ZOOM_IN:
+        {
+            BWebView* webView = ActiveWebView();
+            if (webView)
+                webView->zoomIn();
+            break;
+        }
+
+        case ZOOM_OUT:
+        {
+            BWebView* webView = ActiveWebView();
+            if (webView)
+                webView->zoomOut();
+            break;
+        }
+
+        case ZOOM_RESET:
+        {
+            BWebView* webView = ActiveWebView();
+            if (webView)
+                webView->resetZoom();
+            break;
+        }
+
+        case ZOOM_REQUESTED:
+        {
+            float deltaY = 0.0f;
+            if (message->FindFloat("delta_y", &deltaY) != B_OK || deltaY == 0.0f)
+                break;
+            BWebView* webView = ActiveWebView();
+            if (!webView)
+                break;
+            // Mouse wheel: positive delta_y = scroll down = zoom out.
+            if (deltaY < 0)
+                webView->zoomIn();
+            else
+                webView->zoomOut();
             break;
         }
 

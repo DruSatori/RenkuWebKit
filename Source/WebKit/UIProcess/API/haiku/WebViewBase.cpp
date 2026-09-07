@@ -38,6 +38,7 @@
 #include "WebPageGroup.h"
 #include "WebPageProxy.h"
 #include "WebProcessPool.h"
+#include "WebViewConstants.h"
 #include <WebCore/ActivityState.h>
 #include "WebCore/IntRect.h"
 #include "WebCore/Region.h"
@@ -102,7 +103,20 @@ void WebViewBase::MessageReceived(BMessage* message)
     switch (message->what)
     {
         case B_MOUSE_WHEEL_CHANGED: {
-            // current cursor location so hit-testing targets the element under the pointer 
+            // Cmd+wheel is a zoom gesture, not scroll — swallow it. B_MOUSE_WHEEL_CHANGED
+            // doesn't populate "modifiers" on Haiku, so read current modifier state instead.
+            float deltaY = 0.0f;
+            message->FindFloat("be:wheel_delta_y", &deltaY);
+            if ((::modifiers() & B_COMMAND_KEY) && deltaY != 0.0f) {
+                if (BWindow* window = Window()) {
+                    BMessage zoom(ZOOM_REQUESTED);
+                    zoom.AddFloat("delta_y", deltaY);
+                    window->PostMessage(&zoom);
+                }
+                break;
+            }
+
+            // current cursor location so hit-testing targets the element under the pointer
             BPoint where;
             uint32 buttons;
             GetMouse(&where, &buttons, false);
