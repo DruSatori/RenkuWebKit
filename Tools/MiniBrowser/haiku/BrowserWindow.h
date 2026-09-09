@@ -5,6 +5,7 @@
 #ifndef BrowserWindow_H
 #define BrowserWindow_H
 
+#include <Rect.h>
 #include <Window.h>
 #include <View.h>
 #include <Button.h>
@@ -17,6 +18,8 @@ class BButton;
 class BCheckBox;
 class BLayoutItem;
 class BMenuBar;
+class BMenuItem;
+class BSeparatorView;
 class BSplitView;
 class BStatusBar;
 class BStringView;
@@ -44,6 +47,8 @@ enum {
 	NEW_TAB = 'ntab',
 	CLOSE_TAB = 'ctab',
 	TAB_CHANGED = 'tchg',
+
+	TOGGLE_FULLSCREEN = 'tgfs',
 };
 
 class BrowserTabView : public BTabView {
@@ -60,11 +65,17 @@ public:
 	bool QuitRequested() override;
 	void FrameResized(float width, float height) override;
 	void MessageReceived(BMessage*);
+	void DispatchMessage(BMessage* message, BHandler* target) override;
 	void Construct(BWebView*);
 	void AddTab(BWebView*);
 	void CloseTab(int32 index);
 	BWebView* ActiveWebView();
 	int32 TabIndexForWebView(BWebView*);
+
+	void ToggleFullscreen();
+	void EnterFullscreen();
+	void ExitFullscreen();
+	bool IsFullscreen() const { return fIsFullscreen; }
 
 private:
 	void SetStatus(const char*);
@@ -73,6 +84,8 @@ private:
 	void ChangeTitle(const char* title);
 	void UpdateUIForActiveTab();
 	void UpdateTabWidths();
+	void _ShowChrome(bool show);
+    void _SetViewVisible(BView* view, bool show);
 
 	std::vector<BWebView*> fWebViews;
 	BrowserTabView* fTabView;
@@ -91,6 +104,17 @@ private:
 	BTextControl* m_url;
 	BStringView* m_statusText;
 	BStatusBar* m_loadingProgressBar;
+
+	// Chrome containers whose visibility is toggled in fullscreen.
+	BView* fNavBar { nullptr };
+	BSeparatorView* fSeparator { nullptr };
+	BView* fStatusBar { nullptr };
+
+	BMenuItem* fFullscreenItem { nullptr };
+	BRect fNonFullscreenFrame;
+	uint32 fNonFullscreenFlags { 0 };
+	window_look fNonFullscreenLook { B_DOCUMENT_WINDOW_LOOK };
+	bool fIsFullscreen { false };
 };
 
 

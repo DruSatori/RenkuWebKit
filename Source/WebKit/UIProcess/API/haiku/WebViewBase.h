@@ -42,6 +42,11 @@ class IntRect;
 
 namespace WebKit {
 
+// Posted to the containing BWindow when web content requests HTML5 fullscreen ;
+// the embedder is responsible for the actual window transition.
+static constexpr uint32 kMsgWebViewEnterFullScreen = 'wFSe';
+static constexpr uint32 kMsgWebViewExitFullScreen  = 'wFSx';
+
 class PageClientImpl;
 class WebPageProxy;
 

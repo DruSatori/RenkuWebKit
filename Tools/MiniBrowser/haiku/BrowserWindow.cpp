@@ -11,12 +11,15 @@
 #include <CardLayout.h>
 #include <Entry.h>
 #include <GridLayoutBuilder.h>
+#include <GridView.h>
 #include <GroupLayout.h>
 #include <GroupLayoutBuilder.h>
+#include <InterfaceDefs.h>
 #include <MenuBar.h>
 #include <MenuItem.h>
 #include <Path.h>
 #include <GroupView.h>
+#include <Screen.h>
 #include <SeparatorView.h>
 #include <SpaceLayoutItem.h>
 #include <SplitView.h>
@@ -80,6 +83,10 @@ BrowserWindow::BrowserWindow()
 	menu->AddItem(new BMenuItem("Inspect page", new BMessage(OPEN_INSPECTOR), 'I'));
 	menu->AddItem(new BMenuItem("Save page", new BMessage(SAVE_PAGE), 'S'));
 	menu->AddSeparatorItem();
+	fFullscreenItem = new BMenuItem("Full screen",
+		new BMessage(TOGGLE_FULLSCREEN), B_RETURN, B_COMMAND_KEY | B_SHIFT_KEY);
+	menu->AddItem(fFullscreenItem);
+	menu->AddSeparatorItem();
 	BMenuItem* quitItem = new BMenuItem("Quit", new BMessage(B_QUIT_REQUESTED), 'Q');
 	menu->AddItem(quitItem);
 	quitItem->SetTarget(be_app);
@@ -120,6 +127,9 @@ BrowserWindow::BrowserWindow()
 	m_loadingProgressBar->SetBarHeight(12);
 
 	m_url->MakeFocus(true);
+
+	fNonFullscreenLook = Look();
+	fNonFullscreenFlags = Flags();
 }
 
 BrowserWindow::~BrowserWindow()
@@ -242,24 +252,34 @@ void BrowserWindow::Construct(BWebView* webView)
         
 	const float kInsetSpacing = 5;
 	const float kElementSpacing = 7;
+
+	// Wrap nav bar in a BGridView so we can Hide()/Show() it in fullscreen.
+	BGridView* navBar = new BGridView(kElementSpacing, kElementSpacing);
+	BGridLayoutBuilder(navBar->GridLayout())
+		.Add(m_BackButton, 0, 0)
+		.Add(m_ForwardButton, 1, 0)
+		.Add(m_StopButton, 2, 0)
+		.Add(m_url, 3, 0)
+		.Add(m_goButton, 4, 0)
+		.SetInsets(kInsetSpacing, kInsetSpacing, kInsetSpacing, kInsetSpacing);
+	fNavBar = navBar;
+
+	fSeparator = new BSeparatorView(B_HORIZONTAL, B_PLAIN_BORDER);
+
+	BGroupView* statusBar = new BGroupView(B_HORIZONTAL, kElementSpacing);
+	BGroupLayoutBuilder(statusBar->GroupLayout())
+		.Add(m_statusText)
+		.Add(m_loadingProgressBar, 0.2)
+		.AddStrut(12 - kElementSpacing)
+		.SetInsets(kInsetSpacing, 0, kInsetSpacing, 0);
+	fStatusBar = statusBar;
+
 	AddChild(BGroupLayoutBuilder(B_VERTICAL)
 		.Add(m_menuBar)
-		.Add(BGridLayoutBuilder(kElementSpacing, kElementSpacing)
-			.Add(m_BackButton, 0, 0)
-			.Add(m_ForwardButton, 1, 0)
-			.Add(m_StopButton, 2, 0)
-			.Add(m_url, 3, 0)
-			.Add(m_goButton, 4, 0)
-			.SetInsets(kInsetSpacing, kInsetSpacing, kInsetSpacing, kInsetSpacing)
-		)
-		.Add(new BSeparatorView(B_HORIZONTAL, B_PLAIN_BORDER))
+		.Add(fNavBar)
+		.Add(fSeparator)
 		.Add(fSplitView)
-		.Add(BGroupLayoutBuilder(B_HORIZONTAL, kElementSpacing)
-			.Add(m_statusText)
-			.Add(m_loadingProgressBar, 0.2)
-			.AddStrut(12 - kElementSpacing)
-			.SetInsets(kInsetSpacing, 0, kInsetSpacing, 0)
-		)
+		.Add(fStatusBar)
 	);
 }
 
@@ -575,6 +595,18 @@ void BrowserWindow::MessageReceived(BMessage* message)
 		    break;
 		}
 
+		case TOGGLE_FULLSCREEN:
+			ToggleFullscreen();
+			break;
+
+		case WebKit::kMsgWebViewEnterFullScreen:
+			EnterFullscreen();
+			break;
+
+		case WebKit::kMsgWebViewExitFullScreen:
+			ExitFullscreen();
+			break;
+
 		case B_SIMPLE_DATA:
 		case B_REFS_RECEIVED:
 		{
@@ -633,4 +665,94 @@ void BrowserWindow::LoadingProgress(double value)
 void BrowserWindow::ChangeTitle(const char* title)
 {
 	SetTitle(title);
+}
+
+void BrowserWindow::DispatchMessage(BMessage* message, BHandler* target)
+{
+	// Function keys share B_FUNCTION_KEY in "bytes" — AddShortcut() can't
+	// distinguish them, so intercept F11 here via the "key" field instead.
+	if (message->what == B_KEY_DOWN) {
+		const char* bytes;
+		int32 key;
+		if (message->FindString("bytes", &bytes) == B_OK
+			&& bytes[0] == B_FUNCTION_KEY
+			&& message->FindInt32("key", &key) == B_OK
+			&& key == B_F11_KEY) {
+			PostMessage(TOGGLE_FULLSCREEN);
+			return;
+		}
+	}
+	BWindow::DispatchMessage(message, target);
+}
+
+void BrowserWindow::_SetViewVisible(BView* view, bool show)
+{
+	if (!view)
+		return;
+
+	if (show) {
+		if (view->IsHidden(view))
+			view->Show();
+	} else {
+		if (!view->IsHidden(view))
+			view->Hide();
+	}
+}
+
+void BrowserWindow::_ShowChrome(bool show)
+{
+	_SetViewVisible(m_menuBar, show);
+	_SetViewVisible(fNavBar, show);
+	_SetViewVisible(fSeparator, show);
+	_SetViewVisible(fStatusBar, show);
+}
+
+void BrowserWindow::EnterFullscreen()
+{
+	if (fIsFullscreen)
+		return;
+
+	fNonFullscreenFrame = Frame();
+	fNonFullscreenLook = Look();
+	fNonFullscreenFlags = Flags();
+
+	SetLook(B_NO_BORDER_WINDOW_LOOK);
+	SetFlags(Flags() | B_NOT_RESIZABLE | B_NOT_MOVABLE);
+
+	BScreen screen(this);
+	BRect screenFrame = screen.Frame();
+	MoveTo(screenFrame.LeftTop());
+	ResizeTo(screenFrame.Width(), screenFrame.Height());
+
+	_ShowChrome(false);
+
+	fIsFullscreen = true;
+	if (fFullscreenItem)
+		fFullscreenItem->SetMarked(true);
+}
+
+void BrowserWindow::ExitFullscreen()
+{
+	if (!fIsFullscreen)
+		return;
+
+	SetLook(fNonFullscreenLook);
+	SetFlags(fNonFullscreenFlags);
+
+	MoveTo(fNonFullscreenFrame.LeftTop());
+	ResizeTo(fNonFullscreenFrame.Width(), fNonFullscreenFrame.Height());
+
+	_ShowChrome(true);
+
+	fIsFullscreen = false;
+	if (fFullscreenItem)
+		fFullscreenItem->SetMarked(false);
+}
+
+void BrowserWindow::ToggleFullscreen()
+{
+	if (fIsFullscreen)
+		ExitFullscreen();
+	else
+		EnterFullscreen();
 }

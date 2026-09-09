@@ -30,6 +30,10 @@
 #include "WebDateTimePicker.h"
 #include "WebPageProxy.h"
 
+#if ENABLE(FULLSCREEN_API)
+#include "WebFullScreenManagerProxy.h"
+#endif
+
 #include <WebCore/IntPoint.h>
 #include <WebCore/IntRect.h>
 
@@ -40,7 +44,11 @@ namespace WebKit {
 class DrawingAreaProxy;
 class WebViewBase;
 
-class PageClientImpl: public PageClient {
+class PageClientImpl: public PageClient
+#if ENABLE(FULLSCREEN_API)
+    , public WebFullScreenManagerProxyClient
+#endif
+{
     WTF_DEPRECATED_MAKE_FAST_ALLOCATED(PageClientImpl);
 public:
     PageClientImpl(WebViewBase&);
@@ -82,7 +90,17 @@ private:
     Ref<WebContextMenuProxy> createContextMenuProxy(WebPageProxy&, FrameInfoData&&, ContextMenuContextData&&, const UserData&) override;
 
 #if ENABLE(FULLSCREEN_API)
+    // PageClient
     WebFullScreenManagerProxyClient& fullScreenManagerProxyClient() override;
+    void setFullScreenClientForTesting(std::unique_ptr<WebFullScreenManagerProxyClient>&&) override;
+
+    // WebFullScreenManagerProxyClient
+    void closeFullScreenManager() override;
+    bool isFullScreen() override;
+    void enterFullScreen(WebCore::FloatSize mediaDimensions, CompletionHandler<void(bool)>&&) override;
+    void exitFullScreen(CompletionHandler<void()>&&) override;
+    void beganEnterFullScreen(const WebCore::IntRect& initialFrame, const WebCore::IntRect& finalFrame, CompletionHandler<void(bool)>&&) override;
+    void beganExitFullScreen(const WebCore::IntRect& initialFrame, const WebCore::IntRect& finalFrame, CompletionHandler<void()>&&) override;
 #endif
 
     RefPtr<WebKit::WebDateTimePicker> createDateTimePicker(WebPageProxy&) override;
@@ -137,6 +155,10 @@ private:
     bool m_isWindowActive { false };
     bool m_isViewFocused { false };
     BView* m_inspectorHostView { nullptr };
+#if ENABLE(FULLSCREEN_API)
+    bool m_isFullScreen { false };
+    std::unique_ptr<WebFullScreenManagerProxyClient> m_fullscreenClientForTesting;
+#endif
 };
 
 }

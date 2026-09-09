@@ -439,7 +439,65 @@ RefPtr<WebDateTimePicker> PageClientImpl::createDateTimePicker(WebPageProxy& pag
 #if ENABLE(FULLSCREEN_API)
 WebFullScreenManagerProxyClient& PageClientImpl::fullScreenManagerProxyClient()
 {
-    //return *this;
+    if (m_fullscreenClientForTesting)
+        return *m_fullscreenClientForTesting;
+
+    return *this;
+}
+
+void PageClientImpl::setFullScreenClientForTesting(std::unique_ptr<WebFullScreenManagerProxyClient>&& client)
+{
+    m_fullscreenClientForTesting = std::move(client);
+}
+
+void PageClientImpl::closeFullScreenManager()
+{
+    notImplemented();
+}
+
+bool PageClientImpl::isFullScreen()
+{
+    return m_isFullScreen;
+}
+
+void PageClientImpl::enterFullScreen(WebCore::FloatSize, CompletionHandler<void(bool)>&& completionHandler)
+{
+    if (m_isFullScreen)
+        return completionHandler(false);
+
+    BWindow* window = fWebView.Window();
+    if (!window)
+        return completionHandler(false);
+
+    m_isFullScreen = true;
+    BMessage message(kMsgWebViewEnterFullScreen);
+    window->PostMessage(&message);
+    completionHandler(true);
+}
+
+void PageClientImpl::exitFullScreen(CompletionHandler<void()>&& completionHandler)
+{
+    if (!m_isFullScreen)
+        return completionHandler();
+
+    BWindow* window = fWebView.Window();
+    if (!window)
+        return completionHandler();
+
+    m_isFullScreen = false;
+    BMessage message(kMsgWebViewExitFullScreen);
+    window->PostMessage(&message);
+    completionHandler();
+}
+
+void PageClientImpl::beganEnterFullScreen(const IntRect& /* initialFrame */, const IntRect& /* finalFrame */, CompletionHandler<void(bool)>&& completionHandler)
+{
+    completionHandler(true);
+}
+
+void PageClientImpl::beganExitFullScreen(const IntRect& /* initialFrame */, const IntRect& /* finalFrame */, CompletionHandler<void()>&& completionHandler)
+{
+    completionHandler();
 }
 #endif
 
