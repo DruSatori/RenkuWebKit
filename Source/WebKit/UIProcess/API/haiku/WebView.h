@@ -36,6 +36,7 @@ class BWindow;
 
 namespace WebKit {
 class PageLoadStateObserver;
+class WebProcessPool;
 class WebViewBase;
 }
 
@@ -66,6 +67,8 @@ public:
     void shutdown();
 
 private:
+    static WebKit::WebProcessPool& sharedProcessPool();
+
     RefPtr<WebKit::WebViewBase> fWebViewBase;
     RefPtr<WebKit::PageLoadStateObserver> fObserver;
     BLooper* fAppLooper;

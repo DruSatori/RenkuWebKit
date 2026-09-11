@@ -35,9 +35,12 @@
 #include "Logging.h"
 #include "PageClientImplHaiku.h"
 #include "PageLoadState.h"
+#include "ProcessTerminationReason.h"
 #include "WebPageGroup.h"
 #include "WebPageProxy.h"
 #include "WebProcessPool.h"
+#include "WebProcessProxy.h"
+#include "WebsiteDataStore.h"
 #include "WebViewConstants.h"
 #include <WebCore/ActivityState.h>
 #include "WebCore/IntRect.h"
@@ -244,18 +247,16 @@ BSize WebViewBase::PreferredSize()
 
 void WebViewBase::close()
 {
-    if (!fPage)
-        return;
+    if (!fPage || fPage->isClosed())
+         return;
 
-    // Kill WebProcesses
-    auto& pool = fPage->legacyMainFrameProcess().processPool();
-    for (auto& process : pool.processes()) {
-        pid_t pid = process->processID();
-        if (pid)
-            kill(pid, SIGKILL);
-    }
-
-	// NetworkProcess is shared — do NOT kill it here
+    // WebPageProxy::close() must run on the main run loop; hop over since we're
+    // called from the BWindow looper thread.
+    RefPtr<WebPageProxy> page = fPage;
+    callOnMainRunLoop([page = std::move(page)] {
+        if (!page->isClosed())
+            page->close();
+    });
 }
 
 void WebViewBase::setInspectorHostView(BView* host)
@@ -269,10 +270,12 @@ void WebViewBase::closeNetworkProcess()
     if (!fPage)
         return;
 
-    auto* networkProcess = fPage->websiteDataStore().networkProcessIfExists();
-    if (networkProcess) {
-        pid_t pid = networkProcess->processID();
-        if (pid)
-            kill(pid, SIGKILL);
-    }
+    // App-shutdown path: shared NetworkProcess + every WebProcess in the
+    // shared pool. Same main-thread constraint as close().
+    RefPtr<WebPageProxy> page = fPage;
+    callOnMainRunLoop([page = std::move(page)] {
+        Ref pool = page->legacyMainFrameProcess().processPool();
+        pool->terminateAllWebContentProcesses(ProcessTerminationReason::RequestedByClient);
+        page->websiteDataStore().terminateNetworkProcess();
+    });
 }

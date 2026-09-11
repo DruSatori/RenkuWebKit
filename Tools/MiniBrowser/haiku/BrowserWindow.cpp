@@ -211,9 +211,13 @@ bool BrowserWindow::QuitRequested()
     WTF::RunLoop::mainSingleton().dispatch([self, webViews = std::move(webViews)]() mutable {
         for (auto* webView : webViews)
             webView->shutdown();
-        for (auto* webView : webViews)
-            delete webView;
-        self->PostMessage(B_QUIT_REQUESTED);
+        // Enqueued after shutdown()'s close() dispatches — RunLoop drains its queue FIFO,
+        // so page->close() finishes before we delete the views and re-post B_QUIT_REQUESTED.
+        WTF::RunLoop::mainSingleton().dispatch([self, webViews = std::move(webViews)]() mutable {
+            for (auto* webView : webViews)
+                delete webView;
+            self->PostMessage(B_QUIT_REQUESTED);
+        });
     });
 
     return false;

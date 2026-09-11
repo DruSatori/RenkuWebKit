@@ -68,9 +68,7 @@ BWebView::BWebView(BWindow* myWindow)
     prefs->setTabsToLinks(true);
     config->setPreferences(std::move(prefs));
 
-    RefPtr<API::ProcessPoolConfiguration> apiConfiguration = API::ProcessPoolConfiguration::create();
-    RefPtr<WebProcessPool> processPool = WebProcessPool::create(*apiConfiguration.get());
-    config->setProcessPool(std::move(processPool));
+    config->setProcessPool(RefPtr<WebProcessPool> { &sharedProcessPool() });
 
     // Force a visible focus ring on keyboard-focused elements even when the
     // page's CSS uses `outline: none` on :focus.
@@ -265,3 +263,15 @@ void BWebView::shutdown()
     fObserver = nullptr;
     fWebViewBase = nullptr;
 }
+
+WebProcessPool& BWebView::sharedProcessPool()
+{
+    // One pool shared by every BWebView so tabs use a common WebProcess
+    // backing instead of one pool per view.
+    static WebProcessPool& sPool = []() -> WebProcessPool& {
+        RefPtr<API::ProcessPoolConfiguration> apiConfiguration = API::ProcessPoolConfiguration::create();
+        return WebProcessPool::create(*apiConfiguration.get()).leakRef();
+    }();
+    return sPool;
+}
+
