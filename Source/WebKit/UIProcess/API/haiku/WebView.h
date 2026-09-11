@@ -65,6 +65,8 @@ public:
     void zoomOut();
     void resetZoom();
     void shutdown();
+    void findString(const char* text, bool backwards, bool isNewSearch);
+    void hideFindUI();
 
 private:
     static WebKit::WebProcessPool& sharedProcessPool();

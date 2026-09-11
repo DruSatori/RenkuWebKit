@@ -34,5 +34,7 @@ enum {
     READY_TO_PAINT = 'retp',
     INSPECTOR_PANE_SHOW = 'ipsh',
     INSPECTOR_PANE_HIDE = 'ipnh',
-    ZOOM_REQUESTED = 'zmrq'
+    ZOOM_REQUESTED = 'zmrq',
+    DID_UPDATE_FIND_MATCHES = 'dufm',
+    PAGE_TAB_OUT = 'ptof'
 };

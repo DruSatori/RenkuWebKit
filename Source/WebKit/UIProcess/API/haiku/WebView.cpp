@@ -33,8 +33,10 @@
 #include "APIPageConfiguration.h"
 #include "APIProcessPoolConfiguration.h"
 #include "APIUserStyleSheet.h"
+#include "FindClientHaiku.h"
 #include "NavigationClient.h"
 #include "PageLoadStateObserver.h"
+#include "WebFindOptions.h"
 #include "WebInspectorUIProxy.h"
 #include "WebPageProxy.h"
 #include "WebPreferences.h"
@@ -95,6 +97,7 @@ BWebView::~BWebView() = default;
 void BWebView::navigationCallbacks()
 {
     fWebViewBase->page()->setNavigationClient(makeUniqueRef<NavigationClient>(this));
+    fWebViewBase->page()->setFindClient(makeUnique<FindClientHaiku>(this));
 
     fObserver = adoptRef(*new PageLoadStateObserver(this, fAppLooper));
     fWebViewBase->page()->pageLoadState().addObserver(*fObserver);
@@ -273,5 +276,51 @@ WebProcessPool& BWebView::sharedProcessPool()
         return WebProcessPool::create(*apiConfiguration.get()).leakRef();
     }();
     return sPool;
+}
+
+// Reset WebKit's find state before a fresh query: hideFindUI() clears the stale match index, 
+// clearSelection() clears the DOM selection findString() uses as its search anchor.
+static void resetFindState(WebPageProxy& page)
+{
+    page.hideFindUI();
+    page.clearSelection({ });
+}
+
+void BWebView::findString(const char* text, bool backwards, bool isNewSearch)
+{
+    if (!fWebViewBase || !text)
+        return;
+
+    // DetermineMatchIndex makes FindController recompute the count/cursor;
+    OptionSet<FindOptions> options {
+        FindOptions::CaseInsensitive,
+        FindOptions::WrapAround,
+        FindOptions::DetermineMatchIndex,
+    };
+    if (backwards)
+        options.add(FindOptions::Backwards);
+    // Only rebuild the highlight overlay on a new query
+    if (isNewSearch)
+        options.add(FindOptions::ShowHighlight);
+
+    WTF::String query = WTF::String::fromUTF8(text);
+    RunLoop::mainSingleton().dispatch([view = RefPtr { fWebViewBase }, query, options, isNewSearch] {
+        auto* page = view->page();
+        if (!page)
+            return;
+        if (isNewSearch)
+            resetFindState(*page);
+        page->findString(query, options, std::numeric_limits<unsigned>::max());
+    });
+}
+
+void BWebView::hideFindUI()
+{
+    if (!fWebViewBase)
+        return;
+    RunLoop::mainSingleton().dispatch([view = RefPtr { fWebViewBase }] {
+        if (auto* page = view->page())
+            page->hideFindUI();
+    });
 }
 

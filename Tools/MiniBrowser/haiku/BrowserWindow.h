@@ -19,6 +19,7 @@ class BCheckBox;
 class BLayoutItem;
 class BMenuBar;
 class BMenuItem;
+class BrowserSearchBox;
 class BSeparatorView;
 class BSplitView;
 class BStatusBar;
@@ -47,6 +48,12 @@ enum {
 	NEW_TAB = 'ntab',
 	CLOSE_TAB = 'ctab',
 	TAB_CHANGED = 'tchg',
+
+	FIND_TOGGLE = 'find',
+	FIND_NEXT = 'fnxt',
+	FIND_PREV = 'fprv',
+	FIND_CLOSE = 'fcls',
+	FIND_QUERY_CHANGED = 'fqch',
 
 	TOGGLE_FULLSCREEN = 'tgfs',
 };
@@ -109,6 +116,7 @@ private:
 	BView* fNavBar { nullptr };
 	BSeparatorView* fSeparator { nullptr };
 	BView* fStatusBar { nullptr };
+    BrowserSearchBox* m_searchBox { nullptr };
 
 	BMenuItem* fFullscreenItem { nullptr };
 	BRect fNonFullscreenFrame;

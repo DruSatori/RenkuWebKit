@@ -4,6 +4,7 @@
  */
 
 #include "cmakeconfig.h"
+#include "BrowserSearchBox.h"
 #include "BrowserWindow.h"
 
 #include <interface/StringView.h>
@@ -59,7 +60,8 @@ BrowserWindow::BrowserWindow()
         fTabView(NULL),
         fSplitView(NULL),
         fInspectorHost(NULL),
-        fClosing(false)
+        fClosing(false),
+        m_searchBox(NULL)
 {
 	SetLayout(new BGroupLayout(B_HORIZONTAL));
 
@@ -80,6 +82,7 @@ BrowserWindow::BrowserWindow()
 
 	menu->AddSeparatorItem();
 	menu->AddItem(new BMenuItem("Open location", new BMessage(OPEN_LOCATION), 'L'));
+	menu->AddItem(new BMenuItem("Find in page", new BMessage(FIND_TOGGLE), 'F'));
 	menu->AddItem(new BMenuItem("Inspect page", new BMessage(OPEN_INSPECTOR), 'I'));
 	menu->AddItem(new BMenuItem("Save page", new BMessage(SAVE_PAGE), 'S'));
 	menu->AddSeparatorItem();
@@ -253,7 +256,9 @@ void BrowserWindow::Construct(BWebView* webView)
     fSplitView->SetItemCollapsed(1, true);
 
     webView->setInspectorHost(firstCard);
-        
+
+    m_searchBox = new BrowserSearchBox();
+
 	const float kInsetSpacing = 5;
 	const float kElementSpacing = 7;
 
@@ -283,8 +288,13 @@ void BrowserWindow::Construct(BWebView* webView)
 		.Add(fNavBar)
 		.Add(fSeparator)
 		.Add(fSplitView)
+		.Add(m_searchBox)
 		.Add(fStatusBar)
 	);
+
+	// Hidden until Find is opened — must hide after AddChild so the layout
+	// collapses the row (
+	m_searchBox->Hide();
 }
 
 void BrowserWindow::AddTab(BWebView* webView)
@@ -562,6 +572,104 @@ void BrowserWindow::MessageReceived(BMessage* message)
                 webView->zoomIn();
             else
                 webView->zoomOut();
+            break;
+        }
+        case FIND_TOGGLE:
+        {
+            if (!m_searchBox)
+                break;
+            // Toggle: open when hidden
+            if (m_searchBox->IsHidden()) {
+                m_searchBox->Show();
+                m_searchBox->FocusEntry();
+                // Re-issue query if there's already text (from a prior open).
+                if (BWebView* webView = ActiveWebView()) {
+                    const char* q = m_searchBox->Query();
+                    if (q && q[0] != '\0')
+                        webView->findString(q, false, true);
+                }
+            }
+            // Close otherwise
+            else {
+                if (BWebView* webView = ActiveWebView())
+                    webView->hideFindUI();
+                m_searchBox->Hide();
+                m_url->MakeFocus(true);
+            }
+            break;
+        }
+
+        case FIND_CLOSE:
+        {
+            if (BWebView* webView = ActiveWebView())
+                webView->hideFindUI();
+            if (m_searchBox && !m_searchBox->IsHidden())
+                m_searchBox->Hide();
+            m_url->MakeFocus(true);
+            break;
+        }
+
+        case FIND_QUERY_CHANGED:
+        {
+            if (!m_searchBox)
+                break;
+            const char* q = m_searchBox->Query();
+            BWebView* webView = ActiveWebView();
+            if (!webView)
+                break;
+            if (!q || q[0] == '\0') {
+                webView->hideFindUI();
+                m_searchBox->UpdateMatches(false, 0, -1);
+            } else {
+                webView->findString(q, false, true);
+            }
+            break;
+        }
+
+        case FIND_NEXT:
+        case FIND_PREV:
+        {
+            if (!m_searchBox)
+                break;
+            const char* q = m_searchBox->Query();
+            if (!q || q[0] == '\0')
+                break;
+            BWebView* webView = ActiveWebView();
+            if (!webView)
+                break;
+            webView->findString(q, message->what == FIND_PREV, false);
+            if (message->what == FIND_NEXT)
+                m_searchBox->HandOffFocusAfterEnter();
+            break;
+        }
+
+        case PAGE_TAB_OUT:
+        {
+            int32 direction = 0;
+            message->FindInt32("direction", &direction);
+            // Forward tab out of the page: hand focus to the find bar's
+            // entry if it's open, otherwise fall back to the URL bar.
+            // Backward always goes to the URL bar.
+            if (direction == 0 && m_searchBox && !m_searchBox->IsHidden())
+                m_searchBox->FocusEntry();
+            else
+                m_url->MakeFocus(true);
+            break;
+        }
+
+        case DID_UPDATE_FIND_MATCHES:
+        {
+            BWebView* source;
+            if (message->FindPointer("webview", (void**)&source) != B_OK
+                || source != ActiveWebView() || !m_searchBox)
+                break;
+            bool found = false;
+            int32 count = 0;
+            int32 index = -1;
+            message->FindBool("found", &found);
+            message->FindInt32("match_count", &count);
+            message->FindInt32("match_index", &index);
+            m_searchBox->UpdateMatches(found, count, index);
             break;
         }
 

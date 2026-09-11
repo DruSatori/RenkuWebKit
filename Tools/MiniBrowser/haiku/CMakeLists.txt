@@ -1,5 +1,6 @@
 set(MiniBrowser_SOURCES
     ${TOOLS_DIR}/MiniBrowser/haiku/BrowserApp.cpp
+    ${TOOLS_DIR}/MiniBrowser/haiku/BrowserSearchBox.cpp
     ${TOOLS_DIR}/MiniBrowser/haiku/BrowserWindow.cpp
 )
 

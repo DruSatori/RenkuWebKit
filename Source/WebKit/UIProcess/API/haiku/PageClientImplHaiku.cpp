@@ -37,6 +37,7 @@
 #include "WebDataListSuggestionsDropdown.h"
 #include "WebDateTimePickerHaiku.h"
 #include "WebViewBase.h"
+#include "WebViewConstants.h"
 
 #include <WebCore/Cursor.h>
 #include <WebCore/FocusDirection.h>
@@ -268,18 +269,12 @@ void PageClientImpl::takeFocus(WebCore::FocusDirection direction)
         return;
     }
 
-    BMessage nav(B_KEY_DOWN);
-    int32 modifiers = B_OPTION_KEY;
-    if (direction == WebCore::FocusDirection::Backward)
-        modifiers |= B_SHIFT_KEY;
-    nav.AddInt32("modifiers", modifiers);
-    const char tab[2] = { B_TAB, 0 };
-    nav.AddString("bytes", tab);
-    nav.AddInt8("byte", B_TAB);
-
     fWebView.UnlockLooper();
-    // BWindow now takes over focus navigation between native widgets (address bar, buttons, etc).
-    window->PostMessage(&nav);
+    // Report the direction and let BrowserWindow decide where focus lands (URL bar, find bar, etc.)
+    BMessage msg(PAGE_TAB_OUT);
+    msg.AddInt32("direction",
+        direction == WebCore::FocusDirection::Backward ? 1 : 0);
+    window->PostMessage(&msg);
 }
 
 RefPtr<WebPopupMenuProxy> PageClientImpl::createPopupMenuProxy(WebPageProxy& page)
