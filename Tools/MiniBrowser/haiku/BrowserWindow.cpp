@@ -76,29 +76,36 @@ BrowserWindow::BrowserWindow()
 	BMenuItem* newTabItem = new BMenuItem("New tab", new BMessage(NEW_TAB), 'T');
 	menu->AddItem(newTabItem);
 	newTabItem->SetTarget(be_app);
+	menu->AddItem(new BMenuItem("Open location", new BMessage(OPEN_LOCATION), 'L'));
 
+	menu->AddSeparatorItem();
+	BMenuItem* closeWindowItem = new BMenuItem("Close window",
+		new BMessage(B_QUIT_REQUESTED), 'W', B_COMMAND_KEY | B_SHIFT_KEY);
+	menu->AddItem(closeWindowItem);
 	BMenuItem* closeTabItem = new BMenuItem("Close tab", new BMessage(CLOSE_TAB), 'W');
 	menu->AddItem(closeTabItem);
 
 	menu->AddSeparatorItem();
-	menu->AddItem(new BMenuItem("Open location", new BMessage(OPEN_LOCATION), 'L'));
-	menu->AddItem(new BMenuItem("Find in page", new BMessage(FIND_TOGGLE), 'F'));
 	menu->AddItem(new BMenuItem("Inspect page", new BMessage(OPEN_INSPECTOR), 'I'));
 	menu->AddItem(new BMenuItem("Save page", new BMessage(SAVE_PAGE), 'S'));
-	menu->AddSeparatorItem();
-	fFullscreenItem = new BMenuItem("Full screen",
-		new BMessage(TOGGLE_FULLSCREEN), B_RETURN, B_COMMAND_KEY | B_SHIFT_KEY);
-	menu->AddItem(fFullscreenItem);
 	menu->AddSeparatorItem();
 	BMenuItem* quitItem = new BMenuItem("Quit", new BMessage(B_QUIT_REQUESTED), 'Q');
 	menu->AddItem(quitItem);
 	quitItem->SetTarget(be_app);
 	m_menuBar->AddItem(menu);
 
-	menu = new BMenu("Zoom");
+	menu = new BMenu("Edit");
+	menu->AddItem(new BMenuItem("Find in page", new BMessage(FIND_TOGGLE), 'F'));
+	m_menuBar->AddItem(menu);
+
+	menu = new BMenu("View");
 	menu->AddItem(new BMenuItem("Zoom in", new BMessage(ZOOM_IN), '+'));
 	menu->AddItem(new BMenuItem("Zoom out", new BMessage(ZOOM_OUT), '-'));
 	menu->AddItem(new BMenuItem("Actual size", new BMessage(ZOOM_RESET), '0'));
+	menu->AddSeparatorItem();
+	fFullscreenItem = new BMenuItem("Full screen",
+		new BMessage(TOGGLE_FULLSCREEN), B_RETURN, B_COMMAND_KEY | B_SHIFT_KEY);
+	menu->AddItem(fFullscreenItem);
 	m_menuBar->AddItem(menu);
 
 
@@ -705,6 +712,13 @@ void BrowserWindow::MessageReceived(BMessage* message)
 		    if (webView)
 		        webView->stop();
 		    break;
+		}
+
+		case OPEN_LOCATION:
+		{
+			m_url->MakeFocus(true);
+			m_url->TextView()->SelectAll();
+			break;
 		}
 
 		case TOGGLE_FULLSCREEN:
