@@ -176,6 +176,11 @@ static void handleKeyPress(LocalFrame& frame, KeyboardEvent& event, const Platfo
     if (platformEvent.controlKey() || platformEvent.altKey())
         return;
 
+    // canEdit() only needs to guard text insertion, not command lookup above
+    // (Copy, SelectAll, etc. must still work when the page isn't editable).
+    if (!frame.editor().canEdit())
+        return;
+
     if (frame.editor().insertText(platformEvent.text(), &event))
         event.setDefaultHandled();
 }
@@ -208,10 +213,6 @@ void WebEditorClient::handleKeyboardEvent(WebCore::KeyboardEvent& event)
 
     // If this was an IME event don't do anything.
     if (platformEvent->windowsVirtualKeyCode() == VK_PROCESSKEY)
-        return;
-
-    // Don't allow text insertion for nodes that cannot edit.
-    if (!frame->editor().canEdit())
         return;
 
     if (event.type() == eventNames().keypressEvent)

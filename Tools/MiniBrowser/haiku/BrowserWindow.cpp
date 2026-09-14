@@ -10,6 +10,7 @@
 #include <interface/StringView.h>
 #include <Button.h>
 #include <CardLayout.h>
+#include <Clipboard.h>
 #include <Entry.h>
 #include <GridLayoutBuilder.h>
 #include <GridView.h>
@@ -28,6 +29,7 @@
 #include <StringView.h>
 #include <TabView.h>
 #include <TextControl.h>
+#include <TextView.h>
 #include <Url.h>
 
 #include "WebViewConstants.h"
@@ -95,6 +97,10 @@ BrowserWindow::BrowserWindow()
 	m_menuBar->AddItem(menu);
 
 	menu = new BMenu("Edit");
+	menu->AddItem(new BMenuItem("Cut", new BMessage(EDIT_CUT), 'X'));
+	menu->AddItem(new BMenuItem("Copy", new BMessage(EDIT_COPY), 'C'));
+	menu->AddItem(new BMenuItem("Paste", new BMessage(EDIT_PASTE), 'V'));
+	menu->AddSeparatorItem();
 	menu->AddItem(new BMenuItem("Find in page", new BMessage(FIND_TOGGLE), 'F'));
 	m_menuBar->AddItem(menu);
 
@@ -563,6 +569,32 @@ void BrowserWindow::MessageReceived(BMessage* message)
             BWebView* webView = ActiveWebView();
             if (webView)
                 webView->resetZoom();
+            break;
+        }
+
+        case EDIT_CUT:
+        case EDIT_COPY:
+        case EDIT_PASTE:
+        {
+            // Route to the currently focused view so shortcuts work in the URL bar
+            // (BTextView) and in any BWebView — including the inspector's, which
+            // lives in a separate WebViewBase and is not returned by ActiveWebView().
+            BView* focus = CurrentFocus();
+            if (auto* webView = dynamic_cast<WebKit::WebViewBase*>(focus)) {
+                if (message->what == EDIT_CUT)
+                    webView->cut();
+                else if (message->what == EDIT_COPY)
+                    webView->copy();
+                else
+                    webView->paste();
+            } else if (auto* textView = dynamic_cast<BTextView*>(focus)) {
+                if (message->what == EDIT_CUT)
+                    textView->Cut(be_clipboard);
+                else if (message->what == EDIT_COPY)
+                    textView->Copy(be_clipboard);
+                else
+                    textView->Paste(be_clipboard);
+            }
             break;
         }
 

@@ -55,6 +55,10 @@ enum {
 	FIND_CLOSE = 'fcls',
 	FIND_QUERY_CHANGED = 'fqch',
 
+	EDIT_CUT = 'ecut',
+	EDIT_COPY = 'ecpy',
+	EDIT_PASTE = 'epst',
+
 	TOGGLE_FULLSCREEN = 'tgfs',
 };
 

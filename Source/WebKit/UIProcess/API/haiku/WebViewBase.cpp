@@ -91,6 +91,24 @@ void WebViewBase::setCurrentURL(const char* url)
     fCachedURL = url;
 }
 
+void WebViewBase::cut()
+{
+    if (fPage)
+        fPage->executeEditCommand("Cut"_s);
+}
+
+void WebViewBase::copy()
+{
+    if (fPage)
+        fPage->executeEditCommand("Copy"_s);
+}
+
+void WebViewBase::paste()
+{
+    if (fPage)
+        fPage->executeEditCommand("Paste"_s);
+}
+
 void WebViewBase::FrameResized(float newWidth, float newHeight)
 {
 #if USE(COORDINATED_GRAPHICS) || USE(TEXTURE_MAPPER)

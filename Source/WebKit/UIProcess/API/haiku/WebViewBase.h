@@ -64,6 +64,10 @@ public:
     void close();
     void closeNetworkProcess();
 
+    void cut();
+    void copy();
+    void paste();
+
     void setInspectorHostView(BView*);
 
     virtual void MessageReceived(BMessage*);
