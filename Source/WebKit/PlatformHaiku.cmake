@@ -32,6 +32,7 @@ list(APPEND WebKit_SOURCES
 
     UIProcess/DefaultUndoController.cpp
     UIProcess/LegacySessionStateCodingNone.cpp
+    UIProcess/API/haiku/DownloadClientHaiku.cpp
     UIProcess/API/haiku/FindClientHaiku.cpp
     UIProcess/API/haiku/NavigationClient.cpp
     UIProcess/API/haiku/PageClientImplHaiku.cpp

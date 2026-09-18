@@ -35,8 +35,15 @@ namespace API {
 class Navigation;
 };
 
+namespace API {
+class NavigationAction;
+class NavigationResponse;
+};
+
 namespace WebKit {
+class DownloadProxy;
 class Object;
+class WebFramePolicyListenerProxy;
 class WebPageProxy;
 };
 
@@ -53,6 +60,12 @@ private:
     void didReceiveServerRedirectForProvisionalNavigation(WebKit::WebPageProxy& page, API::Navigation* navigation, API::Object* userData) override;
     void didFinishNavigation(WebKit::WebPageProxy& page, API::Navigation* navigation, API::Object* userData) override;
     void didFailNavigationWithError(WebKit::WebPageProxy& page, const WebKit::FrameInfoData& frameInfo, API::Navigation* navigation, const WTF::URL& url, const WebCore::ResourceError& error, API::Object* userData) override;
+
+    void decidePolicyForNavigationResponse(WebKit::WebPageProxy&, Ref<API::NavigationResponse>&&, Ref<WebKit::WebFramePolicyListenerProxy>&&) override;
+
+    void navigationActionDidBecomeDownload(WebKit::WebPageProxy&, API::NavigationAction&, WebKit::DownloadProxy&) override;
+    void navigationResponseDidBecomeDownload(WebKit::WebPageProxy&, API::NavigationResponse&, WebKit::DownloadProxy&) override;
+    void contextMenuDidCreateDownload(WebKit::WebPageProxy&, WebKit::DownloadProxy&) override;
 
     BWebView* m_webView;
 };

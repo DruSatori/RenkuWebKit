@@ -27,12 +27,18 @@
 #include "NavigationClient.h"
 
 #include "APINavigation.h"
+#include "APINavigationResponse.h"
 #include "APIObject.h"
+#include "DownloadClientHaiku.h"
+#include "DownloadProxy.h"
 #include "PageLoadState.h"
+#include "WebFramePolicyListenerProxy.h"
 #include "WebPageProxy.h"
 #include "WebView.h"
 #include "WebViewBase.h"
 #include "WebViewConstants.h"
+
+#include <WebCore/ResourceResponse.h>
 
 #include <Looper.h>
 #include <Message.h>
@@ -76,4 +82,32 @@ void NavigationClient::didFailNavigationWithError(WebPageProxy& page, const WebK
     BMessage message(DID_FINISH_NAVIGATION);
     message.AddPointer("webview", m_webView);
     m_webView->getAppLooper()->PostMessage(&message);
+}
+
+void NavigationClient::decidePolicyForNavigationResponse(WebPageProxy&, Ref<API::NavigationResponse>&& navigationResponse, Ref<WebFramePolicyListenerProxy>&& listener)
+{
+    if (navigationResponse->response().isAttachment()) {
+        listener->download();
+        return;
+    }
+
+    if (navigationResponse->canShowMIMEType())
+        listener->use();
+    else
+        listener->download();
+}
+
+void NavigationClient::navigationActionDidBecomeDownload(WebPageProxy&, API::NavigationAction&, DownloadProxy& download)
+{
+    download.setClient(DownloadClientHaiku::create());
+}
+
+void NavigationClient::navigationResponseDidBecomeDownload(WebPageProxy&, API::NavigationResponse&, DownloadProxy& download)
+{
+    download.setClient(DownloadClientHaiku::create());
+}
+
+void NavigationClient::contextMenuDidCreateDownload(WebPageProxy&, DownloadProxy& download)
+{
+    download.setClient(DownloadClientHaiku::create());
 }
