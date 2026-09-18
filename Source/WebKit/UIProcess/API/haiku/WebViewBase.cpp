@@ -148,15 +148,20 @@ void WebViewBase::MessageReceived(BMessage* message)
             });
             break;
         }
-        case B_MOUSE_UP:
-            MakeFocus(true);
-            __attribute__ ((fallthrough));
         case B_MOUSE_DOWN:
-        case B_MOUSE_MOVED:
+            // Keep pointer events flowing for the duration of this drag,
+            // even after the cursor leaves the view bounds
+             SetMouseEventMask(B_POINTER_EVENTS, B_LOCK_WINDOW_FOCUS);
+            [[fallthrough]];
+        case B_MOUSE_UP:
+             MakeFocus(true);
+            [[fallthrough]];
+      case B_MOUSE_MOVED: {
             callOnMainRunLoop([this, message = *message](){
                 fPage->handleMouseEvent(NativeWebMouseEvent::create(&message));
             });
             break;
+        }
         case B_KEY_DOWN:
         case B_KEY_UP:
         case B_UNMAPPED_KEY_DOWN:
