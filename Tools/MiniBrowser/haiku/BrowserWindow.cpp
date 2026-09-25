@@ -6,16 +6,20 @@
 #include "cmakeconfig.h"
 #include "BrowserSearchBox.h"
 #include "BrowserWindow.h"
+#include "MiniBrowserIcons.h"
 
 #include <interface/StringView.h>
+#include <Bitmap.h>
 #include <Button.h>
 #include <CardLayout.h>
 #include <Clipboard.h>
+#include <ControlLook.h>
 #include <Entry.h>
 #include <GridLayoutBuilder.h>
 #include <GridView.h>
 #include <GroupLayout.h>
 #include <GroupLayoutBuilder.h>
+#include <IconUtils.h>
 #include <InterfaceDefs.h>
 #include <MenuBar.h>
 #include <MenuItem.h>
@@ -37,6 +41,22 @@
 #include "WebViewBase.h"
 
 #include <wtf/RunLoop.h>
+
+namespace {
+
+BBitmap* RenderVectorIcon(const uint8* data, size_t size)
+{
+    const BSize iconSize = BControlLook::ComposeIconSize(32);
+    BBitmap* bitmap = new BBitmap(BRect(BPoint(0, 0), iconSize), 0, B_RGBA32);
+    if (bitmap->InitCheck() != B_OK
+        || BIconUtils::GetVectorIcon(data, size, bitmap) != B_OK) {
+        delete bitmap;
+        return nullptr;
+    }
+    return bitmap;
+}
+
+}  // namespace
 
 // BrowserTabView
 
@@ -115,9 +135,25 @@ BrowserWindow::BrowserWindow()
 	m_menuBar->AddItem(menu);
 
 
-	m_BackButton = new BButton("","Back",new BMessage(GO_BACK));
-	m_ForwardButton = new BButton("","Forward", new BMessage(GO_FORWARD));
-	m_StopButton = new BButton("","Stop", new BMessage(STOP));
+	m_BackButton = new BButton("", "Back", new BMessage(GO_BACK));
+	m_ForwardButton = new BButton("", "Forward", new BMessage(GO_FORWARD));
+	m_StopButton = new BButton("", "Stop", new BMessage(STOP));
+
+	// SetIcon() adopts the bitmap
+	struct { BButton* button; const uint8* data; size_t size; const char* tooltip; }
+		iconButtons[] = {
+			{ m_BackButton,    kIconBack,    kIconBackSize,    "Back" },
+			{ m_ForwardButton, kIconForward, kIconForwardSize, "Forward" },
+			{ m_StopButton,    kIconStop,    kIconStopSize,    "Stop" },
+		};
+	for (auto& entry : iconButtons) {
+		if (BBitmap* icon = RenderVectorIcon(entry.data, entry.size)) {
+			entry.button->SetIcon(icon);
+			entry.button->SetLabel("");
+			delete icon;
+		}
+		entry.button->SetToolTip(entry.tooltip);
+	}
 
 	m_url = new BTextControl("url", "", "", new BMessage(GOTO_URL));
 
