@@ -43,6 +43,7 @@
 #include "WebProcessPool.h"
 #include "WebUserContentControllerProxy.h"
 #include "WebViewBase.h"
+#include <WebCore/ResourceRequest.h>
 #include <WebCore/UserStyleSheet.h>
 #include <WebCore/UserStyleSheetTypes.h>
 #include <wtf/FastMalloc.h>
@@ -130,8 +131,11 @@ const char* BWebView::getCurrentURL()
 void BWebView::loadURI(BMessage* message)
 {
     const char* uri;
-    message->FindString("url", &uri);
-    fWebViewBase->page()->loadRequest(URL { WTF::String::fromUTF8(uri) });
+    if (message->FindString("url", &uri) != B_OK)
+        return;
+
+    WebCore::ResourceRequest request { URL { WTF::String::fromUTF8(uri) } };
+    fWebViewBase->page()->loadRequest(std::move(request));
 }
 
 void BWebView::goForward()

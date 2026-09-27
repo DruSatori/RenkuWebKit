@@ -28,8 +28,13 @@
 
 #include "WebContextMenuItem.h"
 #include "WebContextMenuItemData.h"
+#include "WebPageProxy.h"
 #include "WebViewBase.h"
+#include "WebViewConstants.h"
 
+#include <WebCore/ContextMenuItem.h>
+
+#include <Application.h>
 #include <Handler.h>
 #include <Looper.h>
 #include <Menu.h>
@@ -53,9 +58,10 @@ constexpr uint32 kMsgContextMenuItemSelected = 'CtMs';
 constexpr uint32 kMsgContextMenuTrackingDone = 'CtMd';
 constexpr const char* kFieldItemDataPointer = "item_data";
 
-// Notifies a target handler when the menu's tracking ends (selection or
-// dismissal). Ordering vs. BMenuItem::Invoke()'s message is NOT guaranteed by
-// BeAPI — see handleItemSelected()/handleTrackingDone() for why that's safe.
+// Custom action tag for the embedder-injected "Open Link in New Tab" item.
+const auto kActionOpenLinkInNewTab =
+    static_cast<WebCore::ContextMenuAction>(WebCore::ContextMenuItemBaseApplicationTag + 1);
+
 class ContextPopUpMenu : public BPopUpMenu {
 public:
     explicit ContextPopUpMenu(const BMessenger& doneMessenger)
@@ -170,6 +176,24 @@ void WebContextMenuProxyHaiku::showContextMenuWithItems(Vector<Ref<WebContextMen
     // BMessages must stay valid until the async selection/dismissal arrives.
     m_items = std::move(items);
 
+    // Inject "Open Link in New Tab" right after WebCore's "Open Link in New Window"
+    m_openInNewTabLinkURL = String();
+    const auto& hitTest = m_context.webHitTestResultData();
+    if (hitTest && !hitTest->absoluteLinkURL.isEmpty()) {
+        m_openInNewTabLinkURL = hitTest->absoluteLinkURL;
+
+        size_t insertAt = m_items.size();
+        for (size_t i = 0; i < m_items.size(); ++i) {
+            if (m_items[i]->data().action() == WebCore::ContextMenuItemTagOpenLinkInNewWindow) {
+                insertAt = i + 1;
+                break;
+            }
+        }
+        WebContextMenuItemData newTabItemData(WebCore::ContextMenuItemType::Action,
+            kActionOpenLinkInNewTab, "Open Link in New Tab"_s, /*enabled*/ true, /*checked*/ false);
+        m_items.insert(insertAt, WebContextMenuItem::create(newTabItemData));
+    }
+
     // Attach a BHandler to the WebView's window looper so BMenuItem::Invoke()
     // can deliver its message to us. AddHandler requires the looper lock.
     BWindow* window = nullptr;
@@ -226,6 +250,19 @@ void WebContextMenuProxyHaiku::handleItemSelected(const WebContextMenuItemData& 
     // Runs on the BWindow thread; WebKit API needs the main thread, hence the hop.
     // itemData is copied by value since m_items may be cleared before this runs.
     RefPtr<WebContextMenuProxyHaiku> protectedThis = this;
+
+    if (itemData.action() == kActionOpenLinkInNewTab) {
+        String url = m_openInNewTabLinkURL;
+        callOnMainRunLoop([protectedThis, url = std::move(url)]() {
+            if (url.isEmpty() || !be_app)
+                return;
+            BMessage message(CONTEXT_MENU_OPEN_LINK_NEW_TAB);
+            message.AddString("url", url.utf8().data());
+            be_app->PostMessage(&message);
+        });
+        return;
+    }
+
     WebContextMenuItemData dataCopy = itemData;
     callOnMainRunLoop([protectedThis, dataCopy = std::move(dataCopy)]() {
         if (auto* proxyPage = protectedThis->page())

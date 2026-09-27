@@ -36,5 +36,6 @@ enum {
     INSPECTOR_PANE_HIDE = 'ipnh',
     ZOOM_REQUESTED = 'zmrq',
     DID_UPDATE_FIND_MATCHES = 'dufm',
-    PAGE_TAB_OUT = 'ptof'
+    PAGE_TAB_OUT = 'ptof',
+    CONTEXT_MENU_OPEN_LINK_NEW_TAB = 'colt'
 };

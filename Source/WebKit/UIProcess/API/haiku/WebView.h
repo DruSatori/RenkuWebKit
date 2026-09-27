@@ -44,7 +44,7 @@ class BWebView {
 public:
     BWebView(BWindow*);
     ~BWebView();
-    void loadURIRequest(const char*); // use this in app to load a url
+    void loadURIRequest(const char* uri);
     void loadURI(BMessage*);
     void goForward();
     void goBackward();

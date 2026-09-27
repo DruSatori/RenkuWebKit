@@ -31,6 +31,7 @@
 #include "WebViewBase.h"
 #include <memory>
 #include <wtf/Vector.h>
+#include <wtf/text/WTFString.h>
 
 namespace WebKit {
 
@@ -63,6 +64,8 @@ private:
     std::unique_ptr<MenuHandler> m_handler;
     // Keeps the proxy alive during async tracking; cleared in finalCleanup() when the menu closes.
     RefPtr<WebContextMenuProxyHaiku> m_selfDuringMenu;
+
+    String m_openInNewTabLinkURL;
 };
 } // namespace WebKit
 #endif // ENABLE(CONTEXT_MENUS)

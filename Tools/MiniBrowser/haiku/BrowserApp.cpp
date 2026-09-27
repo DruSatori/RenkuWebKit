@@ -104,6 +104,18 @@ void BrowserApp::MessageReceived(BMessage *message)
 			fWindow->PostMessage(&addTabMsg);
 			break;
 		}
+		case CONTEXT_MENU_OPEN_LINK_NEW_TAB:
+		{
+			const char* url = nullptr;
+			if (message->FindString("url", &url) != B_OK || !url || !url[0])
+				break;
+			BWebView* newWebView = CreateWebView();
+			BMessage addTabMsg(NEW_TAB);
+			addTabMsg.AddPointer("webview", newWebView);
+			addTabMsg.AddString("url", url);
+			fWindow->PostMessage(&addTabMsg);
+			break;
+		}
 		case DID_CHANGE_TITLE:
 		case DID_CHANGE_PROGRESS:
 			fWindow->PostMessage(message);
