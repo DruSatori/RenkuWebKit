@@ -79,9 +79,9 @@ void ProcessLauncher::launchProcess()
     posix_spawn_file_actions_adddup2(&file_actions, socketPair.client.value(), socketPair.client.value());
         // make client socket available to child process. This is necessary since
         // CLOEXEC is set on it.
-    posix_spawn_file_actions_destroy(&file_actions);
 
     int status = posix_spawn(&m_processID, executablePath, &file_actions, NULL, argv, ::environ);
+    posix_spawn_file_actions_destroy(&file_actions);
 
     if (status != 0)
         LOG(Process, "failed to start process %s, error %s", executablePath.String(), strerror(status));
