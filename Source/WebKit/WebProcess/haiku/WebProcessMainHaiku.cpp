@@ -41,7 +41,7 @@ public:
     WebProcessApp()
        : BApplication("application/x-vnd-HaikuWebKit-WebProcess") {}
 
-    void ArgvReceived(int argc, char** argv)
+    void ArgvReceived(int32 argc, char** argv) override
     {
         AuxiliaryProcessMain<WebProcessMainHaiku>(argc, argv);
     }
