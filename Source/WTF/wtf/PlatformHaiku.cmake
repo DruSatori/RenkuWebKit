@@ -36,9 +36,4 @@ list(APPEND WTF_LIBRARIES
     be execinfo
 )
 
-list(APPEND WTF_INCLUDE_DIRECTORIES
-    /system/develop/headers/private/system/arch/$ENV{BE_HOST_CPU}/
-    /system/develop/headers/private/system
-)
-
 add_definitions(-D_DEFAULT_SOURCE)

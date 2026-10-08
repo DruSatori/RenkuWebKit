@@ -43,7 +43,7 @@ public:
     static WebKeyboardEventInit createWebKeyboardEvent(const BMessage*);
 
 private:
-    static int32_t currentMouseButtons;
+    static int32 currentMouseButtons;
     static WebMouseEventButton currentMouseButton;
 };
 

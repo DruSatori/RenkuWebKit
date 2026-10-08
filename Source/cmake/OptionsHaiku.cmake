@@ -48,6 +48,13 @@ find_package(Threads REQUIRED)
 find_package(WebP REQUIRED COMPONENTS demux)
 FIND_PACKAGE(ZLIB REQUIRED)
 
+# Private netservices headers are not in the compiler's default search path, locate them with find_path()
+find_path(HAIKU_NETSERVICES_PRIVATE_INCLUDE_DIR
+    NAMES UrlProtocolDispatchingListener.h
+    PATH_SUFFIXES develop/headers/private/netservices
+    REQUIRED
+)
+
 set(USE_ICU_UNICODE 1)
 
 set(DATA_INSTALL_DIR "data/WebKit" CACHE PATH "Installation path for data")

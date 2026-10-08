@@ -911,7 +911,7 @@ static PAS_ALWAYS_INLINE uintptr_t pas_opaque(uintptr_t value)
     return value;
 }
 
-#if PAS_COMPILER(CLANG)
+#if PAS_COMPILER(CLANG) || !defined(__SIZEOF_INT128__)
 
 struct pas_pair;
 typedef struct pas_pair pas_pair;
@@ -1049,7 +1049,7 @@ PAS_IGNORE_WARNINGS_END
 #endif
 }
 
-#if PAS_COMPILER(CLANG)
+#if PAS_COMPILER(CLANG) || !defined(__SIZEOF_INT128__)
 #define PAS_ATOMIC_TYPE(T) _Atomic T
 #define PAS_ATOMIC_LOAD_RELAXED(ptr) __c11_atomic_load((ptr), __ATOMIC_RELAXED)
 #define PAS_ATOMIC_STORE_RELAXED(ptr, val) __c11_atomic_store((ptr), (val), __ATOMIC_RELAXED)
@@ -1061,7 +1061,7 @@ PAS_IGNORE_WARNINGS_END
 
 static inline pas_pair pas_atomic_load_pair_relaxed(void* raw_ptr)
 {
-#if PAS_COMPILER(CLANG)
+#if PAS_COMPILER(CLANG) || !defined(__SIZEOF_INT128__)
     /* Since it is __ATOMIC_RELAXED, we do not need to care about memory barrier even when the implementation uses LL/SC. */
 PAS_IGNORE_WARNINGS_BEGIN("atomic-alignment")
     return __c11_atomic_load((_Atomic pas_pair*)raw_ptr, __ATOMIC_RELAXED);
@@ -1099,7 +1099,7 @@ PAS_IGNORE_WARNINGS_END
 static inline void pas_atomic_store_pair_relaxed(void* raw_ptr, pas_pair value)
 {
     /* Since it is __ATOMIC_RELAXED, we do not need to care about memory barrier even when the implementation uses LL/SC. */
-#if PAS_COMPILER(CLANG)
+#if PAS_COMPILER(CLANG) || !defined(__SIZEOF_INT128__)
 PAS_IGNORE_WARNINGS_BEGIN("atomic-alignment")
     __c11_atomic_store((_Atomic pas_pair*)raw_ptr, value, __ATOMIC_RELAXED);
 PAS_IGNORE_WARNINGS_END
@@ -1112,7 +1112,7 @@ PAS_IGNORE_WARNINGS_END
 static inline uint64_t pas_atomic_fetch_add_uint64_relaxed(uint64_t* ptr, uint64_t addend)
 {
     /* Since it is __ATOMIC_RELAXED, we do not need to care about memory barrier even when the implementation uses LL/SC. */
-#if PAS_COMPILER(CLANG)
+#if PAS_COMPILER(CLANG) || !defined(__SIZEOF_INT128__)
 PAS_IGNORE_WARNINGS_BEGIN("atomic-alignment")
     return __c11_atomic_fetch_add((_Atomic uint64_t*)ptr, addend, __ATOMIC_RELAXED);
 PAS_IGNORE_WARNINGS_END
@@ -1124,7 +1124,7 @@ PAS_IGNORE_WARNINGS_END
 static inline uint64_t pas_atomic_add_fetch_uint64_relaxed(uint64_t* ptr, uint64_t addend)
 {
     /* Since it is __ATOMIC_RELAXED, we do not need to care about memory barrier even when the implementation uses LL/SC. */
-#if PAS_COMPILER(CLANG)
+#if PAS_COMPILER(CLANG) || !defined(__SIZEOF_INT128__)
 PAS_IGNORE_WARNINGS_BEGIN("atomic-alignment")
     return __c11_atomic_fetch_add((_Atomic uint64_t*)ptr, addend, __ATOMIC_RELAXED) + addend;
 PAS_IGNORE_WARNINGS_END
@@ -1135,7 +1135,7 @@ PAS_IGNORE_WARNINGS_END
 
 static PAS_ALWAYS_INLINE bool pas_compare_ptr_opaque(uintptr_t a, uintptr_t b)
 {
-#if PAS_COMPILER(CLANG)
+#if PAS_COMPILER(CLANG) || !defined(__SIZEOF_INT128__)
 #if PAS_ARM64
     uint32_t cond = 0;
     __asm__ volatile (

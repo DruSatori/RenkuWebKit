@@ -53,7 +53,7 @@ endif ()
 
 list(APPEND WebCore_PRIVATE_INCLUDE_DIRECTORIES
     ${WEBCORE_DIR}/platform/video-codecs
-    /system/develop/headers/private/netservices
+    ${HAIKU_NETSERVICES_PRIVATE_INCLUDE_DIR}
 )
 
 list(APPEND WebCore_INCLUDE_DIRECTORIES

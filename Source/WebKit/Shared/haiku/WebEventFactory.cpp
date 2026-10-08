@@ -40,7 +40,7 @@
 namespace WebKit {
 using namespace WebCore;
 
-int32_t WebEventFactory::currentMouseButtons = 0;
+int32 WebEventFactory::currentMouseButtons = 0;
 WebMouseEventButton WebEventFactory::currentMouseButton = WebMouseEventButton::None;
 
 WebMouseEventInit WebEventFactory::createWebMouseEvent(const BMessage* message)
@@ -60,7 +60,7 @@ WebMouseEventInit WebEventFactory::createWebMouseEvent(const BMessage* message)
         ASSERT_NOT_REACHED();
     }
 
-    int32_t previousMouseButtons = currentMouseButtons;
+    int32 previousMouseButtons = currentMouseButtons;
     message->FindInt32("buttons", &currentMouseButtons);
 
     // It doesn't appear that the message we receive indicates which mouse
@@ -68,7 +68,7 @@ WebMouseEventInit WebEventFactory::createWebMouseEvent(const BMessage* message)
     // manually.
     WebMouseEventButton button = WebMouseEventButton::None;
     if (type != WebEventType::MouseMove) {
-        int32_t changedButtons = previousMouseButtons ^ currentMouseButtons;
+        int32 changedButtons = previousMouseButtons ^ currentMouseButtons;
         if (changedButtons & B_TERTIARY_MOUSE_BUTTON)
             button = WebMouseEventButton::Middle;
         if (changedButtons & B_SECONDARY_MOUSE_BUTTON)

@@ -24,7 +24,7 @@ LIST(APPEND WebKitLegacy_INCLUDE_DIRECTORIES
     "${SQLITE_INCLUDE_DIR}"
     "${CMAKE_BINARY_DIR}"
     "${FORWARDING_HEADERS_DIR}"
-    /system/develop/headers/private/netservices
+    ${HAIKU_NETSERVICES_PRIVATE_INCLUDE_DIR}
 )
 
 # These folders have includes with the same name as Haiku system ones. So we
