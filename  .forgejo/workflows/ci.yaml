@@ -1,0 +1,14 @@
+on:
+  push:
+    branches:
+      - haiku-webkit2
+    tags:
+      - v*
+  pull_request:
+  workflow_dispatch:
+jobs:
+  ci:
+    runs-on: ["xlarge", "debian-13-x86_64"]
+    steps:
+      - run: |
+          echo "Hello world from $(uname -a)!"
