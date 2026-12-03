@@ -145,7 +145,9 @@ void GraphicsContextHaiku::drawBitmap(BBitmap* image, const FloatRect& destRect,
     uint32 flags = 0;
 
     // TODO handle more things from options (blend mode, etc)
-    if (options.interpolationQuality() > InterpolationQuality::Low)
+    // Default (most images) and Low also smooth, as the Cairo and Skia ports do;
+    // only image-rendering: pixelated / crisp-edges asks for nearest neighbour.
+    if (options.interpolationQuality() != InterpolationQuality::DoNotInterpolate)
         flags |= B_FILTER_BITMAP_BILINEAR;
 
     // FIXME: Async doesn't draw shadows (rarely they do appear,
