@@ -152,6 +152,10 @@ list(APPEND WebProcess_SOURCES
     WebProcess/EntryPoint/unix/WebProcessMain.cpp
 )
 
+# Applied by CMakeLists.txt after linking: signature and B_BACKGROUND_APP,
+# so WebProcess does not show up in the Deskbar.
+set(WebProcess_RESOURCES ${WEBKIT_DIR}/WebProcess/haiku/WebProcess.rdef)
+
 list(APPEND NetworkProcess_SOURCES
     NetworkProcess/EntryPoint/unix/NetworkProcessMain.cpp
 )
