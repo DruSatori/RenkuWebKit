@@ -151,7 +151,8 @@ WebCore::IntSize PageClientImpl::viewSize()
         return IntSize();
     BRect rect = fWebView.Frame();
     fWebView.UnlockLooper();
-    return IntSize(rect.right - rect.left, rect.bottom - rect.top);
+    // BRect is inclusive: a view of N pixels has right - left == N - 1.
+    return IntSize(rect.IntegerWidth() + 1, rect.IntegerHeight() + 1);
 }
 
 bool PageClientImpl::isViewWindowActive()

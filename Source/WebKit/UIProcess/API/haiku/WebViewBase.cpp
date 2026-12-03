@@ -68,7 +68,8 @@ WebViewBase::WebViewBase(const char* name, BRect rect, BWindow* parentWindow,
     fPage = processPool.createWebPage(*fPageClient, std::move(config));
     fPage->initializeWebPage(Site(aboutBlankURL()), {}, {});
 
-    IntSize initialSize(rect.right - rect.left, rect.bottom - rect.top);
+    // BRect is inclusive: a view of N pixels has right - left == N - 1.
+    IntSize initialSize(rect.IntegerWidth() + 1, rect.IntegerHeight() + 1);
     if (fPage->drawingArea())
         fPage->drawingArea()->setSize(initialSize);
 
@@ -115,7 +116,8 @@ void WebViewBase::FrameResized(float newWidth, float newHeight)
     auto drawingArea = static_cast<DrawingAreaProxyCoordinatedGraphics*>(page()->drawingArea());
     if (!drawingArea)
         return;
-    drawingArea->setSize(IntSize(newWidth, newHeight));
+    // FrameResized gets Bounds().Width()/Height(), one less than the pixel size.
+    drawingArea->setSize(IntSize(newWidth + 1, newHeight + 1));
 #endif
 }
 
