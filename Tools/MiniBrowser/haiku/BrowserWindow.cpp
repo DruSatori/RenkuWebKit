@@ -332,7 +332,8 @@ void BrowserWindow::Construct(BWebView* webView)
 		.SetInsets(kInsetSpacing, 0, kInsetSpacing, 0);
 	fStatusBar = statusBar;
 
-	AddChild(BGroupLayoutBuilder(B_VERTICAL)
+	// No spacing between rows: the nav bar and status bar bring their own insets.
+	AddChild(BGroupLayoutBuilder(B_VERTICAL, 0)
 		.Add(m_menuBar)
 		.Add(fNavBar)
 		.Add(fSeparator)
