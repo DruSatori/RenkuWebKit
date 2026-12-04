@@ -33,7 +33,10 @@
 
 #include "GraphicsContext.h"
 
+#include <Bitmap.h>
 #include <View.h>
+
+#include <memory>
 
 #include <span>
 #include <stack>
@@ -98,6 +101,7 @@ public:
     AffineTransform getCTM(IncludeDeviceScale = PossiblyIncludeDeviceScale) const override;
 
     void beginTransparencyLayer(float opacity) override;
+    void beginTransparencyLayer(CompositeOperator, BlendMode = BlendMode::Normal) override;
     void endTransparencyLayer() override;
     IntRect clipBounds() const override;
 
@@ -111,6 +115,24 @@ public:
         // and is not meant to be used directly. Use m_view instead.
     BView* m_view;
     BView* m_painter;
+
+    // Transparency layers are drawn by WebKit, not app_server: app_server's BeginLayer records a
+    // BPicture, which cannot apply blend modes, drops SetBlendingMode, and leaks popped clips (see
+    // pushLayer). Each layer is an offscreen BBitmap whose BView temporarily replaces m_view.
+    struct Layer {
+        std::unique_ptr<BBitmap> bitmap; // pooled, can be larger than deviceRect; null when clipped out
+        BView* parentView;
+        BBitmap* parentBitmap;
+        BRect deviceRect; // the layer's area in the parent view's pixels; bitmap pixel (0, 0) is its top left
+        float opacity;
+        CompositeOperator op;
+        BlendMode blendMode;
+        bool drawScope; // a single draw call with a software blend mode, see SoftwareBlendScope
+    };
+    void pushLayer(float opacity, CompositeOperator, BlendMode, bool drawScope, const BRect* deviceBoundsHint = nullptr);
+    void popLayer();
+    Vector<Layer> m_layers;
+    BBitmap* m_targetBitmap; // the bitmap m_view draws into, when known (needed to read pixels back)
     BBitmap* m_fillBitmap;
     pattern m_strokeStyle;
 };

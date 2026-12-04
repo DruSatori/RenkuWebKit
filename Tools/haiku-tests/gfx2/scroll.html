@@ -1,0 +1,11 @@
+<!doctype html><meta charset=utf-8><title>scroll</title>
+<style>body{font:14px sans-serif;margin:16px}.row{height:90px;margin:6px 0;background:linear-gradient(90deg,#00f,#ff0);position:relative}
+.row div{position:absolute;left:20px;top:15px;width:300px;height:60px;background:#f80}
+.fx{position:fixed;right:20px;top:20px;width:160px;height:60px;background:rgba(0,128,0,.7);color:#fff}</style>
+<div class=fx>fixed box</div>
+<script>
+for (let i = 0; i < 40; i++)
+ document.write(`<div class=row><div style="${i%3==0?'mix-blend-mode:multiply':i%3==1?'opacity:.5':''}">row ${i} ${i%3==0?'multiply':i%3==1?'opacity .5':'plain'}</div></div>`);
+// Scroll in steps so repaint after scrolling is exercised; ends at row ~20.
+let y = 0; const t = setInterval(() => { y += 150; scrollTo(0, y); if (y >= 2000) { clearInterval(t); document.title = 'scrolled ' + scrollY; } }, 100);
+</script>

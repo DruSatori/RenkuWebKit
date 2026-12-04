@@ -1,0 +1,32 @@
+<!doctype html><meta charset=utf-8><title>modes</title>
+<style>body{font:12px sans-serif;margin:12px;background:#fff}
+.c{display:inline-block;vertical-align:top;width:130px;margin:3px;text-align:center}
+.bg{width:130px;height:70px;background:linear-gradient(90deg,#00f,#ff0);position:relative}
+.bg div{position:absolute;left:15px;top:12px;width:100px;height:46px;background:linear-gradient(#f80,#0c8)}
+.bbm{width:130px;height:70px;background:linear-gradient(#f80,#0c8),linear-gradient(90deg,#00f,#ff0)}
+canvas{display:block}</style>
+<h3>gfx2: mix-blend-mode (row 1), background-blend-mode (row 2), canvas globalCompositeOperation (row 3) per mode; the three rows must match</h3>
+<div id=out></div>
+<h3>transforms and nesting: scaled + rotated multiply, multiply inside opacity, multiply inside overflow clip</h3>
+<div style="display:inline-block;width:150px;height:100px;background:linear-gradient(90deg,#00f,#ff0);position:relative;margin:10px">
+ <div style="position:absolute;left:20px;top:20px;width:60px;height:30px;background:#f80;mix-blend-mode:multiply;transform:scale(1.5);transform-origin:0 0">scale</div></div>
+<div style="display:inline-block;width:150px;height:100px;background:linear-gradient(90deg,#00f,#ff0);position:relative;margin:10px">
+ <div style="position:absolute;left:30px;top:25px;width:90px;height:50px;background:#f80;mix-blend-mode:multiply;transform:rotate(20deg)">rotate</div></div>
+<div style="display:inline-block;width:150px;height:100px;background:linear-gradient(90deg,#00f,#ff0);position:relative;margin:10px;opacity:.6">
+ <div style="position:absolute;left:20px;top:20px;width:110px;height:60px;background:#f80;mix-blend-mode:multiply">in opacity .6</div></div>
+<div style="display:inline-block;width:150px;height:100px;background:linear-gradient(90deg,#00f,#ff0);position:relative;margin:10px;overflow:hidden;border-radius:20px">
+ <div style="position:absolute;left:-20px;top:20px;width:190px;height:60px;background:#f80;mix-blend-mode:multiply">clipped by radius</div></div>
+<p id=end>End of page (must be visible).</p>
+<script>
+const modes=['normal','multiply','screen','overlay','darken','lighten','color-dodge','color-burn','hard-light','soft-light','difference','exclusion','hue','saturation','color','luminosity'];
+const out=document.getElementById('out');
+for(const m of modes){
+ const c=document.createElement('div');c.className='c';
+ c.innerHTML=`<div class=bg><div style="mix-blend-mode:${m}"></div></div><div class=bbm style="background-blend-mode:${m},normal"></div><canvas width=130 height=70></canvas>${m}`;
+ out.appendChild(c);
+ const ctx=c.querySelector('canvas').getContext('2d');
+ let g=ctx.createLinearGradient(0,0,130,0);g.addColorStop(0,'#00f');g.addColorStop(1,'#ff0');ctx.fillStyle=g;ctx.fillRect(0,0,130,70);
+ ctx.globalCompositeOperation=m==='normal'?'source-over':m;
+ g=ctx.createLinearGradient(0,12,0,58);g.addColorStop(0,'#f80');g.addColorStop(1,'#0c8');ctx.fillStyle=g;ctx.fillRect(15,12,100,46);
+}
+</script>
