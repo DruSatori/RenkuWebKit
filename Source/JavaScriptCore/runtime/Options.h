@@ -175,6 +175,16 @@ private:
     static unsigned computeNumberOfWorkerThreads(int maxNumberOfWorkerThreads, int minimum = 1);
     static int32_t computePriorityDeltaOfWorkerThreads(int32_t twoCorePriorityDelta, int32_t multiCorePriorityDelta);
     static constexpr bool jitEnabledByDefault() { return isAddress64Bit(); }
+    // Haiku: libroot malloc doesn't scale across threads, so concurrent DFG compiles
+    // slow everything down ~2x (RenkuOS-Swift notes/14). Re-enable once malloc scales.
+    static constexpr bool dfgEnabledByDefault()
+    {
+#if OS(HAIKU)
+        return false;
+#else
+        return jitEnabledByDefault();
+#endif
+    }
     static constexpr bool ipintEnabledByDefault() { return isARM64() || isARM64E() || isX86_64(); }
     static double defaultQuickDFGTierUpThresholdFactor()
     {
