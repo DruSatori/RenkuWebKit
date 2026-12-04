@@ -31,6 +31,7 @@
 
 #include "APIProcessPoolConfiguration.h"
 #include "CacheModel.h"
+#include "DownloadClientHaiku.h"
 #include "PageLoadState.h"
 #include "ProcessTerminationReason.h"
 #include "WebPageProxy.h"
@@ -92,10 +93,11 @@ void BWebPage::SetCacheModel(BWebKitCacheModel model)
     });
 }
 
-void BWebPage::SetDownloadListener(const BMessenger&)
+void BWebPage::SetDownloadListener(const BMessenger& listener)
 {
-    // shortcut: no BWebDownload objects yet (step 3), so nothing is reported;
-    // downloads still complete on the Desktop.
+    ensureOnMainRunLoop([listener] {
+        setWebDownloadListener(listener);
+    });
 }
 
 status_t BWebPage::GetContentsAsMHTML(BDataIO&)

@@ -28,10 +28,12 @@
 #ifndef _WEB_DOWNLOAD_H_
 #define _WEB_DOWNLOAD_H_
 
+#include <Handler.h>
 #include <Path.h>
 #include <String.h>
 
 class BMessenger;
+class DownloadClientHaiku;
 
 enum {
 	B_DOWNLOAD_STARTED = 'dwns',
@@ -46,15 +48,21 @@ enum {
 };
 
 /*!
- * \brief A download, same API as WebKitLegacy.
+ * \brief A download, same API and messages as WebKitLegacy.
  *
- * Not implemented yet on WebKit2: no BWebDownload is ever created (see
- * BWebPage::SetDownloadListener()); the methods exist so applications build.
+ * Delivered in B_DOWNLOAD_ADDED to the BWebPage::SetDownloadListener()
+ * target, which calls Start() with the destination directory; nothing is
+ * written until then. Progress goes to the SetProgressListener() target as
+ * B_DOWNLOAD_STARTED ("path"), B_DOWNLOAD_PROGRESS ("current size",
+ * "expected size") and finally B_DOWNLOAD_REMOVED ("download"), after which
+ * the object is deleted once the listener has handled that message.
+ * Methods may be called from any thread.
  */
-class __attribute__ ((visibility ("default"))) BWebDownload {
+class __attribute__ ((visibility ("default"))) BWebDownload : public BHandler {
 public:
 			void				Start(const BPath& path);
 			void				Cancel();
+
 			void				HasMovedTo(const BPath& path);
 
 			void				SetProgressListener(const BMessenger& listener);
@@ -67,13 +75,16 @@ public:
 			off_t				ExpectedSize() const;
 
 private:
-								BWebDownload();
+			friend class DownloadClientHaiku;
+
+								BWebDownload(DownloadClientHaiku* data);
 								~BWebDownload();
 
 private:
-			BString				fURL;
-			BPath				fPath;
-			BString				fFilename;
+	virtual	void				MessageReceived(BMessage* message);
+
+private:
+			DownloadClientHaiku* fData;
 };
 
 #endif // _WEB_DOWNLOAD_H_

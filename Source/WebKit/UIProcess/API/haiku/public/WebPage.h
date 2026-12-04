@@ -74,7 +74,10 @@ public:
 	 */
 	static	void				ShutdownOnce();
 	static	void				SetCacheModel(BWebKitCacheModel model);
-	/*! \brief Not implemented yet; downloads are saved to the Desktop. */
+	/*!
+	 * \brief Sets the target of B_DOWNLOAD_ADDED ("download": BWebDownload*).
+	 *        Without one, downloads are saved to the Desktop.
+	 */
 	static	void				SetDownloadListener(const BMessenger& listener);
 
 			BWebView*			WebView() const { return fWebView; }

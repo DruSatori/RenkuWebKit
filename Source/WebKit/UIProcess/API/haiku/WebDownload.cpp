@@ -28,54 +28,103 @@
 #include "config.h"
 #include "WebDownload.h"
 
-// shortcut: inert until step 3 (one BWebDownload per DownloadProxy).
+#include "DownloadClientHaiku.h"
 
-BWebDownload::BWebDownload()
+#include <Application.h>
+#include <Messenger.h>
+
+// Created and deleted on the main run loop (the BApplication thread), as a
+// handler of be_app so calls from the application's threads reach
+// DownloadClientHaiku there. Messages to a deleted handler are dropped.
+
+BWebDownload::BWebDownload(DownloadClientHaiku* data)
+    : fData(data)
 {
+    fData->ref();
+    if (be_app->Lock()) {
+        be_app->AddHandler(this);
+        be_app->Unlock();
+    }
 }
 
 BWebDownload::~BWebDownload()
 {
+    if (be_app->Lock()) {
+        be_app->RemoveHandler(this);
+        be_app->Unlock();
+    }
+    fData->deref();
 }
 
-void BWebDownload::Start(const BPath&)
+void BWebDownload::Start(const BPath& path)
 {
+    // The path is chosen here so Path() is valid when Start() returns.
+    if (fData->setDestinationDirectory(path))
+        be_app->PostMessage(kWebDownloadStart, this);
 }
 
 void BWebDownload::Cancel()
 {
+    be_app->PostMessage(kWebDownloadCancel, this);
 }
 
 void BWebDownload::HasMovedTo(const BPath& path)
 {
-    fPath = path;
+    fData->hasMovedTo(path);
 }
 
-void BWebDownload::SetProgressListener(const BMessenger&)
+void BWebDownload::SetProgressListener(const BMessenger& listener)
 {
+    BMessage message(kWebDownloadSetProgressListener);
+    message.AddMessenger("listener", listener);
+    be_app->PostMessage(&message, this);
 }
 
 const BString& BWebDownload::URL() const
 {
-    return fURL;
+    return fData->m_url;
 }
 
 const BPath& BWebDownload::Path() const
 {
-    return fPath;
+    // Only the application's threads change it (Start(), HasMovedTo()).
+    return fData->m_path;
 }
 
 const BString& BWebDownload::Filename() const
 {
-    return fFilename;
+    return fData->m_filename;
 }
 
 off_t BWebDownload::CurrentSize() const
 {
-    return 0;
+    return fData->m_currentSize;
 }
 
 off_t BWebDownload::ExpectedSize() const
 {
-    return 0;
+    return fData->m_expectedSize;
+}
+
+void BWebDownload::MessageReceived(BMessage* message)
+{
+    switch (message->what) {
+    case kWebDownloadStart:
+        fData->start();
+        break;
+    case kWebDownloadCancel:
+        fData->cancel();
+        break;
+    case kWebDownloadSetProgressListener: {
+        BMessenger listener;
+        message->FindMessenger("listener", &listener);
+        fData->setProgressListener(listener);
+        break;
+    }
+    case kWebDownloadDelete:
+        delete this;
+        break;
+    default:
+        BHandler::MessageReceived(message);
+    }
 }
