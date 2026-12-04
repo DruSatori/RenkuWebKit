@@ -28,10 +28,25 @@
 #include "config.h"
 #include "WebSettings.h"
 
-// shortcut: inert until step 4 (shared WebPreferences, proxy, data store
-// paths); WebKit2 runs with its defaults.
+#include "WebPreferences.h"
+#include "WebsiteDataStore.h"
+#include "public/WebPage.h"
+#include <WebCore/CurlProxySettings.h>
+#include <wtf/MainThread.h>
+#include <wtf/URL.h>
+#include <wtf/text/MakeString.h>
+
+#include <Font.h>
+#include <Directory.h>
+#include <FindDirectory.h>
+#include <Path.h>
+
+using namespace WebKit;
 
 BWebSettings::BWebSettings()
+    : fStandardFontSize(0)
+    , fFixedFontSize(0)
+    , fJavascriptEnabled(true)
 {
 }
 
@@ -45,10 +60,23 @@ BWebSettings* BWebSettings::Default()
     return sDefault;
 }
 
-void BWebSettings::SetPersistentStoragePath(const BString&)
+void BWebSettings::SetPersistentStoragePath(const BString& path)
 {
+    // As in WebKitLegacy, an empty path means the user data directory.
+    BPath storagePath;
+    if (path.IsEmpty())
+        find_directory(B_USER_DATA_DIRECTORY, &storagePath);
+    else
+        storagePath.SetTo(path.String());
+    create_directory(storagePath.Path(), 0777);
+
+    ensureOnMainRunLoop([path = BString(storagePath.Path())] {
+        BWebPage::_SetPersistentStoragePath(path);
+    });
 }
 
+// shortcut: the icon database and offline storage setters are ignored;
+// WebKit2 keeps that data under the persistent storage path.
 void BWebSettings::SetIconDatabasePath(const BString&)
 {
 }
@@ -81,38 +109,110 @@ void BWebSettings::SetLocalStoragePath(const BString&)
 {
 }
 
-void BWebSettings::SetSerifFont(const BFont&)
+// WebCore manages styles itself; only the family names a font.
+static BString familyOf(const BFont& font)
 {
+    font_family family;
+    font_style style;
+    font.GetFamilyAndStyle(&family, &style);
+    return BString(family);
 }
 
-void BWebSettings::SetSansSerifFont(const BFont&)
+void BWebSettings::SetSerifFont(const BFont& font)
 {
+    fSerifFont = familyOf(font);
 }
 
-void BWebSettings::SetFixedFont(const BFont&)
+void BWebSettings::SetSansSerifFont(const BFont& font)
 {
+    fSansSerifFont = familyOf(font);
 }
 
-void BWebSettings::SetStandardFont(const BFont&)
+void BWebSettings::SetFixedFont(const BFont& font)
 {
+    fFixedFont = familyOf(font);
 }
 
-void BWebSettings::SetDefaultStandardFontSize(float)
+void BWebSettings::SetStandardFont(const BFont& font)
 {
+    fStandardFont = familyOf(font);
 }
 
-void BWebSettings::SetDefaultFixedFontSize(float)
+void BWebSettings::SetDefaultStandardFontSize(float size)
 {
+    fStandardFontSize = size;
 }
 
-void BWebSettings::SetJavascriptEnabled(bool)
+void BWebSettings::SetDefaultFixedFontSize(float size)
 {
+    fFixedFontSize = size;
 }
 
-void BWebSettings::SetProxyInfo(const BString&, uint32, BProxyType, const BString&, const BString&)
+void BWebSettings::SetJavascriptEnabled(bool enable)
 {
+    fJavascriptEnabled = enable;
+}
+
+static const char* proxyScheme(BProxyType type)
+{
+    switch (type) {
+    case B_PROXY_TYPE_SOCKS4:
+        return "socks4";
+    case B_PROXY_TYPE_SOCKS4A:
+        return "socks4a";
+    case B_PROXY_TYPE_SOCKS5:
+        return "socks5";
+    case B_PROXY_TYPE_SOCKS5_HOSTNAME:
+        return "socks5h";
+    case B_PROXY_TYPE_HTTP:
+    default:
+        return "http";
+    }
+}
+
+void BWebSettings::SetProxyInfo(const BString& host, uint32 port, BProxyType type,
+    const BString& username, const BString& password)
+{
+    WebCore::CurlProxySettings settings { WebCore::CurlProxySettings::Mode::NoProxy };
+    if (!host.IsEmpty()) {
+        String url = makeString(String::fromLatin1(proxyScheme(type)), "://"_s, String::fromUTF8(host.String()));
+        if (port)
+            url = makeString(url, ':', port);
+        settings = WebCore::CurlProxySettings(URL { url }, String());
+        if (!username.IsEmpty())
+            settings.setUserPass(String::fromUTF8(username.String()), String::fromUTF8(password.String()));
+    }
+
+    // Sent to the running NetworkProcess and kept for sessions created later.
+    ensureOnMainRunLoop([settings = WTF::move(settings)] () mutable {
+        BWebPage::sharedDataStore().setNetworkProxySettings(WTF::move(settings));
+    });
 }
 
 void BWebSettings::Apply()
 {
+    ensureOnMainRunLoop([standardFont = String::fromUTF8(fStandardFont.String()),
+        serifFont = String::fromUTF8(fSerifFont.String()),
+        sansSerifFont = String::fromUTF8(fSansSerifFont.String()),
+        fixedFont = String::fromUTF8(fFixedFont.String()),
+        standardFontSize = fStandardFontSize, fixedFontSize = fFixedFontSize,
+        javascriptEnabled = fJavascriptEnabled] {
+        WebPreferences& preferences = BWebPage::sharedPreferences();
+        // One update of every page instead of one per setting.
+        preferences.startBatchingUpdates();
+        if (!standardFont.isEmpty())
+            preferences.setStandardFontFamily(standardFont);
+        if (!serifFont.isEmpty())
+            preferences.setSerifFontFamily(serifFont);
+        if (!sansSerifFont.isEmpty())
+            preferences.setSansSerifFontFamily(sansSerifFont);
+        if (!fixedFont.isEmpty())
+            preferences.setFixedFontFamily(fixedFont);
+        if (standardFontSize > 0)
+            preferences.setDefaultFontSize(standardFontSize);
+        if (fixedFontSize > 0)
+            preferences.setDefaultFixedFontSize(fixedFontSize);
+        preferences.setJavaScriptEnabled(javascriptEnabled);
+        preferences.endBatchingUpdates();
+    });
 }

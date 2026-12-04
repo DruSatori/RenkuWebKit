@@ -39,7 +39,9 @@ class BWebView;
 class UIClientHaiku;
 
 namespace WebKit {
+class WebPreferences;
 class WebProcessPool;
+class WebsiteDataStore;
 }
 
 enum {
@@ -105,9 +107,15 @@ public:
 private:
 	friend class BWebView;
 	friend class UIClientHaiku;
+	friend class BWebSettings;
 
-	// The process pool shared by all views.
+	// The process pool, preferences and data store shared by all views
+	// (BApplication thread only).
 	static	WebKit::WebProcessPool& sharedProcessPool();
+	static	WebKit::WebPreferences& sharedPreferences();
+	static	WebKit::WebsiteDataStore& sharedDataStore();
+	// Set by BWebSettings::SetPersistentStoragePath() before the first view.
+	static	void				_SetPersistentStoragePath(const BString& path);
 
 								BWebPage(BWebView* webView);
 								~BWebPage();

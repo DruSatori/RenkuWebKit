@@ -45,9 +45,13 @@ enum BProxyType {
 /*!
  * \brief Engine settings, same API as WebKitLegacy.
  *
- * Not implemented yet on WebKit2: every setter is accepted and ignored, the
- * engine runs with its defaults (no persistent storage path, no proxy, default
- * fonts).
+ * Fonts, font sizes and JavaScript are kept until Apply(), which pushes them
+ * to every open and future view. SetProxyInfo() takes effect at once.
+ * SetPersistentStoragePath() must be called before the first BWebView is
+ * created. The icon database and offline storage setters are ignored (the
+ * persistent storage path covers WebKit2's storage).
+ *
+ * Call one BWebSettings from one thread at a time.
  */
 class __attribute__ ((visibility ("default"))) BWebSettings {
 public:
@@ -85,6 +89,16 @@ public:
 private:
 								BWebSettings();
 								~BWebSettings();
+
+	// Pending until Apply(); an empty family or a size <= 0 keeps the
+	// current value.
+			BString				fStandardFont;
+			BString				fSerifFont;
+			BString				fSansSerifFont;
+			BString				fFixedFont;
+			float				fStandardFontSize;
+			float				fFixedFontSize;
+			bool				fJavascriptEnabled;
 };
 
 #endif // _WEB_SETTINGS_H_

@@ -35,13 +35,19 @@
 #include "PageLoadState.h"
 #include "ProcessTerminationReason.h"
 #include "WebPageProxy.h"
+#include "WebPreferences.h"
 #include "WebProcessPool.h"
 #include "WebView.h"
 #include "WebViewConstants.h"
 #include "WebsiteDataStore.h"
+#include "WebsiteDataStoreConfiguration.h"
+#include <wtf/FileSystem.h>
 #include <wtf/MainThread.h>
+#include <wtf/NeverDestroyed.h>
 #include <wtf/RefPtr.h>
 #include <wtf/RunLoop.h>
+
+#include <stdio.h>
 
 using namespace WebKit;
 
@@ -63,6 +69,55 @@ WebProcessPool& BWebPage::sharedProcessPool()
         return WebProcessPool::create(configuration.get()).leakRef();
     }();
     return sPool;
+}
+
+WebPreferences& BWebPage::sharedPreferences()
+{
+    // One instance for every view, so BWebSettings::Apply() reaches all of
+    // them (WebPreferences pushes changes to each page using it).
+    static WebPreferences& sPreferences = [] () -> WebPreferences& {
+        Ref<WebPreferences> prefs = WebPreferences::create(String(), "WebKit2."_s, "WebKit2."_s);
+        prefs->setDeveloperExtrasEnabled(true);
+        prefs->setAcceleratedCompositingEnabled(false);
+        // Include links in the tab focus chain not just form controls.
+        prefs->setTabsToLinks(true);
+        return prefs.leakRef();
+    }();
+    return sPreferences;
+}
+
+static RefPtr<WebsiteDataStore>& sharedDataStoreSlot()
+{
+    static NeverDestroyed<RefPtr<WebsiteDataStore>> sDataStore;
+    return sDataStore.get();
+}
+
+WebsiteDataStore& BWebPage::sharedDataStore()
+{
+    // Without SetPersistentStoragePath() the engine default is used.
+    auto& dataStore = sharedDataStoreSlot();
+    if (!dataStore)
+        dataStore = &WebsiteDataStore::defaultDataStore();
+    return *dataStore;
+}
+
+void BWebPage::_SetPersistentStoragePath(const BString& path)
+{
+    auto& dataStore = sharedDataStoreSlot();
+    if (dataStore) {
+        // The data store's paths are fixed once a page or a setting uses it.
+        fprintf(stderr, "BWebSettings::SetPersistentStoragePath(): ignored, "
+            "call it before creating the first BWebView\n");
+        return;
+    }
+
+    String base = String::fromUTF8(path.String());
+    Ref<WebsiteDataStoreConfiguration> configuration
+        = WebsiteDataStoreConfiguration::createWithBaseDirectories(base, base);
+    // Only Cocoa derives a cookie file from the base directory. Same name as
+    // the curl default (cookie.jar.db), so existing cookie stores carry over.
+    configuration->setCookieStorageFile(FileSystem::pathByAppendingComponent(base, "cookie.jar.db"_s));
+    dataStore = WebsiteDataStore::create(WTF::move(configuration), PAL::SessionID::generatePersistentSessionID());
 }
 
 void BWebPage::InitializeOnce()

@@ -145,7 +145,9 @@ static std::optional<String> createProxyUrl(const URL &url)
     if (!port)
         return std::nullopt;
 
-    auto userpass = url.hasCredentials() ? makeString(url.user(), ':', url.password(), '@') : String();
+    // Keep the credentials percent-encoded: libcurl decodes them, and a raw
+    // '@', ':' or '/' in a decoded password would break the proxy URL.
+    auto userpass = url.hasCredentials() ? makeString(url.encodedUser(), ':', url.encodedPassword(), '@') : String();
     return makeString(url.protocol(), "://"_s, userpass, url.host(), ':', *port);
 }
 

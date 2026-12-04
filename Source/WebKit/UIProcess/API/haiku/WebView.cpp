@@ -104,14 +104,9 @@ BWebView::BWebView(const char* name, BPrivate::Network::BUrlContext*)
 {
     Ref<API::PageConfiguration> config = API::PageConfiguration::create();
 
-    Ref<WebPreferences> prefs = WebPreferences::create(String(), "WebKit2."_s, "WebKit2."_s);
-    prefs->setDeveloperExtrasEnabled(true);
-    prefs->setAcceleratedCompositingEnabled(false);
-    // Include links in the tab focus chain not just form controls.
-    prefs->setTabsToLinks(true);
-    config->setPreferences(prefs.ptr());
-
+    config->setPreferences(&BWebPage::sharedPreferences());
     config->setProcessPool(&BWebPage::sharedProcessPool());
+    config->setWebsiteDataStore(&BWebPage::sharedDataStore());
 
     // Force a visible focus ring on keyboard-focused elements even when the
     // page's CSS uses `outline: none` on :focus.
