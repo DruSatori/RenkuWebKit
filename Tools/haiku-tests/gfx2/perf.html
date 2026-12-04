@@ -1,0 +1,14 @@
+<!doctype html><meta charset=utf-8><title>perf</title>
+<style>body{font:12px sans-serif;margin:8px;background:linear-gradient(90deg,#cdf,#ffc)}
+.k{display:inline-block;width:110px;height:60px;margin:3px;background:#f80;position:relative}
+.k i{position:absolute;left:8px;top:8px;width:40px;height:20px;background:#08f}</style>
+<p>gfx2 perf: 60 cards repainted every frame. ?none = plain, ?opacity = opacity .8 with a child (transparency layer), ?blend = mix-blend-mode multiply. Title shows frames painted in 5 s.</p>
+<div id=g></div>
+<script>
+const mode=location.search.slice(1)||'none', g=document.getElementById('g');
+for(let i=0;i<60;i++){const d=document.createElement('div');d.className='k';d.innerHTML='<i></i>card '+i;
+ if(mode=='opacity')d.style.opacity=.8; if(mode=='blend')d.style.mixBlendMode='multiply'; g.appendChild(d);}
+let n=0,t0=performance.now();
+function f(t){n++;g.style.marginLeft=(n%2)+'px'; if(t-t0<5000)requestAnimationFrame(f); else document.title=mode+' frames '+n;}
+setTimeout(()=>{t0=performance.now();requestAnimationFrame(f)},1500);
+</script>

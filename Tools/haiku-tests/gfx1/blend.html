@@ -1,0 +1,23 @@
+<!doctype html><meta charset=utf-8><title>blend</title>
+<style>body{font:14px sans-serif;margin:16px;background:#fff}
+.bg{display:inline-block;vertical-align:top;width:170px;height:120px;margin:6px;background:linear-gradient(90deg,#00f,#ff0);position:relative}
+.bg div{position:absolute;left:20px;top:20px;width:130px;height:80px;background:#f80;padding:4px;box-sizing:border-box}
+.bbm{display:inline-block;vertical-align:top;width:170px;height:120px;margin:6px;background-image:linear-gradient(90deg,#f80,#f80),url(photo.jpg);background-size:cover;color:#fff}</style>
+<h3>gfx1: mix-blend-mode (orange box over blue-yellow gradient)</h3>
+<div class=bg><div>normal</div></div>
+<div class=bg><div style="mix-blend-mode:darken">darken</div></div>
+<div class=bg><div style="mix-blend-mode:lighten">lighten</div></div>
+<div class=bg><div style="mix-blend-mode:difference">difference</div></div>
+<div class=bg><div style="mix-blend-mode:multiply">multiply</div></div>
+<div class=bg><div style="mix-blend-mode:screen">screen</div></div>
+<div class=bg><div style="mix-blend-mode:overlay">overlay</div></div>
+<h3>background-blend-mode (orange layer over photo)</h3>
+<div class=bbm>normal</div>
+<div class=bbm style="background-blend-mode:darken">darken</div>
+<div class=bbm style="background-blend-mode:lighten">lighten</div>
+<div class=bbm style="background-blend-mode:difference">difference</div>
+<div class=bbm style="background-blend-mode:multiply">multiply</div>
+<h3>background-blend-mode on colour + gradient</h3>
+<div class=bbm style="background:linear-gradient(90deg,#00f,#ff0),#f80;background-blend-mode:darken">darken</div>
+<div class=bbm style="background:linear-gradient(90deg,#00f,#ff0),#f80;background-blend-mode:difference">difference</div>
+<p>Expected darken: left black-ish, right orange; lighten: left magenta-ish (#f8f), right yellow; difference: left #f8f, right #07f. Modes not native to app_server (multiply, screen, overlay) are Stage 2 and draw as normal.</p>

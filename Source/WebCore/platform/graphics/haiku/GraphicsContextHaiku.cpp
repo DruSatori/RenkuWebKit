@@ -39,7 +39,10 @@
 #include "Path.h"
 #include "TransformationMatrix.h"
 #include "ShadowBlur.h"
+#include "SoftwareBlendHaiku.h"
 
+#include <wtf/MainThread.h>
+#include <wtf/NeverDestroyed.h>
 #include <wtf/text/CString.h>
 #include <wtf/text/TextStream.h>
 #include <Bitmap.h>
@@ -77,6 +80,103 @@ public:
 
 namespace WebCore {
 
+// The blend modes that popLayer blends in software; the others (normal, plus-*) go to app_server.
+static std::optional<SoftwareBlend::Mode> softwareBlendMode(BlendMode mode)
+{
+    switch (mode) {
+    case BlendMode::Multiply: return SoftwareBlend::Mode::Multiply;
+    case BlendMode::Screen: return SoftwareBlend::Mode::Screen;
+    case BlendMode::Overlay: return SoftwareBlend::Mode::Overlay;
+    case BlendMode::Darken: return SoftwareBlend::Mode::Darken;
+    case BlendMode::Lighten: return SoftwareBlend::Mode::Lighten;
+    case BlendMode::ColorDodge: return SoftwareBlend::Mode::ColorDodge;
+    case BlendMode::ColorBurn: return SoftwareBlend::Mode::ColorBurn;
+    case BlendMode::HardLight: return SoftwareBlend::Mode::HardLight;
+    case BlendMode::SoftLight: return SoftwareBlend::Mode::SoftLight;
+    case BlendMode::Difference: return SoftwareBlend::Mode::Difference;
+    case BlendMode::Exclusion: return SoftwareBlend::Mode::Exclusion;
+    case BlendMode::Hue: return SoftwareBlend::Mode::Hue;
+    case BlendMode::Saturation: return SoftwareBlend::Mode::Saturation;
+    case BlendMode::Color: return SoftwareBlend::Mode::Color;
+    case BlendMode::Luminosity: return SoftwareBlend::Mode::Luminosity;
+    default: return std::nullopt;
+    }
+}
+
+// Creating a BBitmap that accepts views costs several app_server round trips, which halved the
+// paint rate of a page with 60 opacity layers, so layer bitmaps are pooled (main thread only: the
+// pooled bitmaps stay locked by the thread that created them).
+static constexpr size_t layerPoolSize = 4;
+static Vector<std::unique_ptr<BBitmap>>& layerPool()
+{
+    static NeverDestroyed<Vector<std::unique_ptr<BBitmap>>> pool;
+    return pool;
+}
+
+static std::unique_ptr<BBitmap> takeLayerBitmap(int32 width, int32 height)
+{
+    bool pooled = isMainThread();
+    if (pooled) {
+        auto& pool = layerPool();
+        for (size_t i = 0; i < pool.size(); ++i) {
+            BRect bounds = pool[i]->Bounds();
+            if (bounds.IntegerWidth() + 1 >= width && bounds.IntegerHeight() + 1 >= height) {
+                auto bitmap = std::move(pool[i]);
+                pool.removeAt(i);
+                return bitmap;
+            }
+        }
+    }
+    // Rounded up so a pooled bitmap fits more layers.
+    if (pooled) {
+        width = roundUpToMultipleOf(64, width);
+        height = roundUpToMultipleOf(64, height);
+    }
+    auto bitmap = std::make_unique<BBitmap>(BRect(0, 0, width - 1, height - 1), B_RGBA32, true);
+    if (!bitmap->IsValid())
+        return nullptr;
+    bitmap->AddChild(new BView(bitmap->Bounds(), "WebKit layer", 0, 0));
+    bitmap->Lock();
+    return bitmap;
+}
+
+static void returnLayerBitmap(std::unique_ptr<BBitmap> bitmap)
+{
+    if (!isMainThread())
+        return;
+    auto& pool = layerPool();
+    if (pool.size() < layerPoolSize)
+        pool.append(std::move(bitmap));
+}
+
+// Draws one primitive with a blend mode app_server lacks (background-blend-mode, canvas
+// globalCompositeOperation): the primitive goes into a layer the size of its device bounds, which
+// popLayer then blends onto the destination. Does nothing for normal blending or inside another scope.
+class SoftwareBlendScope {
+public:
+    SoftwareBlendScope(GraphicsContextHaiku& context, BlendMode mode, const FloatRect& userRect)
+    {
+        if (!softwareBlendMode(mode) || (!context.m_layers.isEmpty() && context.m_layers.last().drawScope))
+            return;
+        // TransformTo, not Transform(): BView::Transform() is only the current state's own part.
+        BPoint corners[4] = { userRect.minXMinYCorner(), userRect.maxXMinYCorner(), userRect.minXMaxYCorner(), userRect.maxXMaxYCorner() };
+        context.m_view->TransformTo(B_VIEW_COORDINATES).Apply(corners, 4);
+        BRect deviceRect(std::min({ corners[0].x, corners[1].x, corners[2].x, corners[3].x }), std::min({ corners[0].y, corners[1].y, corners[2].y, corners[3].y }),
+            std::max({ corners[0].x, corners[1].x, corners[2].x, corners[3].x }), std::max({ corners[0].y, corners[1].y, corners[2].y, corners[3].y }));
+        context.pushLayer(1, CompositeOperator::SourceOver, mode, true, &deviceRect);
+        m_context = &context;
+    }
+    ~SoftwareBlendScope()
+    {
+        if (m_context)
+            m_context->popLayer();
+    }
+    bool active() const { return m_context; }
+
+private:
+    GraphicsContextHaiku* m_context { nullptr };
+};
+
 GraphicsContextHaiku::GraphicsContextHaiku(BView* view, RefPtr<BitmapRef> bitmap)
     : GraphicsContext(IsDeferred::No, {
         GraphicsContextState::Change::StrokeThickness,
@@ -91,6 +191,7 @@ GraphicsContextHaiku::GraphicsContextHaiku(BView* view, RefPtr<BitmapRef> bitmap
     , m_view(view)
     , m_strokeStyle(B_SOLID_HIGH)
     , m_painter(nullptr)
+    , m_targetBitmap(bitmap.get())
 {
     HGTRACE(("============= GraphicsContextHaiku new %p =============\n", view));
     didUpdateState(m_state);
@@ -135,8 +236,11 @@ void GraphicsContextHaiku::drawBitmap(BBitmap* image, const FloatRect& destRect,
     HGTRACE(("drawBitmap:  src([%f:%f] [%f:%f])\n", srcRect.x(), srcRect.y(), srcRect.width(), srcRect.height()));
     HGTRACE(("            dest([%f:%f] [%f:%f])\n", destRect.x(), destRect.y(), destRect.width(), destRect.height()));
 
-    BlendModeGuard guard(m_view);
-    setCompositeOperation(options.compositeOperator());
+    // Apply the image's operator and blend mode (background-blend-mode, canvas) for this draw only,
+    // restoring through the state so m_state and the view stay in step.
+    CompositeMode savedCompositeMode = compositeMode();
+    SoftwareBlendScope blendScope(*this, options.blendMode(), destRect);
+    setCompositeOperation(options.compositeOperator(), blendScope.active() ? BlendMode::Normal : options.blendMode());
 
     // Test using example site at
     // http://www.meyerweb.com/eric/css/edge/complexspiral/demo.html
@@ -144,7 +248,6 @@ void GraphicsContextHaiku::drawBitmap(BBitmap* image, const FloatRect& destRect,
 
     uint32 flags = 0;
 
-    // TODO handle more things from options (blend mode, etc)
     // Default (most images) and Low also smooth, as the Cairo and Skia ports do;
     // only image-rendering: pixelated / crisp-edges asks for nearest neighbour.
     if (options.interpolationQuality() != InterpolationQuality::DoNotInterpolate)
@@ -153,6 +256,7 @@ void GraphicsContextHaiku::drawBitmap(BBitmap* image, const FloatRect& destRect,
     // FIXME: Async doesn't draw shadows (rarely they do appear,
     // so there is a data race somewhere)
     m_view->DrawBitmap(image, BRect(srcRect), BRect(destRect), flags);
+    setCompositeMode(savedCompositeMode);
 }
 
 // This is only used to draw borders.
@@ -216,6 +320,9 @@ void GraphicsContextHaiku::strokeRect(const FloatRect& rect, float width)
 void GraphicsContextHaiku::strokePath(const Path& path)
 {
     HGTRACE(("strokePath: (--todo print values)\n"));
+    FloatRect strokeBounds = path.fastBoundingRect();
+    strokeBounds.inflate(strokeThickness());
+    SoftwareBlendScope blendScope(*this, compositeMode().blendMode, strokeBounds);
     m_view->MovePenTo(B_ORIGIN);
 
     // TODO: stroke the shadow (cf shadowAndStrokeCurrentCairoPath)
@@ -234,6 +341,7 @@ void GraphicsContextHaiku::strokePath(const Path& path)
 void GraphicsContextHaiku::fillRect(const FloatRect& rect, const Color& color)
 {
     HGTRACE(("fillRect(color): [%f:%f] [%f:%f]\n", rect.x(), rect.y(), rect.width(), rect.height()));
+    SoftwareBlendScope blendScope(*this, compositeMode().blendMode, rect);
 
     if (hasDropShadow()) {
         HGTRACE(("hasDropShadow begin\n"));
@@ -259,6 +367,7 @@ void GraphicsContextHaiku::fillRect(const FloatRect& rect, const Color& color)
 void GraphicsContextHaiku::fillRect(const FloatRect& rect, RequiresClipToRect requiresClipToRect)
 {
     HGTRACE(("fillRect: [%f:%f] [%f:%f]\n", rect.x(), rect.y(), rect.width(), rect.height()));
+    SoftwareBlendScope blendScope(*this, compositeMode().blendMode, rect);
     if (RefPtr fillGradient = this->fillGradient()) {
         fillRect(rect, *fillGradient, fillGradientSpaceTransform(), requiresClipToRect);
         return;
@@ -284,13 +393,13 @@ void GraphicsContextHaiku::fillRect(const FloatRect& rect, RequiresClipToRect re
     m_fillBitmap->Unlock();
 }
 
-void GraphicsContextHaiku::fillRect(const WebCore::FloatRect& r, WebCore::Gradient& g, const WebCore::AffineTransform&, RequiresClipToRect requiresClipToRect)
+void GraphicsContextHaiku::fillRect(const WebCore::FloatRect& r, WebCore::Gradient& g, const WebCore::AffineTransform&, RequiresClipToRect)
 {
     HGTRACE(("fillRect(gradient): [%f:%f] [%f:%f]\n", r.x(), r.y(), r.width(), r.height()));
-    if (requiresClipToRect == RequiresClipToRect::Yes) {
-        m_view->ClipToRect(r);
-    }
-    
+    SoftwareBlendScope blendScope(*this, compositeMode().blendMode, r);
+    // No ClipToRect: FillRect already stays inside r, and an unbalanced ClipToRect here
+    // clipped every later draw in this context to r.
+
     // TODO handle the transform
     m_view->FillRect(r, g.getHaikuGradient());
 }
@@ -300,6 +409,7 @@ void GraphicsContextHaiku::fillRoundedRectImpl(const FloatRoundedRect& roundRect
     HGTRACE(("fillRoundedRectImpl: [%f:%f] [%f:%f]\n", roundRect.rect().x(), roundRect.rect().y(), roundRect.rect().width(), roundRect.rect().height()));
     if (!color.isVisible())
         return;
+    SoftwareBlendScope blendScope(*this, compositeMode().blendMode, roundRect.rect());
 
     const FloatRect& rect = roundRect.rect();
     const FloatSize& topLeft = roundRect.radii().topLeft();
@@ -451,6 +561,7 @@ void GraphicsContextHaiku::fillPath(const Path& path)
     delete pathBitmap;
 #endif
     HGTRACE(("fillPath: (--todo print values)\n"));
+    SoftwareBlendScope blendScope(*this, compositeMode().blendMode, path.fastBoundingRect());
     m_view->SetFillRule(fillRule() == WindRule::NonZero ? B_NONZERO : B_EVEN_ODD);
     m_view->MovePenTo(B_ORIGIN);
 
@@ -527,11 +638,12 @@ void GraphicsContextHaiku::drawPattern(const NativeImage& image, const FloatRect
 
 void GraphicsContextHaiku::drawBitmap(BBitmap* image, const WebCore::FloatSize& size, const FloatRect& destRect,
     const FloatRect& tileRect, const AffineTransform&,
-    const FloatPoint& phase, const FloatSize& spacing, const ImagePaintingOptions&)
+    const FloatPoint& phase, const FloatSize& spacing, const ImagePaintingOptions& options)
 {
     HGTRACE(("drawBitmap: (--todo print values)\n"));
     if (!image->IsValid()) // If the image hasn't fully loaded.
         return;
+    SoftwareBlendScope blendScope(*this, options.blendMode(), destRect);
 
     m_view->PushState();
 
@@ -641,10 +753,15 @@ void GraphicsContextHaiku::drawDotsForDocumentMarker(WebCore::FloatRect const&,
 void GraphicsContextHaiku::clearRect(const FloatRect& rect)
 {
     HGTRACE(("clearRect: [%f:%f] [%f:%f]\n", rect.x(), rect.y(), rect.width(), rect.height()));
-    m_view->SetHighColor(0, 0, 0, 0);
-    m_view->SetDrawingMode(B_OP_COPY);
-    m_view->FillRect(rect);
+    // B_OP_COPY writes alpha 255 once a transform is set (app_server then takes the AGG path),
+    // which left cleared areas opaque black, e.g. the source buffer of every CSS filter.
+    // The CLEAR alpha function zeroes all four channels in both paths.
+    m_view->PushState();
+    m_view->SetHighColor(0, 0, 0, 255);
     m_view->SetDrawingMode(B_OP_ALPHA);
+    m_view->SetBlendingMode(B_PIXEL_ALPHA, B_ALPHA_COMPOSITE_CLEAR);
+    m_view->FillRect(rect);
+    m_view->PopState();
 }
 
 void GraphicsContextHaiku::setLineCap(LineCap lineCap)
@@ -745,6 +862,77 @@ void GraphicsContextHaiku::setCTM(const AffineTransform& transform)
     m_view->SetTransform(transform);
 }
 
+// Maps a WebCore composite operator and blend mode to the closest app_server alpha function.
+static alpha_function alphaFunctionFor(CompositeOperator operation, BlendMode blendMode)
+{
+    alpha_function blending_mode = B_ALPHA_COMPOSITE;
+    switch (operation) {
+        case CompositeOperator::SourceOver:
+            blending_mode = B_ALPHA_COMPOSITE_SOURCE_OVER;
+            break;
+        // PlusLighter/PlusDarker: approximations, app_server has no additive mode.
+        case CompositeOperator::PlusLighter:
+            blending_mode = B_ALPHA_COMPOSITE_LIGHTEN;
+            break;
+        case CompositeOperator::Difference:
+            blending_mode = B_ALPHA_COMPOSITE_DIFFERENCE;
+            break;
+        case CompositeOperator::PlusDarker:
+            blending_mode = B_ALPHA_COMPOSITE_DARKEN;
+            break;
+        case CompositeOperator::Clear:
+            blending_mode = B_ALPHA_COMPOSITE_CLEAR;
+            break;
+        case CompositeOperator::DestinationOut:
+            blending_mode = B_ALPHA_COMPOSITE_DESTINATION_OUT;
+            break;
+        case CompositeOperator::SourceAtop:
+            blending_mode = B_ALPHA_COMPOSITE_SOURCE_ATOP;
+            break;
+        case CompositeOperator::SourceIn:
+            blending_mode = B_ALPHA_COMPOSITE_SOURCE_IN;
+            break;
+        case CompositeOperator::SourceOut:
+            blending_mode = B_ALPHA_COMPOSITE_SOURCE_OUT;
+            break;
+        case CompositeOperator::DestinationOver:
+            blending_mode = B_ALPHA_COMPOSITE_DESTINATION_OVER;
+            break;
+        case CompositeOperator::DestinationAtop:
+            blending_mode = B_ALPHA_COMPOSITE_DESTINATION_ATOP;
+            break;
+        case CompositeOperator::DestinationIn:
+            blending_mode = B_ALPHA_COMPOSITE_DESTINATION_IN;
+            break;
+        case CompositeOperator::XOR:
+            blending_mode = B_ALPHA_COMPOSITE_XOR;
+            break;
+        case CompositeOperator::Copy:
+            // Approximation: app_server has no plain source-copy alpha function.
+            blending_mode = B_ALPHA_COMPOSITE;
+            break;
+        default:
+            fprintf(stderr, "GraphicsContext::setCompositeOperation: Unsupported composite operation %s\n",
+                    compositeOperatorName(operation, blendMode).utf8().data());
+    }
+    // The blend modes app_server has natively override the operator; the others draw as source-over
+    // here and are blended by popLayer (transparency layers, SoftwareBlendScope draws).
+    switch (blendMode) {
+    case BlendMode::Darken:
+        blending_mode = B_ALPHA_COMPOSITE_DARKEN;
+        break;
+    case BlendMode::Lighten:
+        blending_mode = B_ALPHA_COMPOSITE_LIGHTEN;
+        break;
+    case BlendMode::Difference:
+        blending_mode = B_ALPHA_COMPOSITE_DIFFERENCE;
+        break;
+    default:
+        break;
+    }
+    return blending_mode;
+}
+
 void GraphicsContextHaiku::didUpdateState(GraphicsContextState& state)
 {
     if(state.changes().isEmpty()) {
@@ -833,57 +1021,8 @@ void GraphicsContextHaiku::didUpdateState(GraphicsContextState& state)
         m_view->SetBlendingMode(B_PIXEL_ALPHA, blending_mode);*/
     }
     if (state.changes().contains(GraphicsContextState::Change::CompositeMode)) {
-        drawing_mode mode = B_OP_ALPHA;
-        alpha_function blending_mode = B_ALPHA_COMPOSITE;
-        switch (compositeOperation()) {
-            case CompositeOperator::SourceOver:
-                blending_mode = B_ALPHA_COMPOSITE_SOURCE_OVER;
-                break;
-            case CompositeOperator::PlusLighter:
-                blending_mode = B_ALPHA_COMPOSITE_LIGHTEN;
-                break;
-            case CompositeOperator::Difference:
-                blending_mode = B_ALPHA_COMPOSITE_DIFFERENCE;
-                break;
-            case CompositeOperator::PlusDarker:
-                blending_mode = B_ALPHA_COMPOSITE_DARKEN;
-                break;
-            case CompositeOperator::Clear:
-                blending_mode = B_ALPHA_COMPOSITE_CLEAR;
-                break;
-            case CompositeOperator::DestinationOut:
-                blending_mode = B_ALPHA_COMPOSITE_DESTINATION_OUT;
-                break;
-            case CompositeOperator::SourceAtop:
-                blending_mode = B_ALPHA_COMPOSITE_SOURCE_ATOP;
-                break;
-            case CompositeOperator::SourceIn:
-                blending_mode = B_ALPHA_COMPOSITE_SOURCE_IN;
-                break;
-            case CompositeOperator::SourceOut:
-                blending_mode = B_ALPHA_COMPOSITE_SOURCE_OUT;
-                break;
-            case CompositeOperator::DestinationOver:
-                blending_mode = B_ALPHA_COMPOSITE_DESTINATION_OVER;
-                break;
-            case CompositeOperator::DestinationAtop:
-                blending_mode = B_ALPHA_COMPOSITE_DESTINATION_ATOP;
-                break;
-            case CompositeOperator::DestinationIn:
-                blending_mode = B_ALPHA_COMPOSITE_DESTINATION_IN;
-                break;
-            case CompositeOperator::XOR:
-                blending_mode = B_ALPHA_COMPOSITE_XOR;
-                break;
-            case CompositeOperator::Copy:
-                blending_mode = B_ALPHA_COMPOSITE;
-                break;
-            default:
-                fprintf(stderr, "GraphicsContext::setCompositeOperation: Unsupported composite operation %s\n",
-                        compositeOperatorName(compositeMode().operation, compositeMode().blendMode).utf8().data());
-        }
-        m_view->SetDrawingMode(mode);
-        m_view->SetBlendingMode(B_PIXEL_ALPHA, blending_mode);
+        m_view->SetDrawingMode(B_OP_ALPHA);
+        m_view->SetBlendingMode(B_PIXEL_ALPHA, alphaFunctionFor(compositeOperation(), compositeMode().blendMode));
     }
 #if 0
         TextDrawingMode             = 1 << 9,
@@ -922,15 +1061,152 @@ void GraphicsContextHaiku::beginTransparencyLayer(float opacity)
     HGTRACE(("beginTransparencyLayer: %f\n", opacity));
     GraphicsContext::beginTransparencyLayer(opacity);
     save(GraphicsContextState::Purpose::TransparencyLayer);
-    m_view->BeginLayer(static_cast<uint8>(opacity * 255.0));
+    pushLayer(opacity, compositeOperation(), compositeMode().blendMode, false);
+    // As Skia does: the operator and blend mode apply to the layer as a whole when it ends.
+    setCompositeMode({ CompositeOperator::SourceOver, BlendMode::Normal });
+}
+
+void GraphicsContextHaiku::beginTransparencyLayer(CompositeOperator operation, BlendMode blendMode)
+{
+    HGTRACE(("beginTransparencyLayer: op %d blend %d\n", (int)operation, (int)blendMode));
+    GraphicsContext::beginTransparencyLayer(operation, blendMode);
+    save(GraphicsContextState::Purpose::TransparencyLayer);
+    pushLayer(alpha(), operation, blendMode, false);
+    setCompositeMode({ CompositeOperator::SourceOver, BlendMode::Normal });
+    if (alpha() != 1)
+        setAlpha(1);
 }
 
 void GraphicsContextHaiku::endTransparencyLayer()
 {
     HGTRACE(("endTransparencyLayer: no values\n"));
     GraphicsContext::endTransparencyLayer();
-    m_view->EndLayer();
+    popLayer();
     restore(GraphicsContextState::Purpose::TransparencyLayer);
+}
+
+// Not BView::BeginLayer: app_server records the layer as a BPicture and replays it at EndLayer, and
+// its playback (CanvasCallbacks::PopState in ServerPicture.cpp) does not update the drawing region
+// after a PopState, so a clip set and popped inside a layer kept clipping everything drawn after it
+// in that layer. Any page with mix-blend-mode isolates its root in a layer, so content after the
+// first clipped element vanished. Pictures also drop SetBlendingMode and cannot blend.
+void GraphicsContextHaiku::pushLayer(float opacity, CompositeOperator op, BlendMode blendMode, bool drawScope, const BRect* deviceBoundsHint)
+{
+    Layer layer { nullptr, m_view, m_targetBitmap, BRect(), opacity, op, blendMode, drawScope };
+
+    // The layer covers the clip bounds in device pixels (GetClippingRegion is not transformed).
+    BRegion clip;
+    m_view->GetClippingRegion(&clip);
+    BRect rect = clip.Frame();
+    if (deviceBoundsHint) {
+        // One pixel more on each side for antialiased edges.
+        rect = rect & BRect(floorf(deviceBoundsHint->left) - 1, floorf(deviceBoundsHint->top) - 1,
+            ceilf(deviceBoundsHint->right) + 1, ceilf(deviceBoundsHint->bottom) + 1);
+    }
+
+    if (rect.IsValid()) {
+        int32 width = rect.IntegerWidth() + 1;
+        int32 height = rect.IntegerHeight() + 1;
+        if (auto bitmap = takeLayerBitmap(width, height)) {
+            BView* view = bitmap->ChildAt(0);
+            view->PushState(); // popLayer pops it, so a pooled view starts clean
+            uint8* bits = static_cast<uint8*>(bitmap->Bits());
+            for (int32 y = 0; y < height; ++y)
+                memset(bits + y * bitmap->BytesPerRow(), 0, width * 4);
+            // A pooled bitmap can be larger than the layer.
+            view->ClipToRect(BRect(0, 0, width - 1, height - 1));
+
+            // Carry the parent's drawing state over from WebCore's state rather than from the
+            // parent BView: after the PushState in save() every BView getter is an app_server round trip.
+            using Change = GraphicsContextState::Change;
+            GraphicsContextState state({ Change::StrokeThickness, Change::StrokeBrush, Change::StrokeStyle, Change::FillBrush, Change::FillRule, Change::CompositeMode });
+            state.mergeAllChanges(m_state);
+            view->SetLineMode(m_view->LineCapMode(), m_view->LineJoinMode(), m_view->LineMiterLimit()); // one round trip for the three
+            BView* parentView = m_view;
+            m_view = view;
+            didUpdateState(state);
+            if (drawScope)
+                view->SetBlendingMode(B_PIXEL_ALPHA, B_ALPHA_COMPOSITE);
+            // The whole transform of the parent's state stack (Transform() is only the top state's
+            // part) becomes the layer view's base transform, shifted to the layer origin.
+            // shortcut: a setCTM() inside the layer with a matrix read by getCTM() outside it would
+            // miss that shift; WebCore pairs getCTM/setCTM within one layer, revisit if content shifts.
+            BAffineTransform transform = parentView->TransformTo(B_VIEW_COORDINATES);
+            transform.TranslateBy(-rect.left, -rect.top);
+            view->SetTransform(transform);
+
+            layer.deviceRect = rect;
+            m_targetBitmap = bitmap.get();
+            layer.bitmap = std::move(bitmap);
+        }
+    }
+    // Without a bitmap (clipped out) drawing goes on into the parent, whose clip is empty.
+    m_layers.append(std::move(layer));
+}
+
+void GraphicsContextHaiku::popLayer()
+{
+    Layer layer = m_layers.takeLast();
+    if (!layer.bitmap)
+        return;
+
+    m_view->Sync(); // the layer's drawing must be done before its bits are used
+    m_view->PopState();
+    m_view = layer.parentView;
+    m_targetBitmap = layer.parentBitmap;
+    BBitmap* source = layer.bitmap.get();
+    BRect sourceRect = layer.deviceRect.OffsetToCopy(B_ORIGIN);
+    std::optional<SoftwareBlend::Mode> mode = softwareBlendMode(layer.blendMode);
+    color_space space = m_targetBitmap ? m_targetBitmap->ColorSpace() : B_NO_COLOR_SPACE;
+
+    if (mode && (space == B_RGBA32 || space == B_RGB32)) {
+        // Blend in software straight into the destination bitmap, inside its clip region.
+        // shortcut: clips made by ClipToShape/ClipToPicture (alpha masks: rounded and clip-path
+        // clips, rotated rects) are not in GetClippingRegion and are ignored here; the layer
+        // content itself is still clipped by them. Apply them as a mask if that shows up on pages.
+        m_view->Sync();
+        BRegion clip;
+        m_view->GetClippingRegion(&clip);
+        BRegion bounds(layer.deviceRect & m_targetBitmap->Bounds());
+        clip.IntersectWith(&bounds);
+        uint8* destination = static_cast<uint8*>(m_targetBitmap->Bits());
+        int32 destinationBytesPerRow = m_targetBitmap->BytesPerRow();
+        const uint8* sourceBits = static_cast<const uint8*>(source->Bits());
+        int32 sourceBytesPerRow = source->BytesPerRow();
+        int32 left = static_cast<int32>(layer.deviceRect.left);
+        int32 top = static_cast<int32>(layer.deviceRect.top);
+        for (int32 i = 0; i < clip.CountRects(); ++i) {
+            clipping_rect r = clip.RectAtInt(i);
+            for (int32 y = r.top; y <= r.bottom; ++y) {
+                const uint8* s = sourceBits + (y - top) * sourceBytesPerRow + (r.left - left) * 4;
+                uint8* d = destination + y * destinationBytesPerRow + r.left * 4;
+                for (int32 x = r.left; x <= r.right; ++x, s += 4, d += 4)
+                    SoftwareBlend::blendPixel(*mode, s, d, layer.opacity, space == B_RGBA32);
+            }
+        }
+        returnLayerBitmap(std::move(layer.bitmap));
+        return;
+    }
+
+    // Normal blend (or no readable destination: WebKitLegacy views have no bitmap; plus-lighter and
+    // plus-darker): let app_server composite with the operator.
+    if (layer.opacity < 1) {
+        uint8 opacity = static_cast<uint8>(layer.opacity * 255);
+        for (int32 y = 0; y <= sourceRect.IntegerHeight(); ++y) {
+            uint8* row = static_cast<uint8*>(source->Bits()) + y * source->BytesPerRow();
+            for (int32 x = 0; x <= sourceRect.IntegerWidth(); ++x)
+                row[x * 4 + 3] = row[x * 4 + 3] * opacity / 255;
+        }
+    }
+    m_view->PushState();
+    // Draw in device pixels: undo the whole transform of the state stack (a pushed state's own
+    // transform only adds to the ones below it).
+    m_view->SetTransform(m_view->TransformTo(B_VIEW_COORDINATES).Invert());
+    m_view->SetDrawingMode(B_OP_ALPHA);
+    m_view->SetBlendingMode(B_PIXEL_ALPHA, alphaFunctionFor(layer.op, layer.blendMode));
+    m_view->DrawBitmap(source, sourceRect, layer.deviceRect); // synchronous, so the bitmap can be reused
+    m_view->PopState();
+    returnLayerBitmap(std::move(layer.bitmap));
 }
 
 IntRect GraphicsContextHaiku::clipBounds() const

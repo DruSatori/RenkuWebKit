@@ -73,8 +73,8 @@ const BGradient& Gradient::getHaikuGradient()
 
 void Gradient::fill(GraphicsContext& context, const FloatRect& rect)
 {
-    const BGradient& pattern = getHaikuGradient();
-    context.platformContext()->FillRect(rect, pattern);
+    // Through the context, not its BView, so blend modes (background-blend-mode) apply.
+    context.fillRect(rect, *this, { }, RequiresClipToRect::No);
 }
 
 } // namespace WebCore

@@ -1,0 +1,11 @@
+<!doctype html><meta charset=utf-8><title>clear</title>
+<canvas id=c width=100 height=50></canvas><pre id=o></pre>
+<script>
+const c = document.getElementById('c').getContext('2d');
+const px = (x, y) => Array.from(c.getImageData(x, y, 1, 1).data).join(',');
+const fresh = px(50, 25);
+c.fillStyle = '#f00'; c.fillRect(0, 0, 100, 50); c.clearRect(10, 10, 30, 30);
+c.translate(50, 0); c.clearRect(10, 10, 30, 30);
+document.title = `clear fresh=${fresh} cleared=${px(20, 20)} clearedT=${px(70, 20)} red=${px(5, 5)}`;
+document.getElementById('o').textContent = document.title;
+</script>

@@ -1,0 +1,15 @@
+<!doctype html><meta charset=utf-8><title>probe</title><style>body{font:15px sans-serif;margin:16px;background:#8cf}</style>
+<h3>gfx1: canvas filter probe (blur on transparent canvas)</h3>
+<canvas id=c width=120 height=60 style="background:transparent;border:1px solid #000"></canvas>
+<canvas id=d width=120 height=60 style="border:1px solid #000"></canvas>
+<pre id=o></pre>
+<script>
+const c = document.getElementById('c').getContext('2d');
+c.filter = 'blur(4px)'; c.fillStyle = '#f80'; c.fillRect(40, 20, 40, 20); c.filter = 'none';
+const px = (x, y) => Array.from(c.getImageData(x, y, 1, 1).data).join(',');
+// second canvas: copy of first via drawImage, then readback
+const d = document.getElementById('d').getContext('2d'); d.drawImage(c.canvas, 0, 0);
+const pd = (x, y) => Array.from(d.getImageData(x, y, 1, 1).data).join(',');
+document.getElementById('o').textContent = `far outside (5,5): ${px(5,5)}  (want 0,0,0,0)\nedge (40,30): ${px(40,30)}  (want ~255,136,0,~128)\ncentre (60,30): ${px(60,30)}  (want 255,136,0,255)\ncopy far (5,5): ${pd(5,5)}  edge: ${pd(40,30)}`;
+document.title = 'probe ' + px(5,5) + ' / ' + px(40,30);
+</script>
