@@ -27,7 +27,9 @@
 #include "NavigationClient.h"
 
 #include "APIError.h"
+#include "APIFrameInfo.h"
 #include "APINavigation.h"
+#include "APINavigationAction.h"
 #include "APINavigationResponse.h"
 #include "APIObject.h"
 #include "DownloadClientHaiku.h"
@@ -145,6 +147,35 @@ void NavigationClient::notifyLoadError(WebPageProxy& page, const WTF::URL& url, 
     documentError.AddString("url", failingURL);
     documentError.AddString("error", description);
     m_webView->_Notify(documentError);
+}
+
+void NavigationClient::decidePolicyForNavigationAction(WebPageProxy&, Ref<API::NavigationAction>&& action, Ref<WebFramePolicyListenerProxy>&& listener)
+{
+    BString url = toBString(action->request().url().string());
+
+    // As in WebKitLegacy, a middle click on a link asks for a new window or
+    // tab instead of navigating; so does a Command click (B_COMMAND_KEY
+    // arrives as AltKey, see WebEventFactory). Shift selects the new tab
+    // ("primary").
+    auto modifiers = action->modifiers();
+    if (action->navigationType() == WebCore::NavigationType::LinkClicked
+        && (action->mouseButton() == WebMouseEventButton::Middle
+            || (action->mouseButton() == WebMouseEventButton::Left
+                && modifiers.contains(WebEventModifier::AltKey)))) {
+        BMessage message(NEW_WINDOW_REQUESTED);
+        message.AddString("url", url);
+        message.AddBool("primary", modifiers.contains(WebEventModifier::ShiftKey));
+        m_webView->_Notify(message);
+        listener->ignore();
+        return;
+    }
+
+    if (action->targetFrame() && action->targetFrame()->isMainFrame()) {
+        BMessage message(NAVIGATION_REQUESTED);
+        message.AddString("url", url);
+        m_webView->_Notify(message);
+    }
+    listener->use();
 }
 
 void NavigationClient::decidePolicyForNavigationResponse(WebPageProxy&, Ref<API::NavigationResponse>&& navigationResponse, Ref<WebFramePolicyListenerProxy>&& listener)

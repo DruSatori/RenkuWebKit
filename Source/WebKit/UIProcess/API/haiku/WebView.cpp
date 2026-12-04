@@ -39,6 +39,7 @@
 #include "PageClientImplHaiku.h"
 #include "PageLoadState.h"
 #include "PageLoadStateObserver.h"
+#include "UIClientHaiku.h"
 #include "WebFindOptions.h"
 #include "WebInspectorUIProxy.h"
 #include "WebPageProxy.h"
@@ -97,6 +98,7 @@ BWebView::BWebView(const char* name, BPrivate::Network::BUrlContext*)
     , fRefCount(1)
     , fShutDown(false)
     , fClosed(false)
+    , fHasListener(false)
     , fFlushScheduled(false)
     , fStateLock("BWebView state")
 {
@@ -138,6 +140,7 @@ BWebView::BWebView(const char* name, const API::PageConfiguration& configuration
     , fRefCount(1)
     , fShutDown(false)
     , fClosed(false)
+    , fHasListener(false)
     , fFlushScheduled(false)
     , fStateLock("BWebView state")
 {
@@ -165,7 +168,10 @@ void BWebView::_Init(const API::PageConfiguration& pageConfig)
     auto config = pageConfig.copy();
     WebProcessPool& processPool = config->processPool();
     fPage = &processPool.createWebPage(*fPageClient, WTF::move(config)).leakRef();
-    fPage->initializeWebPage(Site(aboutBlankURL()), { }, { });
+    // Pages opened by a script get their opener's site, sandbox flags and
+    // referrer policy; other pages the defaults (about:blank).
+    fPage->initializeWebPage(pageConfig.openedSite(), pageConfig.initialSandboxFlags(),
+        pageConfig.initialReferrerPolicy());
 
     // The view starts empty; FrameResized() sets the real size once laid out.
     if (fPage->drawingArea())
@@ -178,6 +184,7 @@ void BWebView::_InstallClients()
 {
     fPage->setNavigationClient(makeUniqueRef<NavigationClient>(this));
     fPage->setFindClient(makeUnique<FindClientHaiku>(this));
+    fPage->setUIClient(makeUnique<UIClientHaiku>(this));
 
     fObserver = &adoptRef(*new PageLoadStateObserver(this)).leakRef();
     fPage->pageLoadState().addObserver(*fObserver);
@@ -204,25 +211,33 @@ void BWebView::Shutdown()
     if (Window())
         RemoveSelf();
 
-    // Close on the main run loop, then drop the application's reference once
-    // the window has handled every notification that points at this view.
-    // Queued engine work holds its own references.
-    callOnMainRunLoop([this] {
-        if (fObserver) {
-            fPage->pageLoadState().removeObserver(*fObserver);
-            fObserver->deref();
-            fObserver = nullptr;
-        }
-        if (auto* inspector = fPage->inspector())
-            inspector->close();
-        if (!fPage->isClosed())
-            fPage->close();
-
-        // Last use of this: the release may delete the view.
-        fClosed = true;
-        BMessage release(kMsgReleaseView);
-        _Send(release);
+    callOnMainRunLoop([protectedThis = RefPtr { this }] {
+        protectedThis->_Close();
     });
+}
+
+// Closes the page, then drops the application's reference once the window
+// has handled every notification that points at this view. Queued engine
+// work holds its own references.
+void BWebView::_Close()
+{
+    ASSERT(isMainRunLoop());
+    if (fClosed)
+        return;
+
+    if (fObserver) {
+        fPage->pageLoadState().removeObserver(*fObserver);
+        fObserver->deref();
+        fObserver = nullptr;
+    }
+    if (auto* inspector = fPage->inspector())
+        inspector->close();
+    if (!fPage->isClosed())
+        fPage->close();
+
+    fClosed = true;
+    BMessage release(kMsgReleaseView);
+    _Send(release);
 }
 
 WebPageProxy* BWebView::page() const
@@ -254,6 +269,10 @@ void BWebView::AttachedToWindow()
 
     callOnMainRunLoop([protectedThis = RefPtr { this }, listener = BMessenger(window), active] {
         protectedThis->fListener = listener;
+        // A view made by the engine (window.open) has notifications waiting.
+        protectedThis->fHasListener = true;
+        if (!protectedThis->fPendingNotifications.IsEmpty())
+            protectedThis->_ScheduleFlush();
         protectedThis->fPageClient->setWindowActive(active);
         protectedThis->fPage->activityStateDidChange({ WebCore::ActivityState::WindowIsActive });
     });
@@ -743,16 +762,42 @@ void BWebView::_Notify(BMessage& message)
     _Send(message);
 }
 
+// Hands a view made by the engine to this view's window (NEW_PAGE_CREATED).
+// The window embeds it while handling the message, as in WebKitLegacy, but
+// the engine does not wait for that: a helper thread waits for the reply
+// instead. If by then the view has no window, the window is gone or did not
+// take it, and the view is closed (a no-op if it was shut down meanwhile).
+void BWebView::_SendNewPage(BMessage& message, BWebView* view)
+{
+    Thread::create("BWebView new page"_s, [window = fListener, message, view = RefPtr { view }]() mutable {
+        BMessage reply;
+        window.SendMessage(&message, &reply);
+        callOnMainRunLoop([view = WTF::move(view)] {
+            if (!view->fHasListener)
+                view->_Close();
+        });
+    })->detach();
+}
+
 // Notifications are never dropped while the window exists and never block
 // the engine: when the window's port is full they wait in
-// fPendingNotifications, in order, and are retried shortly.
+// fPendingNotifications, in order, and are retried shortly. Before the view
+// has a window they wait as well; if it never gets one, they go with the
+// view.
 void BWebView::_Send(BMessage& message)
 {
+    if (!fHasListener && message.what == kMsgReleaseView) {
+        deref();
+        return;
+    }
+
     if (fPendingNotifications.IsEmpty() && _TrySend(message))
         return;
 
     fPendingNotifications.AddMessage(new BMessage(message));
-    _ScheduleFlush();
+    // Without a window yet, AttachedToWindow() flushes.
+    if (fHasListener)
+        _ScheduleFlush();
 }
 
 bool BWebView::_TrySend(BMessage& message)
@@ -772,6 +817,9 @@ bool BWebView::_TrySend(BMessage& message)
         })->detach();
         return true;
     }
+
+    if (!fHasListener)
+        return false;
 
     status_t status = fListener.SendMessage(&message, (BHandler*)nullptr, 0);
     // Any other error means the window is gone; nobody is left to tell.

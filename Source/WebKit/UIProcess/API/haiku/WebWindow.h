@@ -40,10 +40,12 @@ class BWebView;
  *        (WebViewConstants.h) and calls the hooks below.
  *
  * Same API as the WebKitLegacy class. Not all hooks are driven by WebKit2
- * yet: NewWindowRequested, NewPageCreated, CloseWindowRequested,
- * NavigationRequested, IconReceived, ResizeRequested, the Set*Visible and
- * SetResizable hooks, StatusChanged for link hover text and
- * AuthenticationChallenge are never called.
+ * yet: IconReceived and AuthenticationChallenge are never called.
+ *
+ * NewPageCreated() receives a view the engine made for window.open or a
+ * target="_blank" link. It must add the view to a window (or call
+ * BWebView::Shutdown() on it) before it returns; the default implementation
+ * opens a new BWebWindow for it.
  */
 class __attribute__ ((visibility ("default"))) BWebWindow : public BWindow {
 public:
@@ -105,6 +107,8 @@ public:
 
 private:
 			BWebView*			_WebViewForMessage(
+									const BMessage* message) const;
+			BRect				_FrameForFeatures(
 									const BMessage* message) const;
 
 private:

@@ -55,6 +55,7 @@ class WebPageProxy;
 }
 
 class NavigationClient;
+class UIClientHaiku;
 
 /*!
  * \brief A BView showing one web page.
@@ -69,6 +70,12 @@ class NavigationClient;
  *
  * Lifetime: a BWebView is not deleted with \c delete. Call Shutdown(); the
  * view deletes itself once the engine and the window are done with it.
+ *
+ * Views for pages a script opens (window.open, target="_blank") are made by
+ * the engine and handed to the opener's window with
+ * BWebWindow::NewPageCreated(). The window must add the view to a window, or
+ * call Shutdown() on it, before that hook returns; otherwise the new page is
+ * closed. From then on the application owns the view as if it had made it.
  */
 class __attribute__ ((visibility ("default"))) BWebView : public BView {
 public:
@@ -200,6 +207,7 @@ public:
 private:
 	friend class BWebPage;
 	friend class NavigationClient;
+	friend class UIClientHaiku;
 	friend class WebKit::PageLoadStateObserver;
 
 	virtual						~BWebView();
@@ -208,6 +216,9 @@ private:
 			void				_InstallClients();
 
 	// Called on the BApplication thread only.
+			void				_Close();
+			void				_SendNewPage(BMessage& message,
+									BWebView* view);
 			void				_Notify(BMessage& message);
 			void				_UpdateCachedState();
 			void				_SendNavigationCapabilities();
@@ -227,6 +238,8 @@ private:
 			bool				fShutDown;
 	// BApplication thread: page closed, notifications are dropped.
 			bool				fClosed;
+	// BApplication thread: fListener was set; until then notifications wait.
+			bool				fHasListener;
 			bool				fFlushScheduled;
 	// Notifications the window's full port could not take yet, in order.
 			BMessageQueue		fPendingNotifications;

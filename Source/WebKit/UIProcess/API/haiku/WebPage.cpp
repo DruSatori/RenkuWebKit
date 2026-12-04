@@ -110,9 +110,7 @@ void BWebPage::SetStatusMessage(const BString& status)
         if (page->fStatusMessage == status)
             return;
         page->fStatusMessage = status;
-        BMessage message(SET_STATUS_TEXT);
-        message.AddString("text", status);
-        view->_Notify(message);
+        page->_SetDisplayedStatusMessage(status);
     });
 }
 
@@ -126,9 +124,8 @@ void BWebPage::ResendNotifications()
             ? view->page()->pageLoadState().estimatedProgress() * 100 : 100);
         view->_Notify(progress);
 
-        BMessage status(SET_STATUS_TEXT);
-        status.AddString("text", view->WebPage()->fStatusMessage);
-        view->_Notify(status);
+        BWebPage* page = view->WebPage();
+        page->_SetDisplayedStatusMessage(page->fStatusMessage, true);
     });
 }
 
@@ -138,4 +135,24 @@ void BWebPage::SendEditingCapabilities()
 
 void BWebPage::SendPageSource()
 {
+}
+
+// #pragma mark - private
+
+// Same status multiplexing as WebKitLegacy: a hovered link's URL replaces the
+// status text until the pointer leaves the link.
+void BWebPage::_LinkHovered(const BString& url)
+{
+    _SetDisplayedStatusMessage(url.Length() ? url : fStatusMessage);
+}
+
+void BWebPage::_SetDisplayedStatusMessage(const BString& status, bool force)
+{
+    if (fDisplayedStatusMessage == status && !force)
+        return;
+    fDisplayedStatusMessage = status;
+
+    BMessage message(SET_STATUS_TEXT);
+    message.AddString("text", status);
+    fWebView->_Notify(message);
 }

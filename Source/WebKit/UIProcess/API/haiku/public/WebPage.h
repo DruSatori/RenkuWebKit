@@ -36,6 +36,7 @@
 #include <String.h>
 
 class BWebView;
+class UIClientHaiku;
 
 namespace WebKit {
 class WebProcessPool;
@@ -83,7 +84,8 @@ public:
 
 	/*!
 	 * \brief Sets the status text and reports it to the window
-	 *        (SET_STATUS_TEXT).
+	 *        (SET_STATUS_TEXT). While the pointer is over a link the link
+	 *        URL is shown instead; the status text returns when it leaves.
 	 */
 			void				SetStatusMessage(const BString& status);
 	/*!
@@ -99,6 +101,7 @@ public:
 
 private:
 	friend class BWebView;
+	friend class UIClientHaiku;
 
 	// The process pool shared by all views.
 	static	WebKit::WebProcessPool& sharedProcessPool();
@@ -106,10 +109,16 @@ private:
 								BWebPage(BWebView* webView);
 								~BWebPage();
 
+	// BApplication thread only.
+			void				_LinkHovered(const BString& url);
+			void				_SetDisplayedStatusMessage(
+									const BString& status, bool force = false);
+
 private:
 			BWebView*			fWebView;
 	// BApplication thread only.
 			BString				fStatusMessage;
+			BString				fDisplayedStatusMessage;
 };
 
 #endif // _WEB_PAGE_H

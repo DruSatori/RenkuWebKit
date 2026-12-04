@@ -110,14 +110,14 @@ void BWebWindow::MessageReceived(BMessage* message)
         break;
     }
     case NEW_PAGE_CREATED: {
-        // The FrameLoaderClient blocks until we have processed the message
-        // and sent a default reply. That's why the pointer is guaranteed
-        // to be still valid.
+        // The new view is not deleted before this message has been handled
+        // (BWebView::_SendNewPage() waits for the reply).
         BWebView* view;
         if (message->FindPointer("view", reinterpret_cast<void**>(&view)) != B_OK)
         	break;
         BRect windowFrame;
-        message->FindRect("frame", &windowFrame);
+        if (message->FindRect("frame", &windowFrame) != B_OK)
+            windowFrame = _FrameForFeatures(message);
         bool modalDialog;
         if (message->FindBool("modal", &modalDialog) != B_OK)
         	modalDialog = false;
@@ -458,6 +458,31 @@ bool BWebWindow::AuthenticationChallenge(BString /*message*/,
 }
 
 // #pragma mark - private
+
+// window.open's left/top/width/height features, applied to a copy of this
+// window's frame offset by 10, like WebKitLegacy's ChromeClient did. Invalid
+// if the script gave none.
+BRect BWebWindow::_FrameForFeatures(const BMessage* message) const
+{
+    float x, y, width, height;
+    bool hasX = message->FindFloat("x", &x) == B_OK;
+    bool hasY = message->FindFloat("y", &y) == B_OK;
+    bool hasWidth = message->FindFloat("width", &width) == B_OK;
+    bool hasHeight = message->FindFloat("height", &height) == B_OK;
+    if (!hasX && !hasY && !hasWidth && !hasHeight)
+        return BRect();
+
+    BRect frame = Frame().OffsetByCopy(10, 10);
+    if (hasX)
+        frame.OffsetTo(x, frame.top);
+    if (hasY)
+        frame.OffsetTo(frame.left, y);
+    if (hasWidth)
+        frame.right = frame.left + width - 1;
+    if (hasHeight)
+        frame.bottom = frame.top + height - 1;
+    return frame;
+}
 
 BWebView* BWebWindow::_WebViewForMessage(const BMessage* message) const
 {

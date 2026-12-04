@@ -63,6 +63,7 @@ private:
     void didFinishNavigation(WebKit::WebPageProxy& page, API::Navigation* navigation, API::Object* userData) override;
     void didFailNavigationWithError(WebKit::WebPageProxy& page, const WebKit::FrameInfoData& frameInfo, API::Navigation* navigation, const WTF::URL& url, const WebCore::ResourceError& error, API::Object* userData) override;
 
+    void decidePolicyForNavigationAction(WebKit::WebPageProxy&, Ref<API::NavigationAction>&&, Ref<WebKit::WebFramePolicyListenerProxy>&&) override;
     void decidePolicyForNavigationResponse(WebKit::WebPageProxy&, Ref<API::NavigationResponse>&&, Ref<WebKit::WebFramePolicyListenerProxy>&&) override;
 
     void navigationActionDidBecomeDownload(WebKit::WebPageProxy&, API::NavigationAction&, WebKit::DownloadProxy&) override;

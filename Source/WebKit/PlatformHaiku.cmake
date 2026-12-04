@@ -57,6 +57,7 @@ list(APPEND WebKit_SOURCES
     UIProcess/API/haiku/FindClientHaiku.cpp
     UIProcess/API/haiku/NavigationClient.cpp
     UIProcess/API/haiku/PageClientImplHaiku.cpp
+    UIProcess/API/haiku/UIClientHaiku.cpp
     UIProcess/API/haiku/WebColorPickerHaiku.cpp
     UIProcess/API/haiku/WebDateTimePickerHaiku.cpp
     UIProcess/API/haiku/WebDownload.cpp
