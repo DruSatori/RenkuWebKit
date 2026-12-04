@@ -97,11 +97,11 @@ public:
 	/*! \brief Not implemented yet; sends nothing. */
 			void				SendPageSource();
 
-	/*! \brief WebKit internal: the process pool shared by all views. */
-	static	WebKit::WebProcessPool& sharedProcessPool();
-
 private:
 	friend class BWebView;
+
+	// The process pool shared by all views.
+	static	WebKit::WebProcessPool& sharedProcessPool();
 
 								BWebPage(BWebView* webView);
 								~BWebPage();

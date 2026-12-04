@@ -57,6 +57,7 @@
 #include <wtf/MainThread.h>
 #include <wtf/RefPtr.h>
 #include <wtf/RunLoop.h>
+#include <wtf/Threading.h>
 #include <wtf/text/MakeString.h>
 #include <wtf/text/WTFString.h>
 
@@ -75,6 +76,12 @@
 using namespace WebKit;
 using namespace WebCore;
 
+// Private messages. kMsgReleaseView is sent synchronously to the window after
+// the last notification; the window does not understand it, and the automatic
+// B_NO_REPLY tells us every earlier notification has been handled.
+static constexpr uint32 kMsgReleaseView = 'wvrl';
+static constexpr uint32 kMsgRepaint = 'wvrp';
+
 BWebView::UserData::~UserData()
 {
 }
@@ -88,6 +95,9 @@ BWebView::BWebView(const char* name, BPrivate::Network::BUrlContext*)
     , fUserData(nullptr)
     , fAutoHidePointer(false)
     , fRefCount(1)
+    , fShutDown(false)
+    , fClosed(false)
+    , fFlushScheduled(false)
     , fStateLock("BWebView state")
 {
     Ref<API::PageConfiguration> config = API::PageConfiguration::create();
@@ -126,6 +136,9 @@ BWebView::BWebView(const char* name, const API::PageConfiguration& configuration
     , fUserData(nullptr)
     , fAutoHidePointer(false)
     , fRefCount(1)
+    , fShutDown(false)
+    , fClosed(false)
+    , fFlushScheduled(false)
     , fStateLock("BWebView state")
 {
     _Init(configuration);
@@ -183,9 +196,17 @@ void BWebView::deref() const
 
 void BWebView::Shutdown()
 {
-    // Close on the main run loop, then drop the application's reference.
-    // Queued work still holds its own references, so the view is deleted
-    // after it has run.
+    if (fShutDown)
+        return;
+    fShutDown = true;
+
+    // Same as WebKitLegacy: the caller holds the window lock.
+    if (Window())
+        RemoveSelf();
+
+    // Close on the main run loop, then drop the application's reference once
+    // the window has handled every notification that points at this view.
+    // Queued engine work holds its own references.
     callOnMainRunLoop([this] {
         if (fObserver) {
             fPage->pageLoadState().removeObserver(*fObserver);
@@ -196,8 +217,11 @@ void BWebView::Shutdown()
             inspector->close();
         if (!fPage->isClosed())
             fPage->close();
-        fListener = BMessenger();
-        deref();
+
+        // Last use of this: the release may delete the view.
+        fClosed = true;
+        BMessage release(kMsgReleaseView);
+        _Send(release);
     });
 }
 
@@ -227,19 +251,18 @@ void BWebView::AttachedToWindow()
     // Sync WindowIsActive on attach, since WindowActivated() won't fire if the window was already active.
     BWindow* window = Window();
     bool active = window && window->IsActive();
-    fPageClient->setWindowActive(active);
-    fPage->activityStateDidChange({ WebCore::ActivityState::WindowIsActive });
 
-    callOnMainRunLoop([protectedThis = RefPtr { this }, listener = BMessenger(window)] {
+    callOnMainRunLoop([protectedThis = RefPtr { this }, listener = BMessenger(window), active] {
         protectedThis->fListener = listener;
+        protectedThis->fPageClient->setWindowActive(active);
+        protectedThis->fPage->activityStateDidChange({ WebCore::ActivityState::WindowIsActive });
     });
 }
 
 void BWebView::DetachedFromWindow()
 {
-    callOnMainRunLoop([protectedThis = RefPtr { this }] {
-        protectedThis->fListener = BMessenger();
-    });
+    // fListener is kept: Shutdown() needs it to know when the window is done
+    // with this view. AttachedToWindow() replaces it.
     BView::DetachedFromWindow();
 }
 
@@ -252,11 +275,12 @@ void BWebView::MouseDown(BPoint where)
 void BWebView::FrameResized(float newWidth, float newHeight)
 {
 #if USE(COORDINATED_GRAPHICS) || USE(TEXTURE_MAPPER)
-    auto drawingArea = static_cast<DrawingAreaProxyCoordinatedGraphics*>(fPage->drawingArea());
-    if (!drawingArea)
-        return;
     // FrameResized gets Bounds().Width()/Height(), one less than the pixel size.
-    drawingArea->setSize(IntSize(newWidth + 1, newHeight + 1));
+    IntSize size(newWidth + 1, newHeight + 1);
+    callOnMainRunLoop([protectedThis = RefPtr { this }, size] {
+        if (auto* drawingArea = static_cast<DrawingAreaProxyCoordinatedGraphics*>(protectedThis->fPage->drawingArea()))
+            drawingArea->setSize(size);
+    });
 #endif
 }
 
@@ -341,6 +365,12 @@ void BWebView::MessageReceived(BMessage* message)
         });
         break;
     }
+    case kMsgRepaint: {
+        BRect rect;
+        if (message->FindRect("rect", &rect) == B_OK)
+            Invalidate(rect);
+        break;
+    }
     default:
         BView::MessageReceived(message);
         break;
@@ -351,13 +381,11 @@ void BWebView::MakeFocus(bool focused)
 {
     bool wasFocused = IsFocus();
     BView::MakeFocus(focused);
-    fPageClient->setViewFocused(focused);
-    fPage->setFocus(focused);
-    fPage->activityStateDidChange({ WebCore::ActivityState::IsFocused,
-        WebCore::ActivityState::WindowIsActive });
 
     // When focus enters the WebView because of Tab (or Shift+Tab), hand focus
     // to the first (or last) focusable element in the page
+    bool tabbedIn = false;
+    bool forward = true;
     if (focused && !wasFocused && Looper()) {
         BMessage* current = Looper()->CurrentMessage();
         if (current && (current->what == B_KEY_DOWN)) {
@@ -365,11 +393,21 @@ void BWebView::MakeFocus(bool focused)
             if (current->FindString("bytes", &bytes) == B_OK && bytes && bytes[0] == B_TAB) {
                 int32 modifiers = 0;
                 current->FindInt32("modifiers", &modifiers);
-                bool forward = (modifiers & B_SHIFT_KEY) == 0;
-                fPage->setInitialFocus(forward, false, nullptr, [] { });
+                tabbedIn = true;
+                forward = (modifiers & B_SHIFT_KEY) == 0;
             }
         }
     }
+
+    callOnMainRunLoop([protectedThis = RefPtr { this }, focused, tabbedIn, forward] {
+        auto& page = *protectedThis->fPage;
+        protectedThis->fPageClient->setViewFocused(focused);
+        page.setFocus(focused);
+        page.activityStateDidChange({ WebCore::ActivityState::IsFocused,
+            WebCore::ActivityState::WindowIsActive });
+        if (tabbedIn)
+            page.setInitialFocus(forward, false, nullptr, [] { });
+    });
 }
 
 void BWebView::Draw(BRect update)
@@ -385,15 +423,22 @@ void BWebView::Draw(BRect update)
     }
 
     IntRect updateArea(update);
+    BMessenger self(this);
 
-    callOnMainRunLoop([protectedThis = RefPtr { this }, updateArea]() {
+    callOnMainRunLoop([protectedThis = RefPtr { this }, updateArea, update, self]() {
         // The drawing area goes away when the page closes.
         auto drawingArea = static_cast<DrawingAreaProxyCoordinatedGraphics*>(protectedThis->fPage->drawingArea());
         if (!drawingArea)
             return;
-        // Guard against the view being detached while a paint was in flight.
-        if (!protectedThis->LockLooper())
+        // Never block the engine on a busy window (e.g. one in BAlert::Go()):
+        // ask the window to draw again once it is free. Fails harmlessly if
+        // the view was detached meanwhile.
+        if (protectedThis->LockLooperWithTimeout(10000) != B_OK) {
+            BMessage repaint(kMsgRepaint);
+            repaint.AddRect("rect", update);
+            self.SendMessage(&repaint, (BHandler*)nullptr, 0);
             return;
+        }
         WebCore::Region unpainted;
 
         // TODO: Is it possible to make this not require being called from the
@@ -408,8 +453,10 @@ void BWebView::Draw(BRect update)
 void BWebView::WindowActivated(bool active)
 {
     // Called when window becomes active/inactive
-    fPageClient->setWindowActive(active);
-    fPage->activityStateDidChange({ WebCore::ActivityState::WindowIsActive });
+    callOnMainRunLoop([protectedThis = RefPtr { this }, active] {
+        protectedThis->fPageClient->setWindowActive(active);
+        protectedThis->fPage->activityStateDidChange({ WebCore::ActivityState::WindowIsActive });
+    });
 }
 
 BSize BWebView::MinSize()
@@ -510,7 +557,16 @@ void BWebView::GoForward()
 void BWebView::StopLoading()
 {
     callOnMainRunLoop([protectedThis = RefPtr { this }] {
-        protectedThis->fPage->stopLoading();
+        auto& page = *protectedThis->fPage;
+        bool wasLoading = page.pageLoadState().isLoading();
+        page.stopLoading();
+        // WebKitLegacy reported a stopped load as finished; the engine itself
+        // reports it as a cancellation, which is not passed on.
+        if (wasLoading) {
+            BMessage message(LOAD_DOC_COMPLETED);
+            message.AddString("url", page.pageLoadState().url().string().utf8().data());
+            protectedThis->_Notify(message);
+        }
     });
 }
 
@@ -598,17 +654,23 @@ BWebView::UserData* BWebView::GetUserData() const
 
 void BWebView::cut()
 {
-    fPage->executeEditCommand("Cut"_s);
+    callOnMainRunLoop([protectedThis = RefPtr { this }] {
+        protectedThis->fPage->executeEditCommand("Cut"_s);
+    });
 }
 
 void BWebView::copy()
 {
-    fPage->executeEditCommand("Copy"_s);
+    callOnMainRunLoop([protectedThis = RefPtr { this }] {
+        protectedThis->fPage->executeEditCommand("Copy"_s);
+    });
 }
 
 void BWebView::paste()
 {
-    fPage->executeEditCommand("Paste"_s);
+    callOnMainRunLoop([protectedThis = RefPtr { this }] {
+        protectedThis->fPage->executeEditCommand("Paste"_s);
+    });
 }
 
 void BWebView::setInspectorHostView(BView* host)
@@ -675,8 +737,64 @@ void BWebView::hideFindUI()
 void BWebView::_Notify(BMessage& message)
 {
     ASSERT(isMainRunLoop());
+    if (fClosed)
+        return;
     message.AddPointer("view", this);
-    fListener.SendMessage(&message);
+    _Send(message);
+}
+
+// Notifications are never dropped while the window exists and never block
+// the engine: when the window's port is full they wait in
+// fPendingNotifications, in order, and are retried shortly.
+void BWebView::_Send(BMessage& message)
+{
+    if (fPendingNotifications.IsEmpty() && _TrySend(message))
+        return;
+
+    fPendingNotifications.AddMessage(new BMessage(message));
+    _ScheduleFlush();
+}
+
+bool BWebView::_TrySend(BMessage& message)
+{
+    if (message.what == kMsgReleaseView) {
+        if (!fListener.IsValid()) {
+            deref();
+            return true;
+        }
+        // Blocks a helper thread, not the engine, until the window has
+        // handled everything sent before (its port is FIFO), or is gone.
+        Thread::create("BWebView release"_s, [this, window = fListener] {
+            BMessage release(kMsgReleaseView);
+            BMessage reply;
+            window.SendMessage(&release, &reply);
+            callOnMainRunLoop([this] { deref(); });
+        })->detach();
+        return true;
+    }
+
+    status_t status = fListener.SendMessage(&message, (BHandler*)nullptr, 0);
+    // Any other error means the window is gone; nobody is left to tell.
+    return status != B_WOULD_BLOCK && status != B_TIMED_OUT;
+}
+
+void BWebView::_ScheduleFlush()
+{
+    if (fFlushScheduled)
+        return;
+    fFlushScheduled = true;
+    RunLoop::mainSingleton().dispatchAfter(50_ms, [protectedThis = RefPtr { this }] {
+        auto& view = *protectedThis;
+        view.fFlushScheduled = false;
+        while (BMessage* message = view.fPendingNotifications.FindMessage((int32)0)) {
+            if (!view._TrySend(*message)) {
+                view._ScheduleFlush();
+                return;
+            }
+            view.fPendingNotifications.RemoveMessage(message);
+            delete message;
+        }
+    });
 }
 
 void BWebView::_UpdateCachedState()

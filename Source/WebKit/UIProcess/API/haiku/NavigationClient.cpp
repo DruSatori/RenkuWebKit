@@ -42,6 +42,7 @@
 #include <WebCore/ResourceRequest.h>
 #include <WebCore/ResourceResponse.h>
 
+#include <Autolock.h>
 #include <Looper.h>
 #include <Message.h>
 #include <String.h>
@@ -58,8 +59,14 @@ static BString toBString(const WTF::String& string)
 
 void NavigationClient::didStartProvisionalNavigation(WebPageProxy&, const WebCore::ResourceRequest& request, API::Navigation*, API::Object*)
 {
+    BString url = toBString(request.url().string());
+    {
+        BAutolock lock(m_webView->fStateLock);
+        m_webView->fRequestedURL = url;
+    }
+
     BMessage message(LOAD_NEGOTIATING);
-    message.AddString("url", toBString(request.url().string()));
+    message.AddString("url", url);
     m_webView->_Notify(message);
 }
 
@@ -72,7 +79,7 @@ void NavigationClient::didReceiveServerRedirectForProvisionalNavigation(WebPageP
     m_webView->_Notify(message);
 }
 
-void NavigationClient::didCommitNavigation(WebPageProxy& page, API::Navigation*, API::Object*)
+void NavigationClient::didCommitNavigation(WebPageProxy& page, API::Navigation* navigation, API::Object*)
 {
     m_webView->_UpdateCachedState();
     BString url = toBString(page.pageLoadState().url().string());
@@ -81,6 +88,10 @@ void NavigationClient::didCommitNavigation(WebPageProxy& page, API::Navigation*,
     message.AddString("url", url);
     m_webView->_Notify(message);
 
+    // Like WebKitLegacy, only new loads go into the history, not reloads or
+    // back/forward.
+    if (navigation && (navigation->reloadItem() || navigation->backForwardFrameLoadType()))
+        return;
     BMessage history(UPDATE_HISTORY);
     history.AddString("url", url);
     m_webView->_Notify(history);
@@ -95,32 +106,32 @@ void NavigationClient::didFinishNavigation(WebPageProxy& page, API::Navigation*,
     m_webView->_Notify(message);
 }
 
-void NavigationClient::didFailProvisionalNavigationWithError(WebPageProxy&, FrameInfoData&&, API::Navigation*, const WTF::URL& url, const WebCore::ResourceError& error, API::Object*)
+void NavigationClient::didFailProvisionalNavigationWithError(WebPageProxy& page, FrameInfoData&& frameInfo, API::Navigation*, const WTF::URL& url, const WebCore::ResourceError& error, API::Object*)
 {
-    notifyLoadError(url, error);
+    if (frameInfo.isMainFrame)
+        notifyLoadError(page, url, error);
 }
 
-void NavigationClient::didFailNavigationWithError(WebPageProxy&, const WebKit::FrameInfoData&, API::Navigation*, const WTF::URL& url, const WebCore::ResourceError& error, API::Object*)
+void NavigationClient::didFailNavigationWithError(WebPageProxy& page, const WebKit::FrameInfoData& frameInfo, API::Navigation*, const WTF::URL& url, const WebCore::ResourceError& error, API::Object*)
 {
-    notifyLoadError(url, error);
+    if (frameInfo.isMainFrame)
+        notifyLoadError(page, url, error);
 }
 
-void NavigationClient::notifyLoadError(const WTF::URL& url, const WebCore::ResourceError& error)
+void NavigationClient::notifyLoadError(WebPageProxy& page, const WTF::URL& url, const WebCore::ResourceError& error)
 {
-    // Stop is not an error for the user; WebKitLegacy reported it as "finished".
-    if (error.isCancellation()) {
-        BMessage message(LOAD_DOC_COMPLETED);
-        message.AddString("url", toBString(url.string()));
-        m_webView->_Notify(message);
-        return;
-    }
-
-    // Navigations that became downloads are not errors either.
-    if (error.domain() == API::Error::webKitPolicyErrorDomain()
-        && error.errorCode() == API::Error::Policy::FrameLoadInterruptedByPolicyChange)
+    // Not errors for the user, as in WebKitLegacy: cancellations (Stop, or a
+    // new navigation replacing this one; BWebView::StopLoading() reports the
+    // former) and navigations that became downloads.
+    if (error.isCancellation()
+        || (error.domain() == API::Error::webKitPolicyErrorDomain()
+            && error.errorCode() == API::Error::Policy::FrameLoadInterruptedByPolicyChange))
         return;
 
-    BString failingURL = toBString((error.failingURL().isEmpty() ? url : error.failingURL()).string());
+    WTF::URL failedURL = error.failingURL().isEmpty() ? url : error.failingURL();
+    if (failedURL.isEmpty())
+        failedURL = page.pageLoadState().activeURL();
+    BString failingURL = toBString(failedURL.string());
 
     BMessage failed(LOAD_FAILED);
     failed.AddString("url", failingURL);

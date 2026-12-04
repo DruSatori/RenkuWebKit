@@ -31,6 +31,7 @@
 // include Haiku headers: applications compile it outside the WebKit tree.
 
 #include <Locker.h>
+#include <MessageQueue.h>
 #include <Messenger.h>
 #include <String.h>
 #include <View.h>
@@ -66,9 +67,8 @@ class NavigationClient;
  * Methods may be called from the window thread. Calls into the engine are
  * forwarded to the BApplication thread, which runs the WebKit main loop.
  *
- * Lifetime: a BWebView is not deleted with \c delete. Remove it from its
- * parent, then call Shutdown(); the view deletes itself once the engine has
- * let go of it.
+ * Lifetime: a BWebView is not deleted with \c delete. Call Shutdown(); the
+ * view deletes itself once the engine and the window are done with it.
  */
 class __attribute__ ((visibility ("default"))) BWebView : public BView {
 public:
@@ -100,8 +100,10 @@ public:
 	/*!
 	 * \brief Closes the page and releases the application's reference.
 	 *
-	 * The view must already be removed from its parent. It is deleted on the
-	 * BApplication thread once no queued engine work refers to it.
+	 * Removes the view from its parent if it still has one; the caller must
+	 * hold the window lock. The view is deleted on the BApplication thread
+	 * after the window has handled every notification sent before, and once
+	 * no queued engine work refers to it. Further calls do nothing.
 	 */
 			void				Shutdown();
 
@@ -209,6 +211,9 @@ private:
 			void				_Notify(BMessage& message);
 			void				_UpdateCachedState();
 			void				_SendNavigationCapabilities();
+			void				_Send(BMessage& message);
+			bool				_TrySend(BMessage& message);
+			void				_ScheduleFlush();
 
 private:
 			WebKit::WebPageProxy* fPage;
@@ -218,6 +223,13 @@ private:
 			UserData*			fUserData;
 			bool				fAutoHidePointer;
 	mutable	int32				fRefCount;
+	// Window thread: Shutdown() was called.
+			bool				fShutDown;
+	// BApplication thread: page closed, notifications are dropped.
+			bool				fClosed;
+			bool				fFlushScheduled;
+	// Notifications the window's full port could not take yet, in order.
+			BMessageQueue		fPendingNotifications;
 
 	// Target of notifications; BApplication thread only.
 			BMessenger			fListener;

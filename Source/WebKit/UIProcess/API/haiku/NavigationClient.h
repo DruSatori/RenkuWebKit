@@ -69,7 +69,7 @@ private:
     void navigationResponseDidBecomeDownload(WebKit::WebPageProxy&, API::NavigationResponse&, WebKit::DownloadProxy&) override;
     void contextMenuDidCreateDownload(WebKit::WebPageProxy&, WebKit::DownloadProxy&) override;
 
-    void notifyLoadError(const WTF::URL&, const WebCore::ResourceError&);
+    void notifyLoadError(WebKit::WebPageProxy&, const WTF::URL&, const WebCore::ResourceError&);
 
     BWebView* m_webView;
 };
