@@ -107,10 +107,17 @@ void NavigationClient::didFailNavigationWithError(WebPageProxy&, const WebKit::F
 
 void NavigationClient::notifyLoadError(const WTF::URL& url, const WebCore::ResourceError& error)
 {
-    // Stop and navigations that became downloads are not errors for the user.
-    if (error.isCancellation()
-        || (error.domain() == API::Error::webKitPolicyErrorDomain()
-            && error.errorCode() == API::Error::Policy::FrameLoadInterruptedByPolicyChange))
+    // Stop is not an error for the user; WebKitLegacy reported it as "finished".
+    if (error.isCancellation()) {
+        BMessage message(LOAD_DOC_COMPLETED);
+        message.AddString("url", toBString(url.string()));
+        m_webView->_Notify(message);
+        return;
+    }
+
+    // Navigations that became downloads are not errors either.
+    if (error.domain() == API::Error::webKitPolicyErrorDomain()
+        && error.errorCode() == API::Error::Policy::FrameLoadInterruptedByPolicyChange)
         return;
 
     BString failingURL = toBString((error.failingURL().isEmpty() ? url : error.failingURL()).string());
