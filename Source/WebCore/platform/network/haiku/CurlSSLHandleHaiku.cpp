@@ -30,8 +30,9 @@ namespace WebCore {
 
 void CurlSSLHandle::platformInitialize()
 {
-    //m_caCertInfo = String("/system/data/ssl/CARootCertificates.pem"_s);
-    setIgnoreSSLErrors(true);
+    // Verify certificates against the system's CA bundle. Errors reach the
+    // UI process as server-trust challenges (BWebWindow asks the user).
+    m_caCertInfo = String("/boot/system/data/ssl/CARootCertificates.pem"_s);
 }
 
 } // namespace WebCore

@@ -256,9 +256,8 @@ void BWebWindow::MessageReceived(BMessage* message)
 
         BAlert* alert = new BAlert("Unsecure SSL certificate", text,
             "Continue", "Stop", NULL, B_WIDTH_AS_USUAL, B_WARNING_ALERT);
-        // TODO add information about the certificate to the alert
-        // (in a "details" area or so)
-        // (but this can be done in WebPositive as well)
+        // The text includes what the certificate says about itself.
+        // Continue accepts this certificate for the host until quit.
 
         int button = alert->Go();
         BMessage reply;
