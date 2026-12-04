@@ -115,7 +115,7 @@ void ImageBufferBackend::convertToLuminanceMask()
         convertToLuminanceMaskUint8();
 }
 
-void ImageBufferBackend::getPixelBuffer(const IntRect& sourceRect, std::span<const uint8_t> sourceData, PixelBuffer& destinationPixelBuffer)
+void ImageBufferBackend::getPixelBuffer(const IntRect& sourceRect, std::span<const uint8_t> sourceData, PixelBuffer& destinationPixelBuffer, AlphaPremultiplication sourceAlpha)
 {
     IntRect backendRect { { }, size() };
     auto sourceRectClipped = intersection(backendRect, sourceRect);
@@ -133,7 +133,7 @@ void ImageBufferBackend::getPixelBuffer(const IntRect& sourceRect, std::span<con
     auto sourcePixelFormat = pixelFormat();
     unsigned sourceBytesPerRow = bytesPerRow();
     ConstPixelBufferConversionView source {
-        { AlphaPremultiplication::Premultiplied, sourcePixelFormat, colorSpace() },
+        { sourceAlpha, sourcePixelFormat, colorSpace() },
         sourceBytesPerRow,
         sourceData.subspan(sourceRectClipped.y() * sourceBytesPerRow + sourceRectClipped.x() * PixelBuffer::bytesPerPixel(sourcePixelFormat))
     };

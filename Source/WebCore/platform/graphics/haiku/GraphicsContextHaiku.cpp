@@ -135,8 +135,10 @@ void GraphicsContextHaiku::drawBitmap(BBitmap* image, const FloatRect& destRect,
     HGTRACE(("drawBitmap:  src([%f:%f] [%f:%f])\n", srcRect.x(), srcRect.y(), srcRect.width(), srcRect.height()));
     HGTRACE(("            dest([%f:%f] [%f:%f])\n", destRect.x(), destRect.y(), destRect.width(), destRect.height()));
 
-    BlendModeGuard guard(m_view);
-    setCompositeOperation(options.compositeOperator());
+    // Apply the image's operator and blend mode (background-blend-mode, canvas) for this draw only,
+    // restoring through the state so m_state and the view stay in step.
+    CompositeMode savedCompositeMode = compositeMode();
+    setCompositeOperation(options.compositeOperator(), options.blendMode());
 
     // Test using example site at
     // http://www.meyerweb.com/eric/css/edge/complexspiral/demo.html
@@ -153,6 +155,7 @@ void GraphicsContextHaiku::drawBitmap(BBitmap* image, const FloatRect& destRect,
     // FIXME: Async doesn't draw shadows (rarely they do appear,
     // so there is a data race somewhere)
     m_view->DrawBitmap(image, BRect(srcRect), BRect(destRect), flags);
+    setCompositeMode(savedCompositeMode);
 }
 
 // This is only used to draw borders.
@@ -284,13 +287,12 @@ void GraphicsContextHaiku::fillRect(const FloatRect& rect, RequiresClipToRect re
     m_fillBitmap->Unlock();
 }
 
-void GraphicsContextHaiku::fillRect(const WebCore::FloatRect& r, WebCore::Gradient& g, const WebCore::AffineTransform&, RequiresClipToRect requiresClipToRect)
+void GraphicsContextHaiku::fillRect(const WebCore::FloatRect& r, WebCore::Gradient& g, const WebCore::AffineTransform&, RequiresClipToRect)
 {
     HGTRACE(("fillRect(gradient): [%f:%f] [%f:%f]\n", r.x(), r.y(), r.width(), r.height()));
-    if (requiresClipToRect == RequiresClipToRect::Yes) {
-        m_view->ClipToRect(r);
-    }
-    
+    // No ClipToRect: FillRect already stays inside r, and an unbalanced ClipToRect here
+    // clipped every later draw in this context to r.
+
     // TODO handle the transform
     m_view->FillRect(r, g.getHaikuGradient());
 }
@@ -641,10 +643,15 @@ void GraphicsContextHaiku::drawDotsForDocumentMarker(WebCore::FloatRect const&,
 void GraphicsContextHaiku::clearRect(const FloatRect& rect)
 {
     HGTRACE(("clearRect: [%f:%f] [%f:%f]\n", rect.x(), rect.y(), rect.width(), rect.height()));
-    m_view->SetHighColor(0, 0, 0, 0);
-    m_view->SetDrawingMode(B_OP_COPY);
-    m_view->FillRect(rect);
+    // B_OP_COPY writes alpha 255 once a transform is set (app_server then takes the AGG path),
+    // which left cleared areas opaque black, e.g. the source buffer of every CSS filter.
+    // The CLEAR alpha function zeroes all four channels in both paths.
+    m_view->PushState();
+    m_view->SetHighColor(0, 0, 0, 255);
     m_view->SetDrawingMode(B_OP_ALPHA);
+    m_view->SetBlendingMode(B_PIXEL_ALPHA, B_ALPHA_COMPOSITE_CLEAR);
+    m_view->FillRect(rect);
+    m_view->PopState();
 }
 
 void GraphicsContextHaiku::setLineCap(LineCap lineCap)
@@ -839,6 +846,7 @@ void GraphicsContextHaiku::didUpdateState(GraphicsContextState& state)
             case CompositeOperator::SourceOver:
                 blending_mode = B_ALPHA_COMPOSITE_SOURCE_OVER;
                 break;
+            // PlusLighter/PlusDarker: approximations, app_server has no additive mode.
             case CompositeOperator::PlusLighter:
                 blending_mode = B_ALPHA_COMPOSITE_LIGHTEN;
                 break;
@@ -876,11 +884,27 @@ void GraphicsContextHaiku::didUpdateState(GraphicsContextState& state)
                 blending_mode = B_ALPHA_COMPOSITE_XOR;
                 break;
             case CompositeOperator::Copy:
+                // Approximation: app_server has no plain source-copy alpha function.
                 blending_mode = B_ALPHA_COMPOSITE;
                 break;
             default:
                 fprintf(stderr, "GraphicsContext::setCompositeOperation: Unsupported composite operation %s\n",
                         compositeOperatorName(compositeMode().operation, compositeMode().blendMode).utf8().data());
+        }
+        // The blend modes app_server has natively override the operator; the others still draw as
+        // source-over and need a software layer.
+        switch (compositeMode().blendMode) {
+        case BlendMode::Darken:
+            blending_mode = B_ALPHA_COMPOSITE_DARKEN;
+            break;
+        case BlendMode::Lighten:
+            blending_mode = B_ALPHA_COMPOSITE_LIGHTEN;
+            break;
+        case BlendMode::Difference:
+            blending_mode = B_ALPHA_COMPOSITE_DIFFERENCE;
+            break;
+        default:
+            break;
         }
         m_view->SetDrawingMode(mode);
         m_view->SetBlendingMode(B_PIXEL_ALPHA, blending_mode);

@@ -49,6 +49,7 @@ public:
     GraphicsContext& context() override;
     WTF::RefPtr<WebCore::NativeImage> copyNativeImage() override;
     WTF::RefPtr<WebCore::NativeImage> createNativeImageReference() override;
+    void flushContext() override;
     void getPixelBuffer(const IntRect&, PixelBuffer&) override;
     void putPixelBuffer(const PixelBufferSourceView&, const IntRect& srcRect, const IntPoint& destPoint, AlphaPremultiplication destFormat) override;
     unsigned bytesPerRow() const override;

@@ -1,0 +1,62 @@
+<!doctype html><meta charset=utf-8><title>canvas</title>
+<style>body{font:15px sans-serif;margin:16px;background:#fff}td,th{padding:2px 8px;border:1px solid #999}.ok{background:#9e9}.bad{background:#f99}</style>
+<h3>gfx1: canvas getImageData / putImageData roundtrip</h3>
+<canvas id=c width=200 height=60 style="border:1px solid #000"></canvas>
+<canvas id=d width=360 height=60 style="border:1px solid #000"></canvas>
+<p id=perf></p><table id=t><tr><th>case<th>expected<th>got<th>result</table>
+<p>Right canvas: globalCompositeOperation darken / lighten / difference / multiply of #f80 over a blue-to-white gradient (left to right: darken, lighten, difference, multiply).</p>
+<script>
+const c = document.getElementById('c').getContext('2d');
+const rows = [];
+function row(name, exp, got, tol, alphaOnly) {
+  let ok = got.length === 4;
+  for (let i = 0; i < 4 && ok; i++) if ((!alphaOnly || i === 3) && Math.abs(exp[i] - got[i]) > tol) ok = false;
+  rows.push(ok);
+  const tr = document.getElementById('t').insertRow();
+  tr.innerHTML = `<td>${name}<td>${exp}<td>${got}<td class=${ok ? 'ok' : 'bad'}>${ok ? 'PASS' : 'FAIL'}`;
+}
+// fill then read immediately (no frame in between): the Sync proof
+[0, 1, 64, 128, 254, 255].forEach((a, i) => {
+  c.fillStyle = `rgba(100,50,200,${a / 255})`;
+  c.fillRect(i * 30, 0, 30, 30);
+  const px = Array.from(c.getImageData(i * 30 + 15, 15, 1, 1).data);
+  // colour is unreliable at very low alpha in any engine, check only alpha there
+  row(`fill a=${a} read`, [a ? 100 : 0, a ? 50 : 0, a ? 200 : 0, a], px, a >= 64 ? 3 : 1, a < 64);
+});
+// putImageData then getImageData: exact roundtrip expected for alpha 0/255, close otherwise
+[[100, 50, 200, 255], [100, 50, 200, 128], [255, 255, 255, 1], [10, 20, 30, 0], [200, 100, 50, 254]].forEach((p, i) => {
+  const im = c.createImageData(1, 1); im.data.set(p);
+  c.putImageData(im, i * 30 + 5, 40);
+  const px = Array.from(c.getImageData(i * 30 + 5, 40, 1, 1).data);
+  row(`put ${p} get`, p, px, p[3] >= 128 ? 3 : 1, p[3] < 128);
+});
+// drawImage of a canvas (copyNativeImage path) then read
+const off = document.createElement('canvas'); off.width = off.height = 10;
+const o = off.getContext('2d'); o.fillStyle = 'rgba(0,128,255,0.5)'; o.fillRect(0, 0, 10, 10);
+c.clearRect(180, 0, 20, 20); c.drawImage(off, 180, 0);
+row('drawImage(canvas a=.5)', [0, 128, 255, 128], Array.from(c.getImageData(185, 5, 1, 1).data), 3);
+// composite ops: expected value computed from the gradient pixel read back before the op
+const d = document.getElementById('d').getContext('2d');
+const fn = { darken: Math.min, lighten: Math.max, difference: (s, b) => Math.abs(s - b), multiply: (s, b) => Math.round(s * b / 255) };
+['darken', 'lighten', 'difference', 'multiply'].forEach((op, i) => {
+  const g = d.createLinearGradient(i * 90, 0, i * 90 + 80, 0); g.addColorStop(0, '#00f'); g.addColorStop(1, '#fff');
+  d.globalCompositeOperation = 'source-over'; d.fillStyle = g; d.fillRect(i * 90, 0, 80, 60);
+  const b = Array.from(d.getImageData(i * 90 + 40, 30, 1, 1).data);
+  d.globalCompositeOperation = op; d.fillStyle = '#f80'; d.fillRect(i * 90 + 10, 10, 60, 40);
+  const src = [255, 136, 0];
+  row(`canvas ${op}`, [0, 1, 2].map(k => fn[op](src[k], b[k])).concat(255), Array.from(d.getImageData(i * 90 + 40, 30, 1, 1).data), 6);
+});
+d.globalCompositeOperation = 'source-over';
+// cost of a draw + readback pair (each readback now waits for app_server)
+{
+  const t0 = performance.now();
+  for (let i = 0; i < 300; i++) { c.fillStyle = `rgb(${i % 255},0,0)`; c.fillRect(0, 0, 10, 10); c.getImageData(5, 5, 1, 1); }
+  const t1 = performance.now();
+  for (let i = 0; i < 300; i++) c.getImageData(5, 5, 1, 1);
+  const t2 = performance.now();
+  document.getElementById('perf').textContent = `perf: fill+getImageData ${((t1 - t0) / 300).toFixed(3)} ms/iter, getImageData alone ${((t2 - t1) / 300).toFixed(3)} ms/iter`;
+}
+const pass = rows.filter(x => x).length;
+document.title = `canvas ${pass}/${rows.length}`;
+document.querySelector('h3').textContent += ` — ${pass}/${rows.length} pass`;
+</script>

@@ -153,15 +153,28 @@ GraphicsContext& ImageBufferHaikuSurfaceBackend::context()
 }
 
 
+void ImageBufferHaikuSurfaceBackend::flushContext()
+{
+    // app_server draws into the bitmap asynchronously; wait for it before the bits are read
+    // (the Cairo backend does cairo_surface_flush here).
+    if (m_data.m_view)
+        m_data.m_view->Sync();
+}
+
 void ImageBufferHaikuSurfaceBackend::getPixelBuffer(
     const IntRect& srcRect, PixelBuffer& destination)
 {
-    return ImageBufferBackend::getPixelBuffer(srcRect, std::span<const unsigned char>(reinterpret_cast<const unsigned char*>(m_data.m_image->Bits()), m_data.m_image->BitsLength()), destination);
+    flushContext();
+    // B_RGBA32 bitmaps hold straight (unpremultiplied) alpha.
+    ImageBufferBackend::getPixelBuffer(srcRect, std::span<const unsigned char>(reinterpret_cast<const unsigned char*>(m_data.m_image->Bits()), m_data.m_image->BitsLength()), destination, AlphaPremultiplication::Unpremultiplied);
 }
 
-void ImageBufferHaikuSurfaceBackend::putPixelBuffer(const PixelBufferSourceView& imageData, const IntRect& sourceRect, const IntPoint& destPoint, AlphaPremultiplication premultiplication)
+void ImageBufferHaikuSurfaceBackend::putPixelBuffer(const PixelBufferSourceView& imageData, const IntRect& sourceRect, const IntPoint& destPoint, AlphaPremultiplication)
 {
-    ImageBufferBackend::putPixelBuffer(imageData, sourceRect, destPoint, premultiplication,
+    // Pending drawing must land before we overwrite the bits, or it would paint over them later.
+    flushContext();
+    // The bitmap stores straight alpha whatever the caller prefers.
+    ImageBufferBackend::putPixelBuffer(imageData, sourceRect, destPoint, AlphaPremultiplication::Unpremultiplied,
         std::span<unsigned char>(reinterpret_cast<unsigned char*>(m_data.m_image->Bits()), m_data.m_image->BitsLength()));
 }
 
