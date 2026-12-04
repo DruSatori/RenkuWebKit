@@ -32,6 +32,9 @@
 #include "APINavigationAction.h"
 #include "APINavigationResponse.h"
 #include "APIObject.h"
+#include "AuthenticationChallengeDisposition.h"
+#include "AuthenticationChallengeProxy.h"
+#include "AuthenticationDecisionListener.h"
 #include "DownloadClientHaiku.h"
 #include "DownloadProxy.h"
 #include "PageLoadState.h"
@@ -40,16 +43,27 @@
 #include "WebView.h"
 #include "WebViewConstants.h"
 
+#include <WebCore/AuthenticationChallenge.h>
+#include <WebCore/CertificateInfo.h>
 #include <WebCore/ResourceError.h>
 #include <WebCore/ResourceRequest.h>
 #include <WebCore/ResourceResponse.h>
+#include <wtf/HashMap.h>
+#include <wtf/NeverDestroyed.h>
+#include <wtf/Threading.h>
+#include <wtf/text/StringBuilder.h>
 
 #include <Autolock.h>
 #include <Looper.h>
 #include <Message.h>
 #include <String.h>
 
+#include <time.h>
+
 using namespace WebKit;
+using WebCore::Credential;
+using WebCore::CredentialPersistence;
+using WebCore::ProtectionSpace;
 
 // Notifications use the WebKitLegacy message ids and keys (WebViewConstants.h)
 // so BWebWindow dispatches them to the same hooks.
@@ -204,4 +218,171 @@ void NavigationClient::navigationResponseDidBecomeDownload(WebPageProxy&, API::N
 void NavigationClient::contextMenuDidCreateDownload(WebPageProxy&, DownloadProxy& download)
 {
     download.setClient(DownloadClientHaiku::create());
+}
+
+// #pragma mark - Authentication
+
+void NavigationClient::didReceiveAuthenticationChallenge(WebPageProxy&, AuthenticationChallengeProxy& challenge)
+{
+    const auto& space = challenge.core().protectionSpace();
+    switch (space.authenticationScheme()) {
+    case ProtectionSpace::AuthenticationScheme::ServerTrustEvaluationRequested:
+        didReceiveServerTrustChallenge(challenge);
+        return;
+    case ProtectionSpace::AuthenticationScheme::ClientCertificateRequested:
+        // Not supported, as in WebKitLegacy.
+        challenge.listener().completeChallenge(AuthenticationChallengeDisposition::PerformDefaultHandling);
+        return;
+    default:
+        break;
+    }
+
+    // Same text as WebKitLegacy: WebPositive uses it as the key of its
+    // remembered credentials.
+    StringBuilder text;
+    text.append("Host \""_s, space.host(), "\" requests authentication for realm \""_s, space.realm(), "\"\nAuthentication Scheme: "_s);
+    switch (space.authenticationScheme()) {
+    case ProtectionSpace::AuthenticationScheme::HTTPBasic:
+        text.append("Basic (data will be sent as plain text)"_s);
+        break;
+    case ProtectionSpace::AuthenticationScheme::HTTPDigest:
+        text.append("Digest (data will not be sent plain text)"_s);
+        break;
+    default:
+        text.append("Unknown (possibly plaintext)"_s);
+        break;
+    }
+
+    const auto& proposed = challenge.core().proposedCredential();
+    BMessage message(AUTHENTICATION_CHALLENGE);
+    message.AddString("text", toBString(text.toString()));
+    message.AddString("user", toBString(proposed.user()));
+    message.AddString("password", toBString(proposed.password()));
+    message.AddUInt32("failureCount", challenge.core().previousFailureCount());
+
+    askWindow(message, [challenge = Ref { challenge }](BMessage& reply) {
+        // A cancelled panel, or an empty user and password, continue without
+        // a credential: curl shows the server's own 401/407 page. (Cancel
+        // would end in a "Load request cancelled" alert: Haiku's
+        // cancelledError() is not marked as a cancellation.)
+        BString user;
+        BString password;
+        reply.FindString("user", &user);
+        reply.FindString("password", &password);
+        bool remember = false;
+        reply.FindBool("rememberCredentials", &remember);
+        challenge->listener().completeChallenge(AuthenticationChallengeDisposition::UseCredential,
+            Credential(String::fromUTF8(user.String()), String::fromUTF8(password.String()),
+                remember ? CredentialPersistence::Permanent : CredentialPersistence::ForSession));
+    });
+}
+
+// Main run loop only. The certificate the user accepted per host, for the
+// life of the process (the curl NetworkProcess cannot remember it:
+// allowSpecificHTTPSCertificateForHost is not implemented there).
+static HashMap<String, WebCore::CertificateInfo>& acceptedCertificates()
+{
+    static NeverDestroyed<HashMap<String, WebCore::CertificateInfo>> certificates;
+    return certificates;
+}
+
+// Main run loop only. Server-trust challenges per host waiting for the
+// answer to the one alert shown for that host (curl does not coalesce them).
+static HashMap<String, Vector<Ref<AuthenticationChallengeProxy>>>& pendingTrustChallenges()
+{
+    static NeverDestroyed<HashMap<String, Vector<Ref<AuthenticationChallengeProxy>>>> challenges;
+    return challenges;
+}
+
+static void completeServerTrust(AuthenticationChallengeProxy& challenge, bool trust)
+{
+    if (!trust) {
+        challenge.listener().completeChallenge(AuthenticationChallengeDisposition::Cancel);
+        return;
+    }
+    // curl only continues with a non-empty credential; it does not use it
+    // (it restarts the load without certificate checks).
+    challenge.listener().completeChallenge(AuthenticationChallengeDisposition::UseCredential,
+        Credential("trust"_s, emptyString(), CredentialPersistence::None));
+}
+
+static String formatTime(Seconds time)
+{
+    time_t seconds = time.seconds();
+    struct tm parts;
+    char buffer[32];
+    if (!gmtime_r(&seconds, &parts) || !strftime(buffer, sizeof(buffer), "%Y-%m-%d %H:%M UTC", &parts))
+        return "?"_s;
+    return String::fromLatin1(buffer);
+}
+
+void NavigationClient::didReceiveServerTrustChallenge(AuthenticationChallengeProxy& challenge)
+{
+    const auto& space = challenge.core().protectionSpace();
+    const auto& certificate = space.certificateInfo();
+    String host = space.host();
+
+    auto accepted = acceptedCertificates().find(host);
+    if (accepted != acceptedCertificates().end() && accepted->value == certificate) {
+        completeServerTrust(challenge, true);
+        return;
+    }
+
+    auto pending = pendingTrustChallenges().add(host, Vector<Ref<AuthenticationChallengeProxy>> { });
+    pending.iterator->value.append(Ref { challenge });
+    if (!pending.isNewEntry)
+        return;
+
+    // WebKitLegacy's text, plus what the certificate says about itself.
+    WTF::URL url = challenge.core().error().failingURL();
+    StringBuilder text;
+    text.append("The SSL certificate received from "_s, url.isEmpty() ? host : url.string(),
+        " could not be authenticated for the following reason: "_s, certificate.verificationErrorDescription(),
+        ".\n\nThe secure connection to the website may be compromised, make sure to not send any sensitive information."_s);
+    if (auto summary = certificate.summary()) {
+        text.append("\n\nCertificate issued to: "_s, summary->subject);
+        if (!summary->dnsNames.isEmpty() || !summary->ipAddresses.isEmpty()) {
+            text.append("\nNames:"_s);
+            for (const auto& name : summary->dnsNames)
+                text.append(' ', name);
+            for (const auto& address : summary->ipAddresses)
+                text.append(' ', address);
+        }
+        text.append("\nValid from "_s, formatTime(summary->validFrom), " until "_s, formatTime(summary->validUntil));
+    }
+
+    BMessage message(SSL_CERT_ERROR);
+    message.AddString("text", toBString(text.toString()));
+    message.AddString("url", toBString(url.string()));
+
+    askWindow(message, [host, certificate](BMessage& reply) {
+        bool trust = false;
+        reply.FindBool("continue", &trust);
+        if (trust)
+            acceptedCertificates().set(host, certificate);
+        for (auto& challenge : pendingTrustChallenges().take(host))
+            completeServerTrust(challenge, trust);
+    });
+}
+
+// Sends \a message to the window and calls \a handler with the reply on the
+// main run loop. A helper thread waits for the reply, so the window's hook
+// may run a modal panel while the engine goes on. Without a window the reply
+// is empty (B_NO_REPLY).
+void NavigationClient::askWindow(BMessage& message, Function<void(BMessage&)>&& handler)
+{
+    if (m_webView->fClosed || !m_webView->fHasListener) {
+        BMessage noReply(B_NO_REPLY);
+        handler(noReply);
+        return;
+    }
+    message.AddPointer("view", m_webView);
+    Thread::create("BWebView ask window"_s, [window = m_webView->fListener, message, view = RefPtr { m_webView }, handler = WTF::move(handler)]() mutable {
+        BMessage reply;
+        if (window.SendMessage(&message, &reply) != B_OK)
+            reply.what = B_NO_REPLY;
+        callOnMainRunLoop([reply = WTF::move(reply), view = WTF::move(view), handler = WTF::move(handler)]() mutable {
+            handler(reply);
+        });
+    })->detach();
 }

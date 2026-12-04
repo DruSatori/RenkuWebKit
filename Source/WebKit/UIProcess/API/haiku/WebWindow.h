@@ -40,7 +40,12 @@ class BWebView;
  *        (WebViewConstants.h) and calls the hooks below.
  *
  * Same API as the WebKitLegacy class. Not all hooks are driven by WebKit2
- * yet: IconReceived and AuthenticationChallenge are never called.
+ * yet: IconReceived is never called.
+ *
+ * AuthenticationChallenge() and the certificate-error alert (SSL_CERT_ERROR)
+ * may block the window thread, for example with a modal panel; the engine
+ * waits only for that load meanwhile. If AuthenticationChallenge() returns
+ * false, the load goes on without credentials (the server's 401/407 page).
  *
  * NewPageCreated() receives a view the engine made for window.open or a
  * target="_blank" link. It must add the view to a window (or call
