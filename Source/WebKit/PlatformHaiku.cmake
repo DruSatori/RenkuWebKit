@@ -16,6 +16,7 @@ set_source_files_properties(UIProcess/API/haiku/WebKitInfo.cpp PROPERTIES
 # Installed into their own directory: develop/headers already holds the
 # WebKitLegacy headers of the same names.
 set(WebKit_HAIKU_API_HEADERS
+    UIProcess/API/haiku/WebCookieStore.h
     UIProcess/API/haiku/WebDownload.h
     UIProcess/API/haiku/WebKitInfo.h
     UIProcess/API/haiku/WebSettings.h
@@ -60,6 +61,7 @@ list(APPEND WebKit_SOURCES
     UIProcess/API/haiku/UIClientHaiku.cpp
     UIProcess/API/haiku/WebColorPickerHaiku.cpp
     UIProcess/API/haiku/WebDateTimePickerHaiku.cpp
+    UIProcess/API/haiku/WebCookieStore.cpp
     UIProcess/API/haiku/WebDownload.cpp
     UIProcess/API/haiku/WebKitInfo.cpp
     UIProcess/API/haiku/WebPage.cpp
