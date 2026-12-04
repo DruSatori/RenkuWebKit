@@ -4031,7 +4031,7 @@ public:
     
     unsigned debugOffset() { return m_buffer.debugOffset(); }
 
-#if OS(LINUX)
+#if OS(LINUX) || OS(HAIKU)
     static inline void linuxPageFlush(uintptr_t begin, uintptr_t end)
     {
         __builtin___clear_cache(reinterpret_cast<char*>(begin), reinterpret_cast<char*>(end));
@@ -4044,7 +4044,7 @@ public:
         sys_icache_invalidate(code, size);
 #elif OS(FUCHSIA)
         zx_cache_flush(code, size, ZX_CACHE_FLUSH_INSN);
-#elif OS(LINUX)
+#elif OS(LINUX) || OS(HAIKU)
         size_t page = pageSize();
         uintptr_t current = reinterpret_cast<uintptr_t>(code);
         uintptr_t end = current + size;
