@@ -28,15 +28,19 @@
 // BWebView (WebView.h). The alias keeps the port internals unchanged.
 
 #include "WebView.h"
+#include "WebViewConstants.h"
 
 #include <SupportDefs.h>
 
 namespace WebKit {
 
-// Posted to the containing BWindow when web content requests HTML5 fullscreen ;
-// the embedder is responsible for the actual window transition.
-static constexpr uint32 kMsgWebViewEnterFullScreen = 'wFSe';
-static constexpr uint32 kMsgWebViewExitFullScreen  = 'wFSx';
+// Old names of the public ENTER_FULLSCREEN / EXIT_FULLSCREEN notifications.
+static constexpr uint32 kMsgWebViewEnterFullScreen = ENTER_FULLSCREEN;
+static constexpr uint32 kMsgWebViewExitFullScreen  = EXIT_FULLSCREEN;
+
+// Sent to the BWebView itself: the tool tip of the element under the pointer
+// ("text", empty for none).
+static constexpr uint32 kMsgWebViewSetToolTip = 'wvtt';
 
 using WebViewBase = ::BWebView;
 

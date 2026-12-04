@@ -807,6 +807,11 @@ void BrowserWindow::MessageReceived(BMessage* message)
 			ExitFullscreen();
 			break;
 
+		case NEW_WINDOW_REQUESTED:
+			// A link to open in a new tab (middle click, context menu).
+			be_app->PostMessage(message);
+			break;
+
 		case B_SIMPLE_DATA:
 		case B_REFS_RECEIVED:
 		{

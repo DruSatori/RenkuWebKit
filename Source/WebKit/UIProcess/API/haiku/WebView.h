@@ -51,6 +51,7 @@ class BUrlContext;
 namespace WebKit {
 class PageClientImpl;
 class PageLoadStateObserver;
+class WebContextMenuProxyHaiku;
 class WebPageProxy;
 }
 
@@ -204,6 +205,9 @@ public:
 									bool isNewSearch);
 			void				hideFindUI();
 
+	/*! \brief Asks the page to leave HTML fullscreen (EXIT_FULLSCREEN). */
+			void				exitFullScreen();
+
 	/*! \brief Reference counting for RefPtr<BWebView> inside WebKit. */
 			void				ref() const;
 			void				deref() const;
@@ -212,7 +216,9 @@ private:
 	friend class BWebPage;
 	friend class NavigationClient;
 	friend class UIClientHaiku;
+	friend class WebKit::PageClientImpl;
 	friend class WebKit::PageLoadStateObserver;
+	friend class WebKit::WebContextMenuProxyHaiku;
 
 	virtual						~BWebView();
 

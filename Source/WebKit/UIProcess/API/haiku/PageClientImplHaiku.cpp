@@ -36,6 +36,7 @@
 #include "WebColorPickerHaiku.h"
 #include "WebDataListSuggestionsDropdown.h"
 #include "WebDateTimePickerHaiku.h"
+#include "WebPopupMenuProxyHaiku.h"
 #include "WebViewBase.h"
 #include "WebViewConstants.h"
 
@@ -187,7 +188,11 @@ void PageClientImpl::didRelaunchProcess()
 
 void PageClientImpl::toolTipChanged(const String&, const String& newToolTip)
 {
-    //fWebView.setToolTip(newToolTip);
+    // The tip belongs to the window thread; never wait for a busy window.
+    // shortcut: dropped if the window's port is full, fine for a hover hint.
+    BMessage message(kMsgWebViewSetToolTip);
+    message.AddString("text", newToolTip.utf8().data());
+    BMessenger(&fWebView).SendMessage(&message, static_cast<BHandler*>(nullptr), 0);
 }
 
 void PageClientImpl::setCursor(const WebCore::Cursor& cursor)
@@ -280,9 +285,7 @@ void PageClientImpl::takeFocus(WebCore::FocusDirection direction)
 
 RefPtr<WebPopupMenuProxy> PageClientImpl::createPopupMenuProxy(WebPageProxy& page)
 {
-    notImplemented();
-    //return WebPopupMenuProxyWin::create(&fWebView, page);
-    return nullptr;
+    return WebPopupMenuProxyHaiku::create(fWebView, page.popupMenuClient());
 }
 
 #if ENABLE(CONTEXT_MENUS)
@@ -448,7 +451,12 @@ void PageClientImpl::setFullScreenClientForTesting(std::unique_ptr<WebFullScreen
 
 void PageClientImpl::closeFullScreenManager()
 {
-    notImplemented();
+    // The page closed or its process went away while fullscreen.
+    if (!m_isFullScreen)
+        return;
+    m_isFullScreen = false;
+    BMessage message(EXIT_FULLSCREEN);
+    fWebView._Notify(message);
 }
 
 bool PageClientImpl::isFullScreen()
@@ -456,33 +464,26 @@ bool PageClientImpl::isFullScreen()
     return m_isFullScreen;
 }
 
+// The window does the transition when it gets the notification; WebKit only
+// needs to know the request was accepted.
 void PageClientImpl::enterFullScreen(WebCore::FloatSize, CompletionHandler<void(bool)>&& completionHandler)
 {
     if (m_isFullScreen)
         return completionHandler(false);
 
-    BWindow* window = fWebView.Window();
-    if (!window)
-        return completionHandler(false);
-
     m_isFullScreen = true;
-    BMessage message(kMsgWebViewEnterFullScreen);
-    window->PostMessage(&message);
+    BMessage message(ENTER_FULLSCREEN);
+    fWebView._Notify(message);
     completionHandler(true);
 }
 
 void PageClientImpl::exitFullScreen(CompletionHandler<void()>&& completionHandler)
 {
-    if (!m_isFullScreen)
-        return completionHandler();
-
-    BWindow* window = fWebView.Window();
-    if (!window)
-        return completionHandler();
-
-    m_isFullScreen = false;
-    BMessage message(kMsgWebViewExitFullScreen);
-    window->PostMessage(&message);
+    if (m_isFullScreen) {
+        m_isFullScreen = false;
+        BMessage message(EXIT_FULLSCREEN);
+        fWebView._Notify(message);
+    }
     completionHandler();
 }
 
