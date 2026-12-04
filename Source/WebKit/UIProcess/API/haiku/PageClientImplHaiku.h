@@ -29,6 +29,7 @@
 #include "DefaultUndoController.h"
 #include "WebDateTimePicker.h"
 #include "WebPageProxy.h"
+#include "WebViewBase.h"
 
 #if ENABLE(FULLSCREEN_API)
 #include "WebFullScreenManagerProxy.h"
@@ -42,7 +43,6 @@ class BView;
 namespace WebKit {
 
 class DrawingAreaProxy;
-class WebViewBase;
 
 class PageClientImpl: public PageClient
 #if ENABLE(FULLSCREEN_API)

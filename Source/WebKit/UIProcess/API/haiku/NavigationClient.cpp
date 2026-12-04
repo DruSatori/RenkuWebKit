@@ -26,6 +26,7 @@
 #include "config.h"
 #include "NavigationClient.h"
 
+#include "APIError.h"
 #include "APINavigation.h"
 #include "APINavigationResponse.h"
 #include "APIObject.h"
@@ -35,9 +36,10 @@
 #include "WebFramePolicyListenerProxy.h"
 #include "WebPageProxy.h"
 #include "WebView.h"
-#include "WebViewBase.h"
 #include "WebViewConstants.h"
 
+#include <WebCore/ResourceError.h>
+#include <WebCore/ResourceRequest.h>
 #include <WebCore/ResourceResponse.h>
 
 #include <Looper.h>
@@ -46,42 +48,85 @@
 
 using namespace WebKit;
 
-void NavigationClient::didCommitNavigation(WebPageProxy& page, API::Navigation* navigation, API::Object* userData)
+// Notifications use the WebKitLegacy message ids and keys (WebViewConstants.h)
+// so BWebWindow dispatches them to the same hooks.
+
+static BString toBString(const WTF::String& string)
 {
-    // Update the cached URL before posting messages
-    m_webView->getRenderView()->setCurrentURL(
-        page.pageLoadState().activeURL().string().utf8().data());
-
-    BMessage message(DID_COMMIT_NAVIGATION);
-    message.AddPointer("webview", m_webView);
-    m_webView->getAppLooper()->PostMessage(&message);
-
-    BMessage urlMessage(URL_CHANGE);
-    urlMessage.AddString("url", BString(m_webView->getCurrentURL()));
-    urlMessage.AddPointer("webview", m_webView);
-    m_webView->getAppLooper()->PostMessage(&urlMessage);
+    return BString(string.utf8().data());
 }
 
-void NavigationClient::didReceiveServerRedirectForProvisionalNavigation(WebPageProxy& page, API::Navigation* navigation, API::Object* userData)
+void NavigationClient::didStartProvisionalNavigation(WebPageProxy&, const WebCore::ResourceRequest& request, API::Navigation*, API::Object*)
 {
-    BMessage message(URL_CHANGE);
-    message.AddString("url", BString(m_webView->getCurrentURL()));
-    message.AddPointer("webview", m_webView);
-    m_webView->getAppLooper()->PostMessage(&message);
+    BMessage message(LOAD_NEGOTIATING);
+    message.AddString("url", toBString(request.url().string()));
+    m_webView->_Notify(message);
 }
 
-void NavigationClient::didFinishNavigation(WebPageProxy& page, API::Navigation* navigation, API::Object* userData)
+void NavigationClient::didReceiveServerRedirectForProvisionalNavigation(WebPageProxy& page, API::Navigation*, API::Object*)
 {
-    BMessage message(DID_FINISH_NAVIGATION);
-    message.AddPointer("webview", m_webView);
-    m_webView->getAppLooper()->PostMessage(&message);
+    // WebKitLegacy only reported the final URL at commit; report the redirect
+    // target right away so the URL bar follows it.
+    BMessage message(LOAD_NEGOTIATING);
+    message.AddString("url", toBString(page.pageLoadState().provisionalURL().string()));
+    m_webView->_Notify(message);
 }
 
-void NavigationClient::didFailNavigationWithError(WebPageProxy& page, const WebKit::FrameInfoData& frameInfo, API::Navigation* navigation, const WTF::URL& url, const WebCore::ResourceError& error, API::Object* userData)
+void NavigationClient::didCommitNavigation(WebPageProxy& page, API::Navigation*, API::Object*)
 {
-    BMessage message(DID_FINISH_NAVIGATION);
-    message.AddPointer("webview", m_webView);
-    m_webView->getAppLooper()->PostMessage(&message);
+    m_webView->_UpdateCachedState();
+    BString url = toBString(page.pageLoadState().url().string());
+
+    BMessage message(LOAD_COMMITTED);
+    message.AddString("url", url);
+    m_webView->_Notify(message);
+
+    BMessage history(UPDATE_HISTORY);
+    history.AddString("url", url);
+    m_webView->_Notify(history);
+}
+
+void NavigationClient::didFinishNavigation(WebPageProxy& page, API::Navigation*, API::Object*)
+{
+    // WebKitLegacy reported "finished" with LOAD_DOC_COMPLETED (DOM ready);
+    // BWebWindow maps it to LoadFinished().
+    BMessage message(LOAD_DOC_COMPLETED);
+    message.AddString("url", toBString(page.pageLoadState().url().string()));
+    m_webView->_Notify(message);
+}
+
+void NavigationClient::didFailProvisionalNavigationWithError(WebPageProxy&, FrameInfoData&&, API::Navigation*, const WTF::URL& url, const WebCore::ResourceError& error, API::Object*)
+{
+    notifyLoadError(url, error);
+}
+
+void NavigationClient::didFailNavigationWithError(WebPageProxy&, const WebKit::FrameInfoData&, API::Navigation*, const WTF::URL& url, const WebCore::ResourceError& error, API::Object*)
+{
+    notifyLoadError(url, error);
+}
+
+void NavigationClient::notifyLoadError(const WTF::URL& url, const WebCore::ResourceError& error)
+{
+    // Stop and navigations that became downloads are not errors for the user.
+    if (error.isCancellation()
+        || (error.domain() == API::Error::webKitPolicyErrorDomain()
+            && error.errorCode() == API::Error::Policy::FrameLoadInterruptedByPolicyChange))
+        return;
+
+    BString failingURL = toBString((error.failingURL().isEmpty() ? url : error.failingURL()).string());
+
+    BMessage failed(LOAD_FAILED);
+    failed.AddString("url", failingURL);
+    m_webView->_Notify(failed);
+
+    BString description = toBString(error.localizedDescription());
+    if (description.IsEmpty())
+        description.SetToFormat("%s error %d", toBString(error.domain()).String(), error.errorCode());
+
+    BMessage documentError(MAIN_DOCUMENT_ERROR);
+    documentError.AddString("url", failingURL);
+    documentError.AddString("error", description);
+    m_webView->_Notify(documentError);
 }
 
 void NavigationClient::decidePolicyForNavigationResponse(WebPageProxy&, Ref<API::NavigationResponse>&& navigationResponse, Ref<WebFramePolicyListenerProxy>&& listener)

@@ -56,6 +56,8 @@ public:
     }
 
 private:
+    void didStartProvisionalNavigation(WebKit::WebPageProxy&, const WebCore::ResourceRequest&, API::Navigation*, API::Object*) override;
+    void didFailProvisionalNavigationWithError(WebKit::WebPageProxy&, WebKit::FrameInfoData&&, API::Navigation*, const WTF::URL&, const WebCore::ResourceError&, API::Object*) override;
     void didCommitNavigation(WebKit::WebPageProxy& page, API::Navigation* navigation, API::Object* userData) override;
     void didReceiveServerRedirectForProvisionalNavigation(WebKit::WebPageProxy& page, API::Navigation* navigation, API::Object* userData) override;
     void didFinishNavigation(WebKit::WebPageProxy& page, API::Navigation* navigation, API::Object* userData) override;
@@ -66,6 +68,8 @@ private:
     void navigationActionDidBecomeDownload(WebKit::WebPageProxy&, API::NavigationAction&, WebKit::DownloadProxy&) override;
     void navigationResponseDidBecomeDownload(WebKit::WebPageProxy&, API::NavigationResponse&, WebKit::DownloadProxy&) override;
     void contextMenuDidCreateDownload(WebKit::WebPageProxy&, WebKit::DownloadProxy&) override;
+
+    void notifyLoadError(const WTF::URL&, const WebCore::ResourceError&);
 
     BWebView* m_webView;
 };

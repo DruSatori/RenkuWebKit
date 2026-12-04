@@ -24,21 +24,12 @@
  */
 #pragma once
 
-#include "APIObject.h"
+// The engine-side BView used to be WebKit::WebViewBase; it is now the public
+// BWebView (WebView.h). The alias keeps the port internals unchanged.
 
-#include <Rect.h>
-#include <String.h>
-#include <View.h>
+#include "WebView.h"
 
-class BWindow;
-
-namespace API {
-class PageConfiguration;
-}
-
-namespace WebCore {
-class IntRect;
-}
+#include <SupportDefs.h>
 
 namespace WebKit {
 
@@ -47,49 +38,6 @@ namespace WebKit {
 static constexpr uint32 kMsgWebViewEnterFullScreen = 'wFSe';
 static constexpr uint32 kMsgWebViewExitFullScreen  = 'wFSx';
 
-class PageClientImpl;
-class WebPageProxy;
-
-class WebViewBase: public API::ObjectImpl<API::Object::Type::View>, public BView {
-public:
-    static RefPtr<WebViewBase> create(const char* name, BRect rect,
-        BWindow* parentWindow, const API::PageConfiguration& config)
-    {
-        auto fWebView = adoptRef(*new WebViewBase(name, rect, parentWindow, config));
-        return fWebView;
-    }
-    WebPageProxy* page() const { return fPage.get(); }
-    const char* currentURL() const;
-    void setCurrentURL(const char* url);
-    void close();
-    void closeNetworkProcess();
-
-    void cut();
-    void copy();
-    void paste();
-
-    void setInspectorHostView(BView*);
-
-    virtual void MessageReceived(BMessage*);
-	void MouseDown(BPoint where) override;
-	void MakeFocus(bool focused) override;
-	void WindowActivated(bool active) override;
-	void AttachedToWindow() override;
-	// BView layout overrides
-	virtual BSize MinSize() override;
-	virtual BSize MaxSize() override;
-	virtual BSize PreferredSize() override;
-    // hook methods
-    virtual void FrameResized(float, float);
-    virtual void Draw(BRect);
-private:
-    WebViewBase(const char*, BRect, BWindow*, const API::PageConfiguration&);
-
-    void paint(const WebCore::IntRect&);
-
-    RefPtr<WebPageProxy> fPage;
-    std::unique_ptr<PageClientImpl> fPageClient;
-    BString fCachedURL;
-};
+using WebViewBase = ::BWebView;
 
 }

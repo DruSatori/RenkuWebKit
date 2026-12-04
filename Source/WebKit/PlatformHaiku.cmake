@@ -5,6 +5,27 @@ file(MAKE_DIRECTORY ${DERIVED_SOURCES_HAIKU_API_DIR})
 
 configure_file(UIProcess/API/haiku/WebKitVersion.h.in ${DERIVED_SOURCES_HAIKU_API_DIR}/WebKitVersion.h)
 
+# WebKitInfo reports the upstream WebKit version from Version.xcconfig.
+include(WebKitVersion)
+set_source_files_properties(UIProcess/API/haiku/WebKitInfo.cpp PROPERTIES
+    COMPILE_DEFINITIONS "WEBKIT_VERSION_STRING=\"${WEBKIT_MAC_VERSION}\"")
+
+# Public Haiku API, the same headers as WebKitLegacy's Haiku API so
+# applications such as WebPositive build against either. WebPage.h sits in
+# public/ in the tree because WebKit has its own WebPage.h on the include path.
+# Installed into their own directory: develop/headers already holds the
+# WebKitLegacy headers of the same names.
+set(WebKit_HAIKU_API_HEADERS
+    UIProcess/API/haiku/WebDownload.h
+    UIProcess/API/haiku/WebKitInfo.h
+    UIProcess/API/haiku/WebSettings.h
+    UIProcess/API/haiku/WebView.h
+    UIProcess/API/haiku/WebViewConstants.h
+    UIProcess/API/haiku/WebWindow.h
+    UIProcess/API/haiku/public/WebPage.h
+)
+install(FILES ${WebKit_HAIKU_API_HEADERS} DESTINATION "${CMAKE_INSTALL_PREFIX}/develop/headers/WebKit2")
+
 
 list(APPEND WebKit_SOURCES
     NetworkProcess/NetworkDataTaskDataURL.cpp
@@ -38,8 +59,12 @@ list(APPEND WebKit_SOURCES
     UIProcess/API/haiku/PageClientImplHaiku.cpp
     UIProcess/API/haiku/WebColorPickerHaiku.cpp
     UIProcess/API/haiku/WebDateTimePickerHaiku.cpp
+    UIProcess/API/haiku/WebDownload.cpp
+    UIProcess/API/haiku/WebKitInfo.cpp
+    UIProcess/API/haiku/WebPage.cpp
+    UIProcess/API/haiku/WebSettings.cpp
     UIProcess/API/haiku/WebView.cpp
-    UIProcess/API/haiku/WebViewBase.cpp
+    UIProcess/API/haiku/WebWindow.cpp
     UIProcess/haiku/BackingStoreHaiku.cpp
     UIProcess/haiku/TextCheckerHaiku.cpp
     UIProcess/haiku/WebContextMenuProxyHaiku.cpp

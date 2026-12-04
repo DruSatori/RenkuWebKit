@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2019 Haiku, Inc. All rights reserved.
+ * Copyright (C) 2019, 2026 Haiku, Inc. All rights reserved.
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions
@@ -24,55 +24,207 @@
  */
 #pragma once
 
-#include <wtf/RefPtr.h>
+// Public Haiku WebKit2 API. This header (and WebPage.h, WebWindow.h,
+// WebSettings.h, WebDownload.h, WebKitInfo.h, WebViewConstants.h) mirrors the
+// WebKitLegacy Haiku API of the same names, so applications written for
+// WebKitLegacy build against WebKit2 with few or no changes. It must only
+// include Haiku headers: applications compile it outside the WebKit tree.
 
-#include <memory>
-#include <Rect.h>
+#include <Locker.h>
+#include <Messenger.h>
+#include <String.h>
+#include <View.h>
 
-class BLooper;
-class BMessage;
-class BView;
-class BWindow;
+class BWebPage;
 
-namespace WebKit {
-class PageLoadStateObserver;
-class WebProcessPool;
-class WebViewBase;
+namespace API {
+class PageConfiguration;
 }
 
-class BWebView {
-public:
-    BWebView(BWindow*);
-    ~BWebView();
-    void loadURIRequest(const char* uri);
-    void loadURI(BMessage*);
-    void goForward();
-    void goBackward();
-    void stop();
-    void paintContent();
-    WebKit::WebViewBase* getRenderView();
-    const char* getCurrentURL();
-    BLooper* getAppLooper() { return fAppLooper; }
-    void detach();
+namespace BPrivate {
+namespace Network {
+class BUrlContext;
+}
+}
 
-    void navigationCallbacks();
-    double progress();
-    bool isLoading();
-    const char* title();
-    void toggleInspector();
-    void setInspectorHost(BView*);
-    void zoomIn();
-    void zoomOut();
-    void resetZoom();
-    void shutdown();
-    void findString(const char* text, bool backwards, bool isNewSearch);
-    void hideFindUI();
+namespace WebKit {
+class PageClientImpl;
+class PageLoadStateObserver;
+class WebPageProxy;
+}
+
+class NavigationClient;
+
+/*!
+ * \brief A BView showing one web page.
+ *
+ * The page itself runs in a WebProcess; this view forwards input to it and
+ * draws what it renders. Notifications (LOAD_*, TITLE_CHANGED, ... from
+ * WebViewConstants.h) are posted to the window the view is attached to,
+ * normally a BWebWindow.
+ *
+ * Methods may be called from the window thread. Calls into the engine are
+ * forwarded to the BApplication thread, which runs the WebKit main loop.
+ *
+ * Lifetime: a BWebView is not deleted with \c delete. Remove it from its
+ * parent, then call Shutdown(); the view deletes itself once the engine has
+ * let go of it.
+ */
+class __attribute__ ((visibility ("default"))) BWebView : public BView {
+public:
+	/*! \brief Base class for data an application attaches to a view. */
+	class UserData {
+	public:
+		virtual					~UserData();
+	};
+
+public:
+	/*!
+	 * \brief Creates a view with a new page in the shared process pool.
+	 * \param name The BView name.
+	 * \param context Ignored; cookies and the network stack live in the
+	 *        NetworkProcess. Kept for WebKitLegacy source compatibility.
+	 */
+								BWebView(const char* name,
+									BPrivate::Network::BUrlContext* context
+										= nullptr);
+
+	/*!
+	 * \brief Creates a view for a page with the given configuration.
+	 *
+	 * WebKit internal (inspector frontend). No notifications are installed.
+	 */
+								BWebView(const char* name,
+									const API::PageConfiguration& configuration);
+
+	/*!
+	 * \brief Closes the page and releases the application's reference.
+	 *
+	 * The view must already be removed from its parent. It is deleted on the
+	 * BApplication thread once no queued engine work refers to it.
+	 */
+			void				Shutdown();
+
+	// BView hooks
+	virtual	void				AttachedToWindow();
+	virtual	void				DetachedFromWindow();
+	virtual	void				Draw(BRect updateRect);
+	virtual	void				FrameResized(float width, float height);
+	virtual	void				MessageReceived(BMessage* message);
+	virtual	void				MakeFocus(bool focused = true);
+	virtual	void				MouseDown(BPoint where);
+	virtual	void				WindowActivated(bool active);
+	virtual	BSize				MinSize();
+	virtual	BSize				MaxSize();
+	virtual	BSize				PreferredSize();
+
+	// WebKitLegacy API
+
+	/*! \brief The per-view page object (status text, notifications). */
+			BWebPage*			WebPage() const { return fWebPage; }
+
+	/*! \brief Title of the main frame, empty if none. */
+			BString				MainFrameTitle() const;
+	/*!
+	 * \brief URL the current main frame load was started with, before
+	 *        redirects; empty before the first load.
+	 */
+			BString				MainFrameRequestedURL() const;
+	/*! \brief URL of the loading or loaded main frame document. */
+			BString				MainFrameURL() const;
+
+	/*!
+	 * \brief Starts loading \a urlString in the main frame.
+	 * \param aquireFocus Make this view the focus view.
+	 */
+			void				LoadURL(const char* urlString,
+									bool aquireFocus = true);
+			void				Reload();
+			void				GoBack();
+			void				GoForward();
+			void				StopLoading();
+
+	/*! \param textOnly Scale text only instead of the whole page. */
+			void				IncreaseZoomFactor(bool textOnly);
+	/*! \param textOnly Scale text only instead of the whole page. */
+			void				DecreaseZoomFactor(bool textOnly);
+			void				ResetZoomFactor();
+
+	/*!
+	 * \brief Finds and selects the next match of \a string.
+	 * \param startInSelection Ignored.
+	 */
+			void				FindString(const char* string,
+									bool forward = true,
+									bool caseSensitive = false,
+									bool wrapSelection = true,
+									bool startInSelection = false);
+
+	/*! \brief Stored only; pointer hiding is not implemented yet. */
+			void				SetAutoHidePointer(bool doIt);
+
+	/*! \brief Attaches \a userData to the view; the view takes ownership. */
+			void				SetUserData(UserData* userData);
+			UserData*			GetUserData() const;
+
+	// WebKit2 extensions (MiniBrowser and port internals; WebKit naming)
+
+	/*! \brief The page proxy; use on the BApplication thread only. */
+			WebKit::WebPageProxy* page() const;
+	/*! \brief Closes the page without releasing the view. */
+			void				close();
+
+			void				cut();
+			void				copy();
+			void				paste();
+
+	/*! \brief Embeds the inspector frontend into \a host instead of a window. */
+			void				setInspectorHostView(BView* host);
+			void				toggleInspector();
+
+	/*!
+	 * \brief Finds \a text with match counting and highlighting; results are
+	 *        posted to the window as DID_UPDATE_FIND_MATCHES.
+	 * \param isNewSearch Reset the match index and redraw highlights.
+	 */
+			void				findString(const char* text, bool backwards,
+									bool isNewSearch);
+			void				hideFindUI();
+
+	/*! \brief Reference counting for RefPtr<BWebView> inside WebKit. */
+			void				ref() const;
+			void				deref() const;
 
 private:
-    static WebKit::WebProcessPool& sharedProcessPool();
+	friend class BWebPage;
+	friend class NavigationClient;
+	friend class WebKit::PageLoadStateObserver;
 
-    RefPtr<WebKit::WebViewBase> fWebViewBase;
-    RefPtr<WebKit::PageLoadStateObserver> fObserver;
-    BLooper* fAppLooper;
+	virtual						~BWebView();
+
+			void				_Init(const API::PageConfiguration&);
+			void				_InstallClients();
+
+	// Called on the BApplication thread only.
+			void				_Notify(BMessage& message);
+			void				_UpdateCachedState();
+			void				_SendNavigationCapabilities();
+
+private:
+			WebKit::WebPageProxy* fPage;
+			WebKit::PageClientImpl* fPageClient;
+			WebKit::PageLoadStateObserver* fObserver;
+			BWebPage*			fWebPage;
+			UserData*			fUserData;
+			bool				fAutoHidePointer;
+	mutable	int32				fRefCount;
+
+	// Target of notifications; BApplication thread only.
+			BMessenger			fListener;
+
+	// Copies of page state for the window thread, guarded by fStateLock.
+	mutable	BLocker				fStateLock;
+			BString				fTitle;
+			BString				fURL;
+			BString				fRequestedURL;
 };
-

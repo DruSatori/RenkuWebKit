@@ -39,6 +39,7 @@
 #include "WebViewConstants.h"
 #include "WebView.h"
 #include "WebViewBase.h"
+#include "public/WebPage.h"
 
 #include <wtf/RunLoop.h>
 
@@ -217,11 +218,10 @@ void BrowserWindow::UpdateTabWidths()
 		if (!tab)
 			continue;
 
-		const char* fullTitle = fWebViews[i]->title();
-		if (!fullTitle || strlen(fullTitle) == 0)
-			fullTitle = "New Tab";
+		BString label = fWebViews[i]->MainFrameTitle();
+		if (label.IsEmpty())
+			label = "New Tab";
 
-		BString label(fullTitle);
 		font.TruncateString(&label, B_TRUNCATE_END, maxLabelWidth);
 		tab->SetLabel(label.String());
 	}
@@ -245,11 +245,7 @@ bool BrowserWindow::QuitRequested()
         Hide();
 
     // Kill NetworkProcess once for the app; it is shared across all tabs.
-    if (!fWebViews.empty()) {
-        WebKit::WebViewBase* renderView = fWebViews.front()->getRenderView();
-        if (renderView)
-            renderView->closeNetworkProcess();
-    }
+    BWebPage::ShutdownOnce();
 
     // Remove tabs first
     while (fTabView->CountTabs() > 0)
@@ -258,16 +254,14 @@ bool BrowserWindow::QuitRequested()
     auto webViews = std::move(fWebViews);
     fWebViews.clear();
 
-	// Shut down and delete each view on the main thread, then ask to close again.
+	// Shut down each view on the main thread, then ask to close again.
     BLooper* self = this;
     WTF::RunLoop::mainSingleton().dispatch([self, webViews = std::move(webViews)]() mutable {
         for (auto* webView : webViews)
-            webView->shutdown();
-        // Enqueued after shutdown()'s close() dispatches — RunLoop drains its queue FIFO,
-        // so page->close() finishes before we delete the views and re-post B_QUIT_REQUESTED.
-        WTF::RunLoop::mainSingleton().dispatch([self, webViews = std::move(webViews)]() mutable {
-            for (auto* webView : webViews)
-                delete webView;
+            webView->Shutdown();
+        // Enqueued after Shutdown()'s own dispatches — RunLoop drains its queue FIFO,
+        // so the pages are closed and the views released before we re-post B_QUIT_REQUESTED.
+        WTF::RunLoop::mainSingleton().dispatch([self] {
             self->PostMessage(B_QUIT_REQUESTED);
         });
     });
@@ -283,7 +277,7 @@ void BrowserWindow::Construct(BWebView* webView)
 	fTabView->SetBorder(B_NO_BORDER);
 
 	fWebViews.push_back(webView);
-	fTabView->AddTab(webView->getRenderView());
+	fTabView->AddTab(webView);
 	BTab* tab = fTabView->TabAt(0);
 	if (tab)
 		tab->SetLabel("New Tab");
@@ -304,7 +298,7 @@ void BrowserWindow::Construct(BWebView* webView)
     fSplitView->SetCollapsible(1, true);
     fSplitView->SetItemCollapsed(1, true);
 
-    webView->setInspectorHost(firstCard);
+    webView->setInspectorHostView(firstCard);
 
     m_searchBox = new BrowserSearchBox();
 
@@ -350,14 +344,14 @@ void BrowserWindow::Construct(BWebView* webView)
 void BrowserWindow::AddTab(BWebView* webView)
 {
 	fWebViews.push_back(webView);
-	fTabView->AddTab(webView->getRenderView());
+	fTabView->AddTab(webView);
 
     BView* card = nullptr;
     if (fInspectorHost) {
         card = new BView("inspector_card", B_WILL_DRAW);
         card->SetLayout(new BGroupLayout(B_VERTICAL));
         fInspectorHost->AddChild(card);
-        webView->setInspectorHost(card);
+        webView->setInspectorHostView(card);
     }
     fInspectorCards.push_back(card);
         
@@ -388,7 +382,9 @@ void BrowserWindow::CloseTab(int32 index)
     // Order matters: detaching first would desync BTabView's BCardLayout
     // index and evict the wrong tab's view
 	fTabView->RemoveTab(index);
-	webView->detach();
+	if (webView->Parent())
+		webView->RemoveSelf();
+	webView->Shutdown();
 	fWebViews.erase(fWebViews.begin() + index);
 
         if (index < (int32)fInspectorCards.size()) {
@@ -429,23 +425,17 @@ void BrowserWindow::UpdateUIForActiveTab()
 	if (!webView)
 		return;
 
-	const char* url = webView->getCurrentURL();
-	if (url)
-		ChangeUrl(url);
+	ChangeUrl(webView->MainFrameURL());
 
-	const char* title = webView->title();
-	if (title && strlen(title) > 0)
+	BString title = webView->MainFrameTitle();
+	if (!title.IsEmpty())
 		ChangeTitle(title);
 	else
 		SetTitle("MiniBrowser");
 
-	bool loading = webView->isLoading();
-	m_StopButton->SetEnabled(loading);
-	SetStatus(loading ? "loading" : "");
-	if (loading)
-		LoadingProgress(webView->progress());
-	else if (!m_loadingProgressBar->IsHidden())
-		m_loadingProgressBar->Hide();
+	// Stop button and progress bar follow from the notifications this resends.
+	SetStatus("");
+	webView->WebPage()->ResendNotifications();
 }
 
 void BrowserWindow::MessageReceived(BMessage* message)
@@ -453,75 +443,90 @@ void BrowserWindow::MessageReceived(BMessage* message)
 	switch(message->what) {
 		case GOTO_URL:
 		{
+			const char* url;
+			if (message->FindString("url", &url) == B_OK)
+				ChangeUrl(url);
 			BWebView* webView = ActiveWebView();
 			if (webView) {
 				SetStatus(m_url->Text());
-				webView->loadURIRequest(m_url->Text());
+				webView->LoadURL(m_url->Text(), false);
 			}
 			break;
 		}
 
 		case GO_BACK:
-			// Must be dispatched to main thread (BApplication looper)
-			be_app->PostMessage(new BMessage(GO_BACK));
+			if (BWebView* webView = ActiveWebView())
+				webView->GoBack();
 			break;
 
 		case GO_FORWARD:
-			// Must be dispatched to main thread (BApplication looper)
-			be_app->PostMessage(new BMessage(GO_FORWARD));
+			if (BWebView* webView = ActiveWebView())
+				webView->GoForward();
 			break;
 
-		case DID_COMMIT_NAVIGATION:
+		case LOAD_COMMITTED:
 		{
 			BWebView* source;
-			if (message->FindPointer("webview", (void**)&source) == B_OK
+			if (message->FindPointer("view", (void**)&source) == B_OK
 				&& source == ActiveWebView()) {
+				ChangeUrl(message->GetString("url", ""));
 				SetStatus("loading");
 				m_StopButton->SetEnabled(true);
 			}
 			break;
 		}
 
-		case DID_FINISH_NAVIGATION:
+		case LOAD_DOC_COMPLETED:
+		case LOAD_FAILED:
 		{
 			BWebView* source;
-			if (message->FindPointer("webview", (void**)&source) == B_OK
+			if (message->FindPointer("view", (void**)&source) == B_OK
 				&& source == ActiveWebView()) {
-				SetStatus("finished");
+				SetStatus(message->what == LOAD_FAILED ? "failed" : "finished");
 				LoadingProgress(1);
 				m_StopButton->SetEnabled(false);
 			}
 			break;
 		}
 
-		case URL_CHANGE:
+		case LOAD_NEGOTIATING:
 		{
 			const char* url;
 			BWebView* source;
-			message->FindString("url", &url);
-			if (message->FindPointer("webview", (void**)&source) == B_OK
+			if (message->FindString("url", &url) == B_OK
+				&& message->FindPointer("view", (void**)&source) == B_OK
 				&& source == ActiveWebView()) {
 				ChangeUrl(url);
 			}
 			break;
 		}
 
-		case DID_CHANGE_PROGRESS:
+		case LOAD_PROGRESS:
 		{
-			double progress;
+			float progress;
 			BWebView* source;
-			message->FindDouble("progress", &progress);
-			if (message->FindPointer("webview", (void**)&source) == B_OK
+			if (message->FindFloat("progress", &progress) == B_OK
+				&& message->FindPointer("view", (void**)&source) == B_OK
 				&& source == ActiveWebView()) {
-				LoadingProgress(progress);
+				LoadingProgress(progress / 100);
 			}
 			break;
 		}
 
-		case DID_CHANGE_TITLE:
+		case UPDATE_NAVIGATION_INTERFACE:
 		{
 			BWebView* source;
-			if (message->FindPointer("webview", (void**)&source) == B_OK) {
+			if (message->FindPointer("view", (void**)&source) == B_OK
+				&& source == ActiveWebView()) {
+				m_StopButton->SetEnabled(message->GetBool("can stop", false));
+			}
+			break;
+		}
+
+		case TITLE_CHANGED:
+		{
+			BWebView* source;
+			if (message->FindPointer("view", (void**)&source) == B_OK) {
 				UpdateTabWidths();
 				if (source == ActiveWebView()) {
 					const char* title;
@@ -564,7 +569,7 @@ void BrowserWindow::MessageReceived(BMessage* message)
 				const char* url;
 				if (message->FindString("url", &url) == B_OK && url != NULL
 					&& url[0] != '\0') {
-					newWebView->loadURIRequest(url);
+					newWebView->LoadURL(url, false);
 				}
 			}
 			break;
@@ -589,7 +594,7 @@ void BrowserWindow::MessageReceived(BMessage* message)
         {
             BWebView* webView = ActiveWebView();
             if (webView)
-                webView->zoomIn();
+                webView->IncreaseZoomFactor(false);
             break;
         }
 
@@ -597,7 +602,7 @@ void BrowserWindow::MessageReceived(BMessage* message)
         {
             BWebView* webView = ActiveWebView();
             if (webView)
-                webView->zoomOut();
+                webView->DecreaseZoomFactor(false);
             break;
         }
 
@@ -605,7 +610,7 @@ void BrowserWindow::MessageReceived(BMessage* message)
         {
             BWebView* webView = ActiveWebView();
             if (webView)
-                webView->resetZoom();
+                webView->ResetZoomFactor();
             break;
         }
 
@@ -645,9 +650,9 @@ void BrowserWindow::MessageReceived(BMessage* message)
                 break;
             // Mouse wheel: positive delta_y = scroll down = zoom out.
             if (deltaY < 0)
-                webView->zoomIn();
+                webView->IncreaseZoomFactor(false);
             else
-                webView->zoomOut();
+                webView->DecreaseZoomFactor(false);
             break;
         }
         case FIND_TOGGLE:
@@ -779,7 +784,7 @@ void BrowserWindow::MessageReceived(BMessage* message)
 		    m_StopButton->SetEnabled(false);
 		    BWebView* webView = ActiveWebView();
 		    if (webView)
-		        webView->stop();
+		        webView->StopLoading();
 		    break;
 		}
 

@@ -57,45 +57,15 @@ BrowserApp::BrowserApp(void)
 
 BWebView* BrowserApp::CreateWebView()
 {
-	// Initial frame size is irrelevant: WebViewBase::FrameResized() will
+	// Initial frame size is irrelevant: BWebView::FrameResized() will
 	// set the correct size once the view is attached to the layout.
-	BWebView* webView = new BWebView(fWindow);
-	webView->navigationCallbacks();
-	return webView;
+	return new BWebView("Webkit");
 }
 
 void BrowserApp::MessageReceived(BMessage *message)
 {
 	switch(message->what)
 	{
-		case URL_LOAD_HANDLE:
-		{
-			BWebView* webView = fWindow->ActiveWebView();
-			if (webView)
-				webView->loadURI(message);
-			break;
-		}
-		case GO_BACK:
-		{
-			BWebView* webView = fWindow->ActiveWebView();
-			if (webView)
-				webView->goBackward();
-			break;
-		}
-		case GO_FORWARD:
-		{
-			BWebView* webView = fWindow->ActiveWebView();
-			if (webView)
-				webView->goForward();
-			break;
-		}
-		case STOP:
-		{
-			BWebView* webView = fWindow->ActiveWebView();
-			if (webView)
-				webView->stop();
-			break;
-		}
 		case NEW_TAB:
 		{
 			BWebView* newWebView = CreateWebView();
@@ -116,10 +86,6 @@ void BrowserApp::MessageReceived(BMessage *message)
 			fWindow->PostMessage(&addTabMsg);
 			break;
 		}
-		case DID_CHANGE_TITLE:
-		case DID_CHANGE_PROGRESS:
-			fWindow->PostMessage(message);
-			break;
 		case B_WEBKIT_DOWNLOAD_ADDED:
 		{
 			const char* filename = message->GetString("filename",
@@ -175,12 +141,9 @@ void BrowserApp::ReadyToRun()
 	fWindow->Construct(webView);
 	fWindow->Show();
 
-	BMessage urlChangeMsg(URL_CHANGE);
-	urlChangeMsg.AddString("url", fHomeURL.String());
-	urlChangeMsg.AddPointer("webview", webView);
-	fWindow->PostMessage(&urlChangeMsg);
-
-	fWindow->PostMessage(GOTO_URL);
+	BMessage gotoMessage(GOTO_URL);
+	gotoMessage.AddString("url", fHomeURL.String());
+	fWindow->PostMessage(&gotoMessage);
 
 	// Run WebKit's main loop on the BApplication thread
 	WTF::RunLoop::run();

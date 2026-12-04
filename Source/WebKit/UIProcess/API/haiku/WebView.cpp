@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2019, 2024 Haiku, Inc. All rights reserved.
+ * Copyright (C) 2019, 2024, 2026 Haiku, Inc. All rights reserved.
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions
@@ -26,15 +26,18 @@
 #include "config.h"
 #include "WebView.h"
 
-#include <cmath>
-
 #include "APIContentWorld.h"
 #include "APINavigation.h"
 #include "APIPageConfiguration.h"
-#include "APIProcessPoolConfiguration.h"
 #include "APIUserStyleSheet.h"
+#include "DrawingAreaProxy.h"
 #include "FindClientHaiku.h"
+#include "NativeWebKeyboardEvent.h"
+#include "NativeWebMouseEvent.h"
+#include "NativeWebWheelEvent.h"
 #include "NavigationClient.h"
+#include "PageClientImplHaiku.h"
+#include "PageLoadState.h"
 #include "PageLoadStateObserver.h"
 #include "WebFindOptions.h"
 #include "WebInspectorUIProxy.h"
@@ -42,36 +45,61 @@
 #include "WebPreferences.h"
 #include "WebProcessPool.h"
 #include "WebUserContentControllerProxy.h"
-#include "WebViewBase.h"
+#include "WebViewConstants.h"
+#include "public/WebPage.h"
+#include <WebCore/ActivityState.h>
+#include <WebCore/IntRect.h>
+#include <WebCore/Region.h>
 #include <WebCore/ResourceRequest.h>
 #include <WebCore/UserStyleSheet.h>
 #include <WebCore/UserStyleSheetTypes.h>
-#include <wtf/FastMalloc.h>
+#include <wtf/FileSystem.h>
+#include <wtf/MainThread.h>
 #include <wtf/RefPtr.h>
 #include <wtf/RunLoop.h>
+#include <wtf/text/MakeString.h>
 #include <wtf/text/WTFString.h>
 
-#include <Looper.h>
-#include <Message.h>
-#include <Rect.h>
-#include <View.h>
+#include <Autolock.h>
+#include <Entry.h>
+#include <LayoutUtils.h>
 #include <Window.h>
 
+#include <algorithm>
+#include <cmath>
+
+#if USE(COORDINATED_GRAPHICS) || USE(TEXTURE_MAPPER)
+#include "DrawingAreaProxyCoordinatedGraphics.h"
+#endif
+
 using namespace WebKit;
+using namespace WebCore;
 
-BWebView::BWebView(BWindow* myWindow)
-    : fAppLooper(myWindow->Looper())
+BWebView::UserData::~UserData()
 {
-    RefPtr<API::PageConfiguration> config = API::PageConfiguration::create();
+}
 
-    RefPtr<WebPreferences> prefs = WebPreferences::create(String(), "WebKit2."_s, "WebKit2."_s);
+BWebView::BWebView(const char* name, BPrivate::Network::BUrlContext*)
+    : BView(name, B_WILL_DRAW | B_FRAME_EVENTS | B_FULL_UPDATE_ON_RESIZE | B_NAVIGABLE)
+    , fPage(nullptr)
+    , fPageClient(nullptr)
+    , fObserver(nullptr)
+    , fWebPage(nullptr)
+    , fUserData(nullptr)
+    , fAutoHidePointer(false)
+    , fRefCount(1)
+    , fStateLock("BWebView state")
+{
+    Ref<API::PageConfiguration> config = API::PageConfiguration::create();
+
+    Ref<WebPreferences> prefs = WebPreferences::create(String(), "WebKit2."_s, "WebKit2."_s);
     prefs->setDeveloperExtrasEnabled(true);
     prefs->setAcceleratedCompositingEnabled(false);
     // Include links in the tab focus chain not just form controls.
     prefs->setTabsToLinks(true);
-    config->setPreferences(std::move(prefs));
+    config->setPreferences(prefs.ptr());
 
-    config->setProcessPool(RefPtr<WebProcessPool> { &sharedProcessPool() });
+    config->setProcessPool(&BWebPage::sharedProcessPool());
 
     // Force a visible focus ring on keyboard-focused elements even when the
     // page's CSS uses `outline: none` on :focus.
@@ -85,100 +113,514 @@ BWebView::BWebView(BWindow* myWindow)
     config->userContentController().addUserStyleSheet(
         API::UserStyleSheet::create(WTF::move(focusSheet), API::ContentWorld::pageContentWorldSingleton()).get());
 
-    fWebViewBase = WebViewBase::create("Webkit", BRect(0, 0, 0, 0), myWindow, *config.get());
-
-    // WTF::RunLoop::run() is called once by App::ReadyToRun()
-    // after all views are initialized.
+    _Init(config.get());
+    _InstallClients();
 }
 
-// Destructor required here because PageLoadStateObserver (member of BWebView)
-// is completely known here and not elsewhere.
-BWebView::~BWebView() = default;
-
-void BWebView::navigationCallbacks()
+BWebView::BWebView(const char* name, const API::PageConfiguration& configuration)
+    : BView(name, B_WILL_DRAW | B_FRAME_EVENTS | B_FULL_UPDATE_ON_RESIZE | B_NAVIGABLE)
+    , fPage(nullptr)
+    , fPageClient(nullptr)
+    , fObserver(nullptr)
+    , fWebPage(nullptr)
+    , fUserData(nullptr)
+    , fAutoHidePointer(false)
+    , fRefCount(1)
+    , fStateLock("BWebView state")
 {
-    fWebViewBase->page()->setNavigationClient(makeUniqueRef<NavigationClient>(this));
-    fWebViewBase->page()->setFindClient(makeUnique<FindClientHaiku>(this));
-
-    fObserver = adoptRef(*new PageLoadStateObserver(this, fAppLooper));
-    fWebViewBase->page()->pageLoadState().addObserver(*fObserver);
+    _Init(configuration);
 }
 
-void BWebView::loadURIRequest(const char* uri)
+BWebView::~BWebView()
 {
-    BMessage message(URL_LOAD_HANDLE);
-    message.AddString("url", uri);
-    be_app->PostMessage(&message);
+    if (fObserver) {
+        fPage->pageLoadState().removeObserver(*fObserver);
+        fObserver->deref();
+    }
+    close();
+    fPage->deref();
+    delete fPageClient;
+    delete fWebPage;
+    delete fUserData;
 }
 
-void BWebView::paintContent()
+void BWebView::_Init(const API::PageConfiguration& pageConfig)
 {
-    fWebViewBase->LockLooper();
-    fWebViewBase->Invalidate();
-    fWebViewBase->UnlockLooper();
+    fPageClient = new PageClientImpl(*this);
+    fWebPage = new BWebPage(this);
+
+    auto config = pageConfig.copy();
+    WebProcessPool& processPool = config->processPool();
+    fPage = &processPool.createWebPage(*fPageClient, WTF::move(config)).leakRef();
+    fPage->initializeWebPage(Site(aboutBlankURL()), { }, { });
+
+    // The view starts empty; FrameResized() sets the real size once laid out.
+    if (fPage->drawingArea())
+        fPage->drawingArea()->setSize(IntSize(1, 1));
+
+    SetViewColor(B_TRANSPARENT_COLOR);
 }
 
-WebViewBase* BWebView::getRenderView()
+void BWebView::_InstallClients()
 {
-    return fWebViewBase.get();
+    fPage->setNavigationClient(makeUniqueRef<NavigationClient>(this));
+    fPage->setFindClient(makeUnique<FindClientHaiku>(this));
+
+    fObserver = &adoptRef(*new PageLoadStateObserver(this)).leakRef();
+    fPage->pageLoadState().addObserver(*fObserver);
 }
 
-const char* BWebView::getCurrentURL()
+void BWebView::ref() const
 {
-    return fWebViewBase->currentURL();
+    atomic_add(&fRefCount, 1);
 }
 
-void BWebView::loadURI(BMessage* message)
+void BWebView::deref() const
 {
-    const char* uri;
-    if (message->FindString("url", &uri) != B_OK)
+    if (atomic_add(&fRefCount, -1) == 1)
+        delete this;
+}
+
+void BWebView::Shutdown()
+{
+    // Close on the main run loop, then drop the application's reference.
+    // Queued work still holds its own references, so the view is deleted
+    // after it has run.
+    callOnMainRunLoop([this] {
+        if (fObserver) {
+            fPage->pageLoadState().removeObserver(*fObserver);
+            fObserver->deref();
+            fObserver = nullptr;
+        }
+        if (auto* inspector = fPage->inspector())
+            inspector->close();
+        if (!fPage->isClosed())
+            fPage->close();
+        fListener = BMessenger();
+        deref();
+    });
+}
+
+WebPageProxy* BWebView::page() const
+{
+    return fPage;
+}
+
+void BWebView::close()
+{
+    if (fPage->isClosed())
         return;
 
-    WebCore::ResourceRequest request { URL { WTF::String::fromUTF8(uri) } };
-    fWebViewBase->page()->loadRequest(std::move(request));
+    // WebPageProxy::close() must run on the main run loop; hop over since we're
+    // called from the BWindow looper thread.
+    callOnMainRunLoop([page = Ref { *fPage }] {
+        if (!page->isClosed())
+            page->close();
+    });
 }
 
-void BWebView::goForward()
+// #pragma mark - BView hooks
+
+void BWebView::AttachedToWindow()
 {
-    fWebViewBase->page()->goForward();
+    BView::AttachedToWindow();
+    // Sync WindowIsActive on attach, since WindowActivated() won't fire if the window was already active.
+    BWindow* window = Window();
+    bool active = window && window->IsActive();
+    fPageClient->setWindowActive(active);
+    fPage->activityStateDidChange({ WebCore::ActivityState::WindowIsActive });
+
+    callOnMainRunLoop([protectedThis = RefPtr { this }, listener = BMessenger(window)] {
+        protectedThis->fListener = listener;
+    });
 }
 
-void BWebView::goBackward()
+void BWebView::DetachedFromWindow()
 {
-    fWebViewBase->page()->goBack();
+    callOnMainRunLoop([protectedThis = RefPtr { this }] {
+        protectedThis->fListener = BMessenger();
+    });
+    BView::DetachedFromWindow();
 }
 
-void BWebView::stop()
+void BWebView::MouseDown(BPoint where)
 {
-    fWebViewBase->page()->stopLoading();
+    MakeFocus(true);
+    BView::MouseDown(where);
 }
 
-double BWebView::progress()
+void BWebView::FrameResized(float newWidth, float newHeight)
 {
-    return fWebViewBase->page()->estimatedProgress();
+#if USE(COORDINATED_GRAPHICS) || USE(TEXTURE_MAPPER)
+    auto drawingArea = static_cast<DrawingAreaProxyCoordinatedGraphics*>(fPage->drawingArea());
+    if (!drawingArea)
+        return;
+    // FrameResized gets Bounds().Width()/Height(), one less than the pixel size.
+    drawingArea->setSize(IntSize(newWidth + 1, newHeight + 1));
+#endif
 }
 
-bool BWebView::isLoading()
+static const char* editCommandForMessage(uint32 what)
 {
-    return fWebViewBase->page()->pageLoadState().isLoading();
+    switch (what) {
+    case B_CUT:
+        return "Cut";
+    case B_COPY:
+        return "Copy";
+    case B_PASTE:
+        return "Paste";
+    case B_SELECT_ALL:
+        return "SelectAll";
+    case B_UNDO:
+        return "Undo";
+    case B_REDO:
+        return "Redo";
+    }
+    return nullptr;
 }
 
-const char* BWebView::title()
+void BWebView::MessageReceived(BMessage* message)
 {
-    return fWebViewBase->page()->pageLoadState().title().utf8().data();
+    switch (message->what) {
+    case B_MOUSE_WHEEL_CHANGED: {
+        // Cmd+wheel is a zoom gesture, not scroll — swallow it. B_MOUSE_WHEEL_CHANGED
+        // doesn't populate "modifiers" on Haiku, so read current modifier state instead.
+        float deltaY = 0.0f;
+        message->FindFloat("be:wheel_delta_y", &deltaY);
+        if ((::modifiers() & B_COMMAND_KEY) && deltaY != 0.0f) {
+            if (BWindow* window = Window()) {
+                BMessage zoom(ZOOM_REQUESTED);
+                zoom.AddFloat("delta_y", deltaY);
+                window->PostMessage(&zoom);
+            }
+            break;
+        }
+
+        // current cursor location so hit-testing targets the element under the pointer
+        BPoint where;
+        uint32 buttons;
+        GetMouse(&where, &buttons, false);
+        message->AddPoint("be:view_where", where);
+        message->AddPoint("screen_where", ConvertToScreen(where));
+        callOnMainRunLoop([protectedThis = RefPtr { this }, message = *message]() {
+            protectedThis->fPage->handleNativeWheelEvent(NativeWebWheelEvent::create(&message));
+        });
+        break;
+    }
+    case B_MOUSE_DOWN:
+        // Keep pointer events flowing for the duration of this drag,
+        // even after the cursor leaves the view bounds
+        SetMouseEventMask(B_POINTER_EVENTS, B_LOCK_WINDOW_FOCUS);
+        [[fallthrough]];
+    case B_MOUSE_UP:
+        MakeFocus(true);
+        [[fallthrough]];
+    case B_MOUSE_MOVED: {
+        callOnMainRunLoop([protectedThis = RefPtr { this }, message = *message]() {
+            protectedThis->fPage->handleMouseEvent(NativeWebMouseEvent::create(&message));
+        });
+        break;
+    }
+    case B_KEY_DOWN:
+    case B_KEY_UP:
+    case B_UNMAPPED_KEY_DOWN:
+    case B_UNMAPPED_KEY_UP:
+        callOnMainRunLoop([protectedThis = RefPtr { this }, message = *message]() {
+            protectedThis->fPage->handleKeyboardEvent(NativeWebKeyboardEvent::create(&message));
+        });
+        break;
+    case B_CUT:
+    case B_COPY:
+    case B_PASTE:
+    case B_SELECT_ALL:
+    case B_UNDO:
+    case B_REDO: {
+        String command = String::fromLatin1(editCommandForMessage(message->what));
+        callOnMainRunLoop([protectedThis = RefPtr { this }, command] {
+            protectedThis->fPage->executeEditCommand(command);
+        });
+        break;
+    }
+    default:
+        BView::MessageReceived(message);
+        break;
+    }
+}
+
+void BWebView::MakeFocus(bool focused)
+{
+    bool wasFocused = IsFocus();
+    BView::MakeFocus(focused);
+    fPageClient->setViewFocused(focused);
+    fPage->setFocus(focused);
+    fPage->activityStateDidChange({ WebCore::ActivityState::IsFocused,
+        WebCore::ActivityState::WindowIsActive });
+
+    // When focus enters the WebView because of Tab (or Shift+Tab), hand focus
+    // to the first (or last) focusable element in the page
+    if (focused && !wasFocused && Looper()) {
+        BMessage* current = Looper()->CurrentMessage();
+        if (current && (current->what == B_KEY_DOWN)) {
+            const char* bytes = nullptr;
+            if (current->FindString("bytes", &bytes) == B_OK && bytes && bytes[0] == B_TAB) {
+                int32 modifiers = 0;
+                current->FindInt32("modifiers", &modifiers);
+                bool forward = (modifiers & B_SHIFT_KEY) == 0;
+                fPage->setInitialFocus(forward, false, nullptr, [] { });
+            }
+        }
+    }
+}
+
+void BWebView::Draw(BRect update)
+{
+#if USE(COORDINATED_GRAPHICS) || USE(TEXTURE_MAPPER)
+    if (!fPage->drawingArea()) {
+        // No DrawingArea yet: paint solid white so we don't show stale screen content.
+        PushState();
+        SetHighColor(255, 255, 255);
+        FillRect(update);
+        PopState();
+        return;
+    }
+
+    IntRect updateArea(update);
+
+    callOnMainRunLoop([protectedThis = RefPtr { this }, updateArea]() {
+        // The drawing area goes away when the page closes.
+        auto drawingArea = static_cast<DrawingAreaProxyCoordinatedGraphics*>(protectedThis->fPage->drawingArea());
+        if (!drawingArea)
+            return;
+        // Guard against the view being detached while a paint was in flight.
+        if (!protectedThis->LockLooper())
+            return;
+        WebCore::Region unpainted;
+
+        // TODO: Is it possible to make this not require being called from the
+        // main thread?
+        drawingArea->paint(protectedThis.get(), updateArea, unpainted);
+
+        protectedThis->UnlockLooper();
+    });
+#endif
+}
+
+void BWebView::WindowActivated(bool active)
+{
+    // Called when window becomes active/inactive
+    fPageClient->setWindowActive(active);
+    fPage->activityStateDidChange({ WebCore::ActivityState::WindowIsActive });
+}
+
+BSize BWebView::MinSize()
+{
+    return BLayoutUtils::ComposeSize(ExplicitMinSize(), BSize(100, 100));
+}
+
+BSize BWebView::MaxSize()
+{
+    return BLayoutUtils::ComposeSize(ExplicitMaxSize(),
+        BSize(B_SIZE_UNLIMITED, B_SIZE_UNLIMITED));
+}
+
+BSize BWebView::PreferredSize()
+{
+    return BLayoutUtils::ComposeSize(ExplicitPreferredSize(), BSize(640, 480));
+}
+
+// #pragma mark - WebKitLegacy API
+
+BString BWebView::MainFrameTitle() const
+{
+    BAutolock lock(fStateLock);
+    return fTitle;
+}
+
+BString BWebView::MainFrameRequestedURL() const
+{
+    BAutolock lock(fStateLock);
+    return fRequestedURL;
+}
+
+BString BWebView::MainFrameURL() const
+{
+    BAutolock lock(fStateLock);
+    return fURL;
+}
+
+// Same fix-ups as WebKitLegacy's BWebFrame::LoadURL: local paths become file
+// URLs, strings that do not parse as a URL get "http://".
+static URL urlFromUserString(BString string)
+{
+    string.Trim();
+    if (BEntry(string.String()).Exists())
+        return URL::fileURLWithFileSystemPath(String::fromUTF8(string.String()));
+
+    URL url { String::fromUTF8(string.String()) };
+    if (!url.isValid())
+        url = URL { makeString("http://"_s, String::fromUTF8(string.String())) };
+    return url;
+}
+
+void BWebView::LoadURL(const char* urlString, bool aquireFocus)
+{
+    URL url = urlFromUserString(urlString);
+    if (url.isEmpty())
+        return;
+
+    {
+        BAutolock lock(fStateLock);
+        fRequestedURL = url.string().utf8().data();
+    }
+
+    callOnMainRunLoop([protectedThis = RefPtr { this }, url = url.isolatedCopy()]() mutable {
+        protectedThis->fPage->loadRequest(ResourceRequest { WTF::move(url) });
+    });
+
+    // Always focus the web view after firing off a load request.
+    // This behavior is also observed in Firefox.
+    if (aquireFocus && LockLooper()) {
+        if (!IsFocus())
+            MakeFocus(true);
+        UnlockLooper();
+    }
+}
+
+void BWebView::Reload()
+{
+    callOnMainRunLoop([protectedThis = RefPtr { this }] {
+        protectedThis->fPage->reload({ });
+    });
+}
+
+void BWebView::GoBack()
+{
+    callOnMainRunLoop([protectedThis = RefPtr { this }] {
+        protectedThis->fPage->goBack();
+    });
+}
+
+void BWebView::GoForward()
+{
+    callOnMainRunLoop([protectedThis = RefPtr { this }] {
+        protectedThis->fPage->goForward();
+    });
+}
+
+void BWebView::StopLoading()
+{
+    callOnMainRunLoop([protectedThis = RefPtr { this }] {
+        protectedThis->fPage->stopLoading();
+    });
+}
+
+// UI zoom bounds are ours to define — WebPageProxy::min/maxPageZoomFactor()
+// bound plugin-specific zoom (PDF etc.), not general page zoom.
+static const double kZoomStep = std::pow(2.0, 0.25);
+static constexpr double kMinZoom = 0.5;
+static constexpr double kMaxZoom = 3.0;
+
+// direction: 1 zooms in, -1 out, 0 resets text and page zoom.
+static void changeZoom(WebPageProxy& page, int direction, bool textOnly)
+{
+    if (!direction) {
+        page.setPageAndTextZoomFactors(1.0, 1.0);
+        return;
+    }
+    double factor = textOnly ? page.textZoomFactor() : page.pageZoomFactor();
+    factor = std::clamp(direction > 0 ? factor * kZoomStep : factor / kZoomStep, kMinZoom, kMaxZoom);
+    if (textOnly)
+        page.setTextZoomFactor(factor);
+    else
+        page.setPageZoomFactor(factor);
+}
+
+void BWebView::IncreaseZoomFactor(bool textOnly)
+{
+    callOnMainRunLoop([protectedThis = RefPtr { this }, textOnly] {
+        changeZoom(*protectedThis->fPage, 1, textOnly);
+    });
+}
+
+void BWebView::DecreaseZoomFactor(bool textOnly)
+{
+    callOnMainRunLoop([protectedThis = RefPtr { this }, textOnly] {
+        changeZoom(*protectedThis->fPage, -1, textOnly);
+    });
+}
+
+void BWebView::ResetZoomFactor()
+{
+    callOnMainRunLoop([protectedThis = RefPtr { this }] {
+        changeZoom(*protectedThis->fPage, 0, false);
+    });
+}
+
+void BWebView::FindString(const char* string, bool forward, bool caseSensitive,
+    bool wrapSelection, bool)
+{
+    if (!string)
+        return;
+
+    OptionSet<WebKit::FindOptions> options;
+    if (!caseSensitive)
+        options.add(WebKit::FindOptions::CaseInsensitive);
+    if (wrapSelection)
+        options.add(WebKit::FindOptions::WrapAround);
+    if (!forward)
+        options.add(WebKit::FindOptions::Backwards);
+
+    callOnMainRunLoop([protectedThis = RefPtr { this }, query = String::fromUTF8(string), options] {
+        protectedThis->fPage->findString(query, options, 1);
+    });
+}
+
+void BWebView::SetAutoHidePointer(bool doIt)
+{
+    fAutoHidePointer = doIt;
+}
+
+void BWebView::SetUserData(UserData* userData)
+{
+    if (fUserData == userData)
+        return;
+
+    delete fUserData;
+    fUserData = userData;
+}
+
+BWebView::UserData* BWebView::GetUserData() const
+{
+    return fUserData;
+}
+
+// #pragma mark - WebKit2 extensions
+
+void BWebView::cut()
+{
+    fPage->executeEditCommand("Cut"_s);
+}
+
+void BWebView::copy()
+{
+    fPage->executeEditCommand("Copy"_s);
+}
+
+void BWebView::paste()
+{
+    fPage->executeEditCommand("Paste"_s);
+}
+
+void BWebView::setInspectorHostView(BView* host)
+{
+    fPageClient->setInspectorHostView(host);
 }
 
 void BWebView::toggleInspector()
 {
-    if (!fWebViewBase)
-        return;
-
     // show()/close() both RELEASE_ASSERT the main thread
-    RunLoop::mainSingleton().dispatch([view = RefPtr { fWebViewBase }] {
-        auto* page = view->page();
-        if (!page)
-            return;
-        auto* inspector = page->inspector();
+    callOnMainRunLoop([protectedThis = RefPtr { this }] {
+        auto* inspector = protectedThis->fPage->inspector();
         if (!inspector)
             return;
         if (inspector->isVisible())
@@ -188,101 +630,7 @@ void BWebView::toggleInspector()
     });
 }
 
-void BWebView::setInspectorHost(BView* host)
-{
-    fWebViewBase->setInspectorHostView(host);
-}
-
-// UI zoom bounds are ours to define — WebPageProxy::min/maxPageZoomFactor()
-// bound plugin-specific zoom (PDF etc.), not general page zoom.
-static const double kZoomStep = std::pow(2.0, 0.25);
-static constexpr double kMinZoom = 0.5;
-static constexpr double kMaxZoom = 3.0;
-
-static double clampZoom(double z)
-{
-    if (z < kMinZoom)
-        return kMinZoom;
-    if (z > kMaxZoom)
-        return kMaxZoom;
-    return z;
-}
-
-void BWebView::zoomIn()
-{
-    if (!fWebViewBase)
-        return;
-    auto* page = fWebViewBase->page();
-    if (!page)
-        return;
-    page->setPageZoomFactor(clampZoom(page->pageZoomFactor() * kZoomStep));
-}
-
-void BWebView::zoomOut()
-{
-    if (!fWebViewBase)
-        return;
-    auto* page = fWebViewBase->page();
-    if (!page)
-        return;
-    page->setPageZoomFactor(clampZoom(page->pageZoomFactor() / kZoomStep));
-}
-
-void BWebView::resetZoom()
-{
-    if (!fWebViewBase)
-        return;
-    auto* page = fWebViewBase->page();
-    if (!page)
-        return;
-    page->setPageZoomFactor(1.0);
-}
-
-void BWebView::detach()
-{
-    WebViewBase* renderView = getRenderView();
-    if (!renderView)
-        return;
-
-    // Detach from view hierarchy before destruction:
-    if (renderView->Parent())
-        renderView->RemoveSelf();
-
-    renderView->close();
-}
-
-
-void BWebView::shutdown()
-{
-    if (!fWebViewBase)
-        return;
-
-    // Close any open inspector first
-    if (auto* page = fWebViewBase->page()) {
-        if (auto* inspector = page->inspector())
-            inspector->close();
-    }
-
-    detach();
-
-    // Drop RefPtrs here on the main thread
-    // so the destructor chain satisfies the main-thread RELEASE_ASSERT.
-    fObserver = nullptr;
-    fWebViewBase = nullptr;
-}
-
-WebProcessPool& BWebView::sharedProcessPool()
-{
-    // One pool shared by every BWebView so tabs use a common WebProcess
-    // backing instead of one pool per view.
-    static WebProcessPool& sPool = []() -> WebProcessPool& {
-        RefPtr<API::ProcessPoolConfiguration> apiConfiguration = API::ProcessPoolConfiguration::create();
-        return WebProcessPool::create(*apiConfiguration.get()).leakRef();
-    }();
-    return sPool;
-}
-
-// Reset WebKit's find state before a fresh query: hideFindUI() clears the stale match index, 
+// Reset WebKit's find state before a fresh query: hideFindUI() clears the stale match index,
 // clearSelection() clears the DOM selection findString() uses as its search anchor.
 static void resetFindState(WebPageProxy& page)
 {
@@ -292,39 +640,60 @@ static void resetFindState(WebPageProxy& page)
 
 void BWebView::findString(const char* text, bool backwards, bool isNewSearch)
 {
-    if (!fWebViewBase || !text)
+    if (!text)
         return;
 
     // DetermineMatchIndex makes FindController recompute the count/cursor;
-    OptionSet<FindOptions> options {
-        FindOptions::CaseInsensitive,
-        FindOptions::WrapAround,
-        FindOptions::DetermineMatchIndex,
+    OptionSet<WebKit::FindOptions> options {
+        WebKit::FindOptions::CaseInsensitive,
+        WebKit::FindOptions::WrapAround,
+        WebKit::FindOptions::DetermineMatchIndex,
     };
     if (backwards)
-        options.add(FindOptions::Backwards);
+        options.add(WebKit::FindOptions::Backwards);
     // Only rebuild the highlight overlay on a new query
     if (isNewSearch)
-        options.add(FindOptions::ShowHighlight);
+        options.add(WebKit::FindOptions::ShowHighlight);
 
-    WTF::String query = WTF::String::fromUTF8(text);
-    RunLoop::mainSingleton().dispatch([view = RefPtr { fWebViewBase }, query, options, isNewSearch] {
-        auto* page = view->page();
-        if (!page)
-            return;
+    callOnMainRunLoop([protectedThis = RefPtr { this }, query = String::fromUTF8(text), options, isNewSearch] {
+        auto& page = *protectedThis->fPage;
         if (isNewSearch)
-            resetFindState(*page);
-        page->findString(query, options, std::numeric_limits<unsigned>::max());
+            resetFindState(page);
+        page.findString(query, options, std::numeric_limits<unsigned>::max());
     });
 }
 
 void BWebView::hideFindUI()
 {
-    if (!fWebViewBase)
-        return;
-    RunLoop::mainSingleton().dispatch([view = RefPtr { fWebViewBase }] {
-        if (auto* page = view->page())
-            page->hideFindUI();
+    callOnMainRunLoop([protectedThis = RefPtr { this }] {
+        protectedThis->fPage->hideFindUI();
     });
 }
 
+// #pragma mark - Notifications (main run loop)
+
+void BWebView::_Notify(BMessage& message)
+{
+    ASSERT(isMainRunLoop());
+    message.AddPointer("view", this);
+    fListener.SendMessage(&message);
+}
+
+void BWebView::_UpdateCachedState()
+{
+    ASSERT(isMainRunLoop());
+    auto& state = fPage->pageLoadState();
+    BAutolock lock(fStateLock);
+    fTitle = state.title().utf8().data();
+    fURL = state.url().string().utf8().data();
+}
+
+void BWebView::_SendNavigationCapabilities()
+{
+    auto& state = fPage->pageLoadState();
+    BMessage message(UPDATE_NAVIGATION_INTERFACE);
+    message.AddBool("can go backward", state.canGoBack());
+    message.AddBool("can go forward", state.canGoForward());
+    message.AddBool("can stop", state.isLoading());
+    _Notify(message);
+}

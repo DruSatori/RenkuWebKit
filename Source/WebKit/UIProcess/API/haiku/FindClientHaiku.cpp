@@ -27,7 +27,6 @@
 #include "FindClientHaiku.h"
 
 #include "WebView.h"
-#include "WebViewBase.h"
 #include "WebViewConstants.h"
 
 #include <Looper.h>
@@ -38,9 +37,9 @@ namespace WebKit {
 
 void FindClientHaiku::postFindResult(BWebView* webView, bool found, uint32_t matchCount, int32_t matchIndex)
 {
-    if (!webView || !webView->getRenderView())
+    if (!webView)
         return;
-    BLooper* looper = webView->getRenderView()->Looper();
+    BLooper* looper = webView->Looper();
     if (!looper)
         return;
 

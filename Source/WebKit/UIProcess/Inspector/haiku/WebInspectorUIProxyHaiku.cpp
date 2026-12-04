@@ -185,13 +185,7 @@ RefPtr<WebPageProxy> WebInspectorUIProxy::platformCreateFrontendPage()
             return nullptr;
         }
 
-        view = WebViewBase::create("WebInspector",
-            BRect(0, 0,
-                static_cast<float>(initialWindowWidth),
-                static_cast<float>(initialWindowHeight)),
-            hostWindow, configuration.get());
-        if (!view)
-            return nullptr;
+        view = adoptRef(new BWebView("WebInspector", configuration.get()));
 
         if (hostWindow->Lock()) {
             hostView->AddChild(view.get());
@@ -208,16 +202,7 @@ RefPtr<WebPageProxy> WebInspectorUIProxy::platformCreateFrontendPage()
             100 + static_cast<float>(initialWindowHeight));
         auto* window = new InspectorWindow(*this, frame);
 
-        view = WebViewBase::create("WebInspector",
-            BRect(0, 0,
-                static_cast<float>(initialWindowWidth),
-                static_cast<float>(initialWindowHeight)),
-            window, configuration.get());
-        if (!view) {
-            if (window->Lock())
-                window->Quit();
-            return nullptr;
-        }
+        view = adoptRef(new BWebView("WebInspector", configuration.get()));
 
         if (window->Lock()) {
             window->AddChild(view.get());

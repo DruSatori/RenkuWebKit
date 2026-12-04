@@ -1,0 +1,115 @@
+/*
+ * Copyright (C) 2010 Stephan Aßmus <superstippi@gmx.de>
+ *
+ * All rights reserved.
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions
+ * are met:
+ * 1. Redistributions of source code must retain the above copyright
+ *    notice, this list of conditions and the following disclaimer.
+ * 2. Redistributions in binary form must reproduce the above copyright
+ *    notice, this list of conditions and the following disclaimer in the
+ *    documentation and/or other materials provided with the distribution.
+ *
+ * THIS SOFTWARE IS PROVIDED BY APPLE COMPUTER, INC. ``AS IS'' AND ANY
+ * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+ * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
+ * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL APPLE COMPUTER, INC. OR
+ * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
+ * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
+ * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
+ * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
+ * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+ * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+ * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ */
+
+#ifndef _WEB_PAGE_H
+#define _WEB_PAGE_H
+
+// Lives in public/ because WebKit has its own WebPage.h (WebProcess/WebPage)
+// on the include path; installed as WebPage.h.
+
+#include <DataIO.h>
+#include <Messenger.h>
+#include <String.h>
+
+class BWebView;
+
+namespace WebKit {
+class WebProcessPool;
+}
+
+enum {
+	B_FIND_STRING_RESULT			= 'fsrs',
+	B_DOWNLOAD_ADDED				= 'dwna',
+	B_DOWNLOAD_REMOVED				= 'dwnr',
+	B_EDITING_CAPABILITIES_RESULT	= 'cedr',
+	B_PAGE_SOURCE_RESULT			= 'psrc'
+};
+
+typedef enum {
+	B_WEBKIT_CACHE_MODEL_DOCUMENT_VIEWER = 0,
+	B_WEBKIT_CACHE_MODEL_WEB_BROWSER
+} BWebKitCacheModel;
+
+/*!
+ * \brief Page-level API of a BWebView, plus the process-wide engine setup.
+ *
+ * Each BWebView owns one BWebPage (BWebView::WebPage()). Instance methods may
+ * be called from the window thread; notifications go to the view's window.
+ */
+class __attribute__ ((visibility ("default"))) BWebPage {
+public:
+	/*!
+	 * \brief Starts the engine. Call once from BApplication::ReadyToRun(),
+	 *        on the BApplication thread, which becomes WebKit's main thread.
+	 */
+	static	void				InitializeOnce();
+	/*!
+	 * \brief Terminates all WebProcesses and the NetworkProcess. Call once
+	 *        on the BApplication thread when the application quits.
+	 */
+	static	void				ShutdownOnce();
+	static	void				SetCacheModel(BWebKitCacheModel model);
+	/*! \brief Not implemented yet; downloads are saved to the Desktop. */
+	static	void				SetDownloadListener(const BMessenger& listener);
+
+			BWebView*			WebView() const { return fWebView; }
+
+	/*! \brief Not implemented yet; returns B_NOT_SUPPORTED. */
+			status_t			GetContentsAsMHTML(BDataIO& output);
+
+	/*!
+	 * \brief Sets the status text and reports it to the window
+	 *        (SET_STATUS_TEXT).
+	 */
+			void				SetStatusMessage(const BString& status);
+	/*!
+	 * \brief Reports the navigation capabilities, load progress and status
+	 *        text again (UPDATE_NAVIGATION_INTERFACE, LOAD_PROGRESS,
+	 *        SET_STATUS_TEXT), e.g. after switching tabs.
+	 */
+			void				ResendNotifications();
+	/*! \brief Not implemented yet; sends nothing. */
+			void				SendEditingCapabilities();
+	/*! \brief Not implemented yet; sends nothing. */
+			void				SendPageSource();
+
+	/*! \brief WebKit internal: the process pool shared by all views. */
+	static	WebKit::WebProcessPool& sharedProcessPool();
+
+private:
+	friend class BWebView;
+
+								BWebPage(BWebView* webView);
+								~BWebPage();
+
+private:
+			BWebView*			fWebView;
+	// BApplication thread only.
+			BString				fStatusMessage;
+};
+
+#endif // _WEB_PAGE_H
