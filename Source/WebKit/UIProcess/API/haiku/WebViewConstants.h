@@ -98,5 +98,10 @@ enum {
     ZOOM_REQUESTED = 'zmrq',
     DID_UPDATE_FIND_MATCHES = 'dufm',
     PAGE_TAB_OUT = 'ptof',
-    CONTEXT_MENU_OPEN_LINK_NEW_TAB = 'colt'
+    // The page entered or left HTML fullscreen (Element.requestFullscreen(),
+    // exitFullscreen(), Esc). The window shows the view alone on the whole
+    // screen, or restores itself; BWebView::exitFullScreen() asks the page
+    // to leave.
+    ENTER_FULLSCREEN = 'wFSe',
+    EXIT_FULLSCREEN = 'wFSx'
 };

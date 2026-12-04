@@ -70,6 +70,7 @@ list(APPEND WebKit_SOURCES
     UIProcess/haiku/TextCheckerHaiku.cpp
     UIProcess/haiku/WebContextMenuProxyHaiku.cpp
     UIProcess/haiku/WebPageProxyHaiku.cpp
+    UIProcess/haiku/WebPopupMenuProxyHaiku.cpp
     UIProcess/haiku/WebProcessPoolHaiku.cpp
     UIProcess/Inspector/haiku/WebInspectorUIProxyHaiku.cpp
     UIProcess/Launcher/haiku/ProcessLauncherHaiku.cpp

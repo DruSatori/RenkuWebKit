@@ -406,6 +406,17 @@ void BWebView::MessageReceived(BMessage* message)
             Invalidate(rect);
         break;
     }
+    case WebKit::kMsgWebViewSetToolTip: {
+        // As WebKitLegacy: BView ignores a new tip while one is shown, so
+        // hide it first.
+        HideToolTip();
+        const char* text = message->GetString("text", "");
+        if (*text)
+            SetToolTip(text);
+        else
+            SetToolTip(static_cast<BToolTip*>(nullptr));
+        break;
+    }
     default:
         BView::MessageReceived(message);
         break;
@@ -765,6 +776,16 @@ void BWebView::hideFindUI()
     callOnMainRunLoop([protectedThis = RefPtr { this }] {
         protectedThis->fPage->hideFindUI();
     });
+}
+
+void BWebView::exitFullScreen()
+{
+#if ENABLE(FULLSCREEN_API)
+    callOnMainRunLoop([protectedThis = RefPtr { this }] {
+        if (auto* manager = protectedThis->fPage->fullScreenManager())
+            manager->requestExitFullScreen();
+    });
+#endif
 }
 
 // #pragma mark - Notifications (main run loop)

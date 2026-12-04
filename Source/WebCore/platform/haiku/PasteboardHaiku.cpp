@@ -38,9 +38,12 @@
 #include "SimpleRange.h"
 #include "TextResourceDecoder.h"
 #include "markup.h"
+#include "Image.h"
+#include "NativeImage.h"
 
 #include <support/Locker.h>
 #include <app/Clipboard.h>
+#include <Bitmap.h>
 #include <Message.h>
 #include <String.h>
 #include <wtf/text/CString.h>
@@ -166,9 +169,32 @@ void Pasteboard::writePlainText(const String& text, SmartReplaceOption smartRepl
 }
 
 
-void WebCore::Pasteboard::write(WebCore::PasteboardImage const&)
+void WebCore::Pasteboard::write(WebCore::PasteboardImage const& pasteboardImage)
 {
-    notImplemented();
+    RefPtr nativeImage = pasteboardImage.image ? pasteboardImage.image->currentNativeImage() : nullptr;
+    PlatformImagePtr bitmap = nativeImage ? nativeImage->platformImage() : nullptr;
+    BMessage archive;
+    if (!bitmap || bitmap->Archive(&archive) != B_OK)
+        return;
+    // Readers check for a plain BBitmap archive; BitmapRef adds no data.
+    archive.ReplaceString("class", "BBitmap");
+
+    AutoClipboardLocker locker(be_clipboard);
+    if (!locker.isLocked())
+        return;
+
+    be_clipboard->Clear();
+    BMessage* data = be_clipboard->Data();
+    if (!data)
+        return;
+
+    // An archived BBitmap under "image/bitmap" is what Haiku applications
+    // (ShowImage, WonderBrush) exchange; the image URL goes along as text.
+    data->AddMessage("image/bitmap", &archive);
+    BString url(pasteboardImage.url.url.string());
+    if (url.Length())
+        data->AddData("text/plain", B_MIME_TYPE, url.String(), url.Length());
+    be_clipboard->Commit();
 }
 
 void Pasteboard::write(const PasteboardBuffer&)

@@ -34,7 +34,6 @@
 
 #include <WebCore/ContextMenuItem.h>
 
-#include <Application.h>
 #include <Handler.h>
 #include <Looper.h>
 #include <Menu.h>
@@ -253,12 +252,15 @@ void WebContextMenuProxyHaiku::handleItemSelected(const WebContextMenuItemData& 
 
     if (itemData.action() == kActionOpenLinkInNewTab) {
         String url = m_openInNewTabLinkURL;
-        callOnMainRunLoop([protectedThis, url = std::move(url)]() {
-            if (url.isEmpty() || !be_app)
+        callOnMainRunLoop([view = RefPtr { &m_view }, url = std::move(url)]() {
+            if (url.isEmpty())
                 return;
-            BMessage message(CONTEXT_MENU_OPEN_LINK_NEW_TAB);
+            // What a middle click on the link asks for (NavigationClient):
+            // a new tab, opened in the background.
+            BMessage message(NEW_WINDOW_REQUESTED);
             message.AddString("url", url.utf8().data());
-            be_app->PostMessage(&message);
+            message.AddBool("primary", false);
+            view->_Notify(message);
         });
         return;
     }

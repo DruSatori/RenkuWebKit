@@ -74,7 +74,7 @@ void BrowserApp::MessageReceived(BMessage *message)
 			fWindow->PostMessage(&addTabMsg);
 			break;
 		}
-		case CONTEXT_MENU_OPEN_LINK_NEW_TAB:
+		case NEW_WINDOW_REQUESTED:
 		{
 			const char* url = nullptr;
 			if (message->FindString("url", &url) != B_OK || !url || !url[0])
