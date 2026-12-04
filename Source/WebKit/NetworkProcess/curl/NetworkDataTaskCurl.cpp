@@ -182,7 +182,11 @@ void NetworkDataTaskCurl::curlDidReceiveResponse(CurlRequest& request, CurlRespo
     }
 
     if (m_response.isProxyAuthenticationRequired() && receivedResponse.availableProxyAuth) {
-        tryProxyAuthentication(AuthenticationChallenge(receivedResponse, 0, m_response));
+        // Count failures as for 401: clients reuse remembered credentials
+        // while previousFailureCount() is 0, so a constant 0 retried a wrong
+        // password forever.
+        tryProxyAuthentication(AuthenticationChallenge(receivedResponse, m_authFailureCount, m_response));
+        m_authFailureCount++;
         return;
     }
 
@@ -476,8 +480,10 @@ void NetworkDataTaskCurl::tryProxyAuthentication(WebCore::AuthenticationChalleng
         }
 
         if (disposition == AuthenticationChallengeDisposition::UseCredential && !credential.isEmpty()) {
+            // Keep the scheme the 407 offered (CurlRequest set it): with
+            // CURLAUTH_ANY curl probes again without credentials, and gives up
+            // on CONNECT when the proxy closes the connection after its 407.
             CurlContext::singleton().setProxyUserPass(credential.user(), credential.password());
-            CurlContext::singleton().setDefaultProxyAuthMethod();
 
             auto requestCredential = m_curlRequest ? Credential(m_curlRequest->user(), m_curlRequest->password(), CredentialPersistence::None) : Credential();
             restartWithCredential(challenge.protectionSpace(), requestCredential);

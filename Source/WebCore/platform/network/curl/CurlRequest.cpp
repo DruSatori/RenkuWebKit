@@ -502,7 +502,10 @@ void CurlRequest::didCompleteTransfer(CURLcode result)
         && m_response.statusCode >= 200 && m_response.statusCode < 400
         && !m_response.expectedContentLength;
 
-    bool isProxyAuthenticationRequired = result == CURLE_RECV_ERROR && m_response.httpConnectCode == 407;
+    // A 407 to CONNECT ends the transfer with CURLE_RECV_ERROR in older
+    // libcurl and with CURLE_COULDNT_CONNECT in newer ones (8.23 here).
+    bool isProxyAuthenticationRequired = (result == CURLE_RECV_ERROR || result == CURLE_COULDNT_CONNECT)
+        && m_response.httpConnectCode == 407;
     if (needToInvokeDidReceiveResponse() && (result == CURLE_OK || isProxyAuthenticationRequired || isConnectionCloseEndOfBody)) {
         // Processing of didReceiveResponse() has not been completed. (For example, HEAD Method, Proxy authentication, etc.)
         m_mustInvokeCancelTransfer = true;
