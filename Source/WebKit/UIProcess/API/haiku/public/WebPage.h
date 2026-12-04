@@ -84,7 +84,14 @@ public:
 
 			BWebView*			WebView() const { return fWebView; }
 
-	/*! \brief Not implemented yet; returns B_NOT_SUPPORTED. */
+	/*!
+	 * \brief Writes the page as an MHTML archive (.mht) to \a output.
+	 *
+	 * Waits for the engine, up to 60 seconds. A looper the calling thread
+	 * has locked (normally the view's window) is unlocked meanwhile, so the
+	 * window does not handle messages, but other threads may lock it.
+	 * Fails with B_NOT_ALLOWED on the BApplication thread.
+	 */
 			status_t			GetContentsAsMHTML(BDataIO& output);
 
 	/*!
@@ -99,9 +106,15 @@ public:
 	 *        SET_STATUS_TEXT), e.g. after switching tabs.
 	 */
 			void				ResendNotifications();
-	/*! \brief Not implemented yet; sends nothing. */
+	/*!
+	 * \brief Sends B_EDITING_CAPABILITIES_RESULT ("can cut", "can copy",
+	 *        "can paste": bool) for the page's current selection.
+	 */
 			void				SendEditingCapabilities();
-	/*! \brief Not implemented yet; sends nothing. */
+	/*!
+	 * \brief Sends B_PAGE_SOURCE_RESULT ("source", "url", "type": string)
+	 *        with the main frame's source.
+	 */
 			void				SendPageSource();
 
 private:

@@ -62,6 +62,7 @@
 #include <wtf/text/MakeString.h>
 #include <wtf/text/WTFString.h>
 
+#include <Application.h>
 #include <Autolock.h>
 #include <Entry.h>
 #include <LayoutUtils.h>
@@ -88,13 +89,15 @@ BWebView::UserData::~UserData()
 }
 
 BWebView::BWebView(const char* name, BPrivate::Network::BUrlContext*)
-    : BView(name, B_WILL_DRAW | B_FRAME_EVENTS | B_FULL_UPDATE_ON_RESIZE | B_NAVIGABLE)
+    : BView(name, B_WILL_DRAW | B_FRAME_EVENTS | B_FULL_UPDATE_ON_RESIZE | B_NAVIGABLE | B_PULSE_NEEDED)
     , fPage(nullptr)
     , fPageClient(nullptr)
     , fObserver(nullptr)
     , fWebPage(nullptr)
     , fUserData(nullptr)
     , fAutoHidePointer(false)
+    , fLastMousePos(-1, -1)
+    , fLastMouseMovedTime(0)
     , fRefCount(1)
     , fShutDown(false)
     , fClosed(false)
@@ -125,13 +128,15 @@ BWebView::BWebView(const char* name, BPrivate::Network::BUrlContext*)
 }
 
 BWebView::BWebView(const char* name, const API::PageConfiguration& configuration)
-    : BView(name, B_WILL_DRAW | B_FRAME_EVENTS | B_FULL_UPDATE_ON_RESIZE | B_NAVIGABLE)
+    : BView(name, B_WILL_DRAW | B_FRAME_EVENTS | B_FULL_UPDATE_ON_RESIZE | B_NAVIGABLE | B_PULSE_NEEDED)
     , fPage(nullptr)
     , fPageClient(nullptr)
     , fObserver(nullptr)
     , fWebPage(nullptr)
     , fUserData(nullptr)
     , fAutoHidePointer(false)
+    , fLastMousePos(-1, -1)
+    , fLastMouseMovedTime(0)
     , fRefCount(1)
     , fShutDown(false)
     , fClosed(false)
@@ -286,6 +291,16 @@ void BWebView::MouseDown(BPoint where)
     BView::MouseDown(where);
 }
 
+// Same rule as WebKitLegacy: hide the pointer after 0.8 s at rest.
+void BWebView::Pulse()
+{
+    if (!fAutoHidePointer || !IsFocus() || !Window()->IsActive())
+        return;
+
+    if (Bounds().Contains(fLastMousePos) && system_time() - fLastMouseMovedTime > 800000)
+        be_app->ObscureCursor();
+}
+
 void BWebView::FrameResized(float newWidth, float newHeight)
 {
 #if USE(COORDINATED_GRAPHICS) || USE(TEXTURE_MAPPER)
@@ -354,12 +369,18 @@ void BWebView::MessageReceived(BMessage* message)
         MakeFocus(true);
         [[fallthrough]];
     case B_MOUSE_MOVED: {
+        message->FindPoint("be:view_where", &fLastMousePos);
+        fLastMouseMovedTime = system_time();
         callOnMainRunLoop([protectedThis = RefPtr { this }, message = *message]() {
             protectedThis->fPage->handleMouseEvent(NativeWebMouseEvent::create(&message));
         });
         break;
     }
     case B_KEY_DOWN:
+        // As WebKitLegacy: typing hides the pointer until it moves.
+        if (Bounds().Contains(fLastMousePos))
+            be_app->ObscureCursor();
+        [[fallthrough]];
     case B_KEY_UP:
     case B_UNMAPPED_KEY_DOWN:
     case B_UNMAPPED_KEY_UP:

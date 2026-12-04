@@ -122,6 +122,7 @@ public:
 	virtual	void				MessageReceived(BMessage* message);
 	virtual	void				MakeFocus(bool focused = true);
 	virtual	void				MouseDown(BPoint where);
+	virtual	void				Pulse();
 	virtual	void				WindowActivated(bool active);
 	virtual	BSize				MinSize();
 	virtual	BSize				MaxSize();
@@ -169,7 +170,10 @@ public:
 									bool wrapSelection = true,
 									bool startInSelection = false);
 
-	/*! \brief Stored only; pointer hiding is not implemented yet. */
+	/*!
+	 * \brief Hides the pointer once it rests over the focused view for a
+	 *        moment. Typing hides it regardless.
+	 */
 			void				SetAutoHidePointer(bool doIt);
 
 	/*! \brief Attaches \a userData to the view; the view takes ownership. */
@@ -233,6 +237,9 @@ private:
 			BWebPage*			fWebPage;
 			UserData*			fUserData;
 			bool				fAutoHidePointer;
+	// Window thread: last pointer position and when it moved there.
+			BPoint				fLastMousePos;
+			bigtime_t			fLastMouseMovedTime;
 	mutable	int32				fRefCount;
 	// Window thread: Shutdown() was called.
 			bool				fShutDown;

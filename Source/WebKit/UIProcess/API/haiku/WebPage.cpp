@@ -29,11 +29,14 @@
 #include "config.h"
 #include "public/WebPage.h"
 
+#include "APIData.h"
 #include "APIProcessPoolConfiguration.h"
 #include "CacheModel.h"
 #include "DownloadClientHaiku.h"
+#include "EditorState.h"
 #include "PageLoadState.h"
 #include "ProcessTerminationReason.h"
+#include "WebFrameProxy.h"
 #include "WebPageProxy.h"
 #include "WebPreferences.h"
 #include "WebProcessPool.h"
@@ -46,6 +49,11 @@
 #include <wtf/NeverDestroyed.h>
 #include <wtf/RefPtr.h>
 #include <wtf/RunLoop.h>
+#include <wtf/ThreadSafeRefCounted.h>
+#include <wtf/Vector.h>
+#include <wtf/threads/BinarySemaphore.h>
+
+#include <Looper.h>
 
 #include <stdio.h>
 
@@ -155,9 +163,48 @@ void BWebPage::SetDownloadListener(const BMessenger& listener)
     });
 }
 
-status_t BWebPage::GetContentsAsMHTML(BDataIO&)
+namespace {
+// Shared by GetContentsAsMHTML() and the engine's reply, which may come after
+// the caller gave up waiting.
+struct MHTMLResult : ThreadSafeRefCounted<MHTMLResult> {
+    BinarySemaphore done;
+    Vector<uint8_t> data;
+};
+}
+
+// Stays synchronous like WebKitLegacy, so callers keep writing to a BFile in
+// their window thread. While it waits, the caller's looper is unlocked: the
+// engine locks the view's window to draw and set the cursor, and must keep
+// running to produce the archive.
+status_t BWebPage::GetContentsAsMHTML(BDataIO& output)
 {
-    return B_NOT_SUPPORTED;
+    // The engine runs on this thread; it could never answer.
+    if (isMainRunLoop())
+        return B_NOT_ALLOWED;
+
+    Ref result = adoptRef(*new MHTMLResult);
+    callOnMainRunLoop([view = RefPtr { fWebView }, result] {
+        view->page()->getContentsAsMHTMLData([result](API::Data* data) {
+            if (data)
+                result->data = Vector<uint8_t>(data->span());
+            result->done.signal();
+        });
+    });
+
+    BLooper* looper = BLooper::LooperForThread(find_thread(nullptr));
+    int32 locks = looper && looper->IsLocked() ? looper->CountLocks() : 0;
+    for (int32 i = 0; i < locks; i++)
+        looper->Unlock();
+    bool finished = result->done.waitFor(60_s);
+    for (int32 i = 0; i < locks; i++)
+        looper->Lock();
+
+    if (!finished)
+        return B_TIMED_OUT;
+    // An empty archive means the page has no WebProcess (closed or crashed).
+    if (result->data.isEmpty())
+        return B_ERROR;
+    return output.WriteExactly(result->data.span().data(), result->data.size());
 }
 
 void BWebPage::SetStatusMessage(const BString& status)
@@ -186,12 +233,37 @@ void BWebPage::ResendNotifications()
     });
 }
 
+// From the editor state the WebProcess last pushed; WebKitLegacy asked the
+// editor directly. Keys as in WebKitLegacy.
 void BWebPage::SendEditingCapabilities()
 {
+    callOnMainRunLoop([view = RefPtr { fWebView }] {
+        auto& page = *view->page();
+        bool selected = page.hasSelectedRange() && !page.editorState().isInPasswordField;
+        bool editable = page.isContentEditable();
+
+        BMessage message(B_EDITING_CAPABILITIES_RESULT);
+        message.AddBool("can cut", selected && editable);
+        message.AddBool("can copy", selected);
+        message.AddBool("can paste", editable);
+        view->_Notify(message);
+    });
 }
 
 void BWebPage::SendPageSource()
 {
+    callOnMainRunLoop([view = RefPtr { fWebView }] {
+        RefPtr frame = view->page()->mainFrame();
+        BString url = frame ? frame->url().string().utf8().data() : "";
+        BString type = frame ? frame->mimeType().utf8().data() : "";
+        view->page()->getSourceForFrame(frame.get(), [view, url, type](const String& source) {
+            BMessage message(B_PAGE_SOURCE_RESULT);
+            message.AddString("source", source.utf8().data());
+            message.AddString("url", url);
+            message.AddString("type", type);
+            view->_Notify(message);
+        });
+    });
 }
 
 // #pragma mark - private
