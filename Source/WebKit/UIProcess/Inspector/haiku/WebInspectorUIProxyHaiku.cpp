@@ -170,6 +170,9 @@ RefPtr<WebPageProxy> WebInspectorUIProxy::platformCreateFrontendPage()
     configuration->setProcessPool(&processPool);
     configuration->setPreferences(preferences.ptr());
     configuration->setPageGroup(pageGroup.ptr());
+    // Without this the engine's default data store is created for the
+    // inspector, a second store over the same per-app directories.
+    configuration->setWebsiteDataStore(&protect(inspectedPage())->websiteDataStore());
 
     BView* hostView = nullptr;
     if (auto* client = protect(inspectedPage())->pageClient())
