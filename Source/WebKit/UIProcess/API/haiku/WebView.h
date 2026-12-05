@@ -120,10 +120,12 @@ public:
 	virtual	void				DetachedFromWindow();
 	virtual	void				Draw(BRect updateRect);
 	virtual	void				FrameResized(float width, float height);
+	virtual	void				Hide();
 	virtual	void				MessageReceived(BMessage* message);
 	virtual	void				MakeFocus(bool focused = true);
 	virtual	void				MouseDown(BPoint where);
 	virtual	void				Pulse();
+	virtual	void				Show();
 	virtual	void				WindowActivated(bool active);
 	virtual	BSize				MinSize();
 	virtual	BSize				MaxSize();
