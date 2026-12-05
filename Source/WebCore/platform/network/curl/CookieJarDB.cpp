@@ -500,14 +500,17 @@ static bool checkSecureCookie(const Cookie& cookie)
 
 bool CookieJarDB::canAcceptCookie(const Cookie& cookie, const URL& firstParty, const URL& url, CookieJarDB::Source source)
 {
-    if (PublicSuffixStore::singleton().isPublicSuffix(cookie.domain))
+    // A host-only cookie (no Domain attribute) may be set on a host that is
+    // itself a public suffix, e.g. httpbin.org or github.io (RFC 6265 5.3 step 5).
+    String host = url.host().convertToASCIILowercase();
+    if (cookie.domain != host && PublicSuffixStore::singleton().isPublicSuffix(cookie.domain))
         return false;
 
     bool fromJavaScript = source == CookieJarDB::Source::Script;
     if (fromJavaScript && (cookie.httpOnly || hasHttpOnlyCookie(cookie.name, cookie.domain, cookie.path)))
         return false;
 
-    if (!CookieUtil::domainMatch(cookie.domain, url.host().convertToASCIILowercase()))
+    if (!CookieUtil::domainMatch(cookie.domain, host))
         return false;
 
     if (!checkCookieAcceptPolicy(firstParty, url))

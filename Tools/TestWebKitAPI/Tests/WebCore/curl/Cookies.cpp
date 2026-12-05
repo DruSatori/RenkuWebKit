@@ -76,6 +76,20 @@ TEST_F(CurlCookies, RejectTailmatchFailureDomain)
     EXPECT_FALSE(m_cookieJar->setCookie(url, url, "foo=bar; Domain=sample.com"_s, CookieJarDB::Source::Network));
 }
 
+TEST_F(CurlCookies, HostOnlyCookieOnPublicSuffixHost)
+{
+    // github.io is in the private section of the public suffix list.
+    URL url { "https://github.io/"_s };
+
+    // success: host-only cookie on the suffix host itself
+    EXPECT_TRUE(m_cookieJar->setCookie(url, url, "foo=bar; Secure; Path=/"_s, CookieJarDB::Source::Network));
+    auto cookies = m_cookieJar->searchCookies(url, url, std::nullopt, std::nullopt, std::nullopt);
+    ASSERT_TRUE(cookies);
+    EXPECT_EQ(cookies->size(), 1u);
+    // failure: a Domain attribute naming the public suffix
+    EXPECT_FALSE(m_cookieJar->setCookie(url, url, "bar=baz; Domain=github.io"_s, CookieJarDB::Source::Network));
+}
+
 TEST_F(CurlCookies, TestHttpOnlyCase)
 {
     URL url { "http://example.com"_s };
