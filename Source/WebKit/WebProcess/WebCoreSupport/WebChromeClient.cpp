@@ -515,6 +515,10 @@ void WebChromeClient::addMessageToConsole(MessageSource source, MessageLevel lev
     page->injectedBundleUIClient().willAddMessageToConsole(page.get(), source, level, message, lineNumber, columnNumber, sourceID);
 #endif
 
+#if PLATFORM(HAIKU)
+    page->send(Messages::WebPageProxy::AddMessageToConsole(message.length() > String::MaxLength / 2 ? "Out of memory"_s : message, lineNumber, columnNumber, sourceID));
+#endif
+
     if (!page->shouldSendConsoleLogsToUIProcessForTesting())
         return;
     page->send(Messages::WebPageProxy::AddMessageToConsoleForTesting(message.length() > String::MaxLength / 2 ? "Out of memory"_s : message), IPC::SendOption::DispatchMessageEvenWhenWaitingForSyncReply);

@@ -37,7 +37,10 @@ struct WindowFeatures;
 // Window requests of a page (window.open, window.close, resizeTo, bars,
 // link hover) as the WebKitLegacy notifications NEW_PAGE_CREATED,
 // CLOSE_WINDOW_REQUESTED, RESIZING_REQUESTED, *_VISIBILITY, SET_RESIZABLE
-// and SET_STATUS_TEXT. Runs on the main run loop.
+// and SET_STATUS_TEXT; JavaScript dialogs and the beforeunload prompt as
+// SHOW_JS_ALERT, SHOW_JS_CONFIRM, SHOW_JS_PROMPT and
+// SHOW_BEFORE_UNLOAD_CONFIRM, answered by the window; console messages as
+// ADD_CONSOLE_MESSAGE. Runs on the main run loop.
 class UIClientHaiku final : public API::UIClient {
     WTF_DEPRECATED_MAKE_FAST_ALLOCATED(UIClientHaiku);
 public:
@@ -65,6 +68,14 @@ private:
 
     void setWindowFrame(WebKit::WebPageProxy&, const WebCore::FloatRect&) override;
     void windowFrame(WebKit::WebPageProxy&, Function<void(WebCore::FloatRect)>&&) override;
+
+    void runJavaScriptAlert(WebKit::WebPageProxy&, const WTF::String&, WebKit::WebFrameProxy*, WebKit::FrameInfoData&&, Function<void()>&&) override;
+    void runJavaScriptConfirm(WebKit::WebPageProxy&, const WTF::String&, WebKit::WebFrameProxy*, WebKit::FrameInfoData&&, Function<void(bool)>&&) override;
+    void runJavaScriptPrompt(WebKit::WebPageProxy&, const WTF::String&, const WTF::String&, WebKit::WebFrameProxy*, WebKit::FrameInfoData&&, Function<void(const WTF::String&)>&&) override;
+    bool canRunBeforeUnloadConfirmPanel() const override { return true; }
+    void runBeforeUnloadConfirmPanel(WebKit::WebPageProxy&, WTF::String&&, WebKit::WebFrameProxy*, WebKit::FrameInfoData&&, Function<void(bool)>&&) override;
+
+    void addMessageToConsole(WebKit::WebPageProxy&, WTF::String&& message, unsigned lineNumber, unsigned columnNumber, WTF::String&& sourceID) override;
 
     void notifyFlag(uint32 what, bool flag);
 

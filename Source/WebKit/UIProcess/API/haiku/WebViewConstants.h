@@ -75,6 +75,9 @@ enum {
     ADD_CONSOLE_MESSAGE =                               408,
     SHOW_JS_ALERT =                                     409,
     SHOW_JS_CONFIRM =                                   410,
+    // WebKit2 additions in the same range, handled inside BWebWindow.
+    SHOW_JS_PROMPT =                                    411,
+    SHOW_BEFORE_UNLOAD_CONFIRM =                        412,
 };
 
 enum {

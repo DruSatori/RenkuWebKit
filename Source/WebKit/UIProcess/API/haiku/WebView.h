@@ -55,6 +55,7 @@ class WebContextMenuProxyHaiku;
 class WebPageProxy;
 }
 
+class IconLoadingClientHaiku;
 class NavigationClient;
 class UIClientHaiku;
 
@@ -114,6 +115,19 @@ public:
 	 * no queued engine work refers to it. Further calls do nothing.
 	 */
 			void				Shutdown();
+
+	/*!
+	 * \brief Asks the page whether it may close, as a browser does before it
+	 *        closes a tab.
+	 *
+	 * Runs the page's beforeunload handlers, which may ask the user whether
+	 * to leave (BWebWindow shows that alert). If the page may close, the
+	 * window gets CLOSE_WINDOW_REQUESTED, the same as for a script's
+	 * window.close(), and BWebWindow::CloseWindowRequested() should then
+	 * call Shutdown(). Otherwise nothing happens. A page that does not
+	 * answer quickly is closed anyway. WebKit2 extension.
+	 */
+			void				RequestClose();
 
 	// BView hooks
 	virtual	void				AttachedToWindow();
@@ -216,6 +230,7 @@ public:
 
 private:
 	friend class BWebPage;
+	friend class IconLoadingClientHaiku;
 	friend class NavigationClient;
 	friend class UIClientHaiku;
 	friend class WebKit::PageClientImpl;
