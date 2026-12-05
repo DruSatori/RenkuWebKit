@@ -167,12 +167,6 @@ else ()
     SET_AND_EXPOSE_TO_BUILD(USE_OPENGL FALSE)
 endif ()
 
-if (ENABLE_INSPECTOR)
-    set(WEB_INSPECTOR_DIR "${DATA_INSTALL_DIR}/inspector")
-    add_definitions(-DWEB_INSPECTOR_DIR=\"${CMAKE_BINARY_DIR}/${WEB_INSPECTOR_DIR}\")
-    add_definitions(-DWEB_INSPECTOR_INSTALL_DIR=\"${CMAKE_INSTALL_PREFIX}/${WEB_INSPECTOR_DIR}\")
-endif ()
-
 # Packaging data
 if(CMAKE_HAIKU_SECONDARY_ARCH)
     # Building for secondary architecture, setup the suffix

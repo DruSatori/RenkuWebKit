@@ -38,6 +38,7 @@
 #include "WebPageProxy.h"
 #include "WebPreferences.h"
 #include "WebProcessPool.h"
+#include "WebProcessProxy.h"
 #include "WebViewBase.h"
 #include "WebViewConstants.h"
 #include <WebCore/CertificateInfo.h>
@@ -52,10 +53,12 @@
 #include <Window.h>
 
 #include <wtf/FileSystem.h>
+#include <wtf/NeverDestroyed.h>
 #include <wtf/Ref.h>
 #include <wtf/RunLoop.h>
 #include <wtf/text/MakeString.h>
 #include <wtf/text/WTFString.h>
+#include <wtf/unicode/CharacterNames.h>
 
 namespace WebKit {
 
@@ -358,7 +361,7 @@ void WebInspectorUIProxy::platformInspectedURLChanged(const String& url)
     m_inspectedURLString = url;
     if (!m_inspectorHaikuWindow)
         return;
-    auto title = makeString("Web Inspector \xE2\x80\x94 "_s, url);
+    auto title = makeString("Web Inspector "_s, emDash, ' ', url);
     if (m_inspectorHaikuWindow->Lock()) {
         m_inspectorHaikuWindow->SetTitle(title.utf8().data());
         m_inspectorHaikuWindow->Unlock();
@@ -464,6 +467,19 @@ DebuggableInfoData WebInspectorUIProxy::infoForLocalDebuggable()
     auto data = DebuggableInfoData::empty();
     data.debuggableType = Inspector::DebuggableType::WebPage;
     return data;
+}
+
+// The frontend loads Main.html over file:// right after platformCreateFrontendPage().
+// The access granted there by assumeReadAccessToBaseURL() completes asynchronously
+// (a network process round trip), so the load could reach
+// WebPageProxy::maybeInitializeSandboxExtensionHandle() first and hit its
+// "inspector resources have assumed access" RELEASE_ASSERT. Make the access static.
+const MemoryCompactLookupOnlyRobinHoodHashSet<String>& WebProcessProxy::platformPathsWithAssumedReadAccess()
+{
+    static NeverDestroyed<MemoryCompactLookupOnlyRobinHoodHashSet<String>> paths(std::initializer_list<String> {
+        makeString(inspectorBaseDirectory(), '/')
+    });
+    return paths;
 }
 
 } // namespace WebKit
