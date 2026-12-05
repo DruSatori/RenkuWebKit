@@ -158,9 +158,8 @@ public:
     {
         if (!softwareBlendMode(mode) || (!context.m_layers.isEmpty() && context.m_layers.last().drawScope))
             return;
-        // TransformTo, not Transform(): BView::Transform() is only the current state's own part.
         BPoint corners[4] = { userRect.minXMinYCorner(), userRect.maxXMinYCorner(), userRect.minXMaxYCorner(), userRect.maxXMaxYCorner() };
-        context.m_view->TransformTo(B_VIEW_COORDINATES).Apply(corners, 4);
+        BAffineTransform(context.viewTransform()).Apply(corners, 4);
         BRect deviceRect(std::min({ corners[0].x, corners[1].x, corners[2].x, corners[3].x }), std::min({ corners[0].y, corners[1].y, corners[2].y, corners[3].y }),
             std::max({ corners[0].x, corners[1].x, corners[2].x, corners[3].x }), std::max({ corners[0].y, corners[1].y, corners[2].y, corners[3].y }));
         context.pushLayer(1, CompositeOperator::SourceOver, mode, true, &deviceRect);
@@ -194,6 +193,14 @@ GraphicsContextHaiku::GraphicsContextHaiku(BView* view, RefPtr<BitmapRef> bitmap
     , m_targetBitmap(bitmap.get())
 {
     HGTRACE(("============= GraphicsContextHaiku new %p =============\n", view));
+    // The view can come with states already pushed (WebKitLegacy pushes one). Free of round trips on a
+    // fresh view; assumes no SetOrigin/SetScale, which WebKit does not use.
+    BAffineTransform local = m_view->Transform();
+    BAffineTransform composite = m_view->TransformTo(B_VIEW_COORDINATES);
+    m_cached.local = AffineTransform(local.sx, local.shy, local.shx, local.sy, local.tx, local.ty);
+    m_cached.base = AffineTransform(composite.sx, composite.shy, composite.shx, composite.sy, composite.tx, composite.ty);
+    if (!m_cached.local.isIdentity())
+        m_cached.base *= m_cached.local.inverse().value_or(AffineTransform());
     didUpdateState(m_state);
     
     m_fillBitmap = new BBitmap(BRect(0, 0, 5, 5), B_RGBA32);
@@ -587,7 +594,22 @@ void GraphicsContextHaiku::fillPath(const Path& path)
 void GraphicsContextHaiku::clip(const FloatRect& rect)
 {
     HGTRACE(("clip: [%f:%f] [%f:%f]\n", rect.x(), rect.y(), rect.width(), rect.height()));
-    m_view->ClipToRect(rect);
+    BRect r(rect);
+    m_view->ClipToRect(r);
+    if (!m_cached.clip)
+        return; // read from app_server when needed, which then includes this clip
+    // As app_server's DrawState::ClipToRect: only an axis-aligned rect narrows the clipping region
+    // (anything else becomes an alpha mask, which GetClippingRegion does not report).
+    BAffineTransform t = viewTransform();
+    if (!r.IsValid())
+        m_cached.clip = BRect();
+    else if (t.IsDilation()) {
+        BPoint points[2] = { r.LeftTop(), r.RightBottom() };
+        t.Apply(points, 2);
+        // BRegion(BRect) covers the pixels from floor(left) to ceil(right).
+        BRect device(floorf(points[0].x), floorf(points[0].y), ceilf(points[1].x), ceilf(points[1].y));
+        m_cached.clip = *m_cached.clip & device;
+    }
 }
 
 void GraphicsContextHaiku::clipPath(const Path& path, WindRule windRule)
@@ -624,7 +646,7 @@ void GraphicsContextHaiku::clipToImageBuffer(WebCore::ImageBuffer& imageBuffer, 
 void GraphicsContextHaiku::resetClip()
 {
     HGTRACE(("resetClip\n"));
-    m_view->ClipToRect(m_view->Bounds());
+    clip(FloatRect(m_view->Bounds()));
 }
 
 
@@ -647,7 +669,7 @@ void GraphicsContextHaiku::drawBitmap(BBitmap* image, const WebCore::FloatSize& 
 
     m_view->PushState();
 
-    clip(enclosingIntRect(destRect));
+    m_view->ClipToRect(enclosingIntRect(destRect)); // not clip(): PopState undoes it, the cache must not see it
     float phaseOffsetX = destRect.x() - phase.x();
     float phaseOffsetY = destRect.y() - phase.y();
     // x mod w, y mod h
@@ -817,11 +839,15 @@ void GraphicsContextHaiku::setMiterLimit(float limit)
 
 AffineTransform GraphicsContextHaiku::getCTM(IncludeDeviceScale) const
 {
-    BAffineTransform t = m_view->Transform();
-    HGTRACE(("getCTM: out[%f %f %f %f %f %f]\n", t.sx, t.shy, t.shx, t.sy, t.tx, t.ty));
-    	// TODO: we actually need to use the combined transform here?
-    AffineTransform matrix(t.sx, t.shy, t.shx, t.sy, t.tx, t.ty);
-    return matrix;
+    // Includes the states below the current one and, inside a layer, the layer's offset, so it
+    // matches what WebCore set whatever state or layer it asks from.
+    return AffineTransform::makeTranslation(FloatSize(m_deviceOrigin.x, m_deviceOrigin.y)) * viewTransform();
+}
+
+void GraphicsContextHaiku::setLocalTransform(const AffineTransform& transform)
+{
+    m_cached.local = transform;
+    m_view->SetTransform(transform);
 }
 
 void GraphicsContextHaiku::translate(float x, float y)
@@ -830,7 +856,7 @@ void GraphicsContextHaiku::translate(float x, float y)
     if (x == 0.f && y == 0.f)
         return;
 
-    m_view->TranslateBy(x, y);
+    setLocalTransform(AffineTransform(m_cached.local).translate(x, y));
 }
 
 void GraphicsContextHaiku::rotate(float radians)
@@ -839,27 +865,27 @@ void GraphicsContextHaiku::rotate(float radians)
     if (radians == 0.f)
         return;
 
-    m_view->RotateBy(radians);
+    setLocalTransform(AffineTransform(m_cached.local).rotateRadians(radians));
 }
 
 void GraphicsContextHaiku::scale(const FloatSize& size)
 {
     HGTRACE(("scale: %f %f\n", size.width(), size.height()));
-    m_view->ScaleBy(size.width(), size.height());
+    setLocalTransform(AffineTransform(m_cached.local).scale(size));
 }
 
 void GraphicsContextHaiku::concatCTM(const AffineTransform& transform)
 {
     HGTRACE(("concatCTM: (--todo print values)\n"));
-    BAffineTransform current = m_view->Transform();
-    current.Multiply(transform);
-    m_view->SetTransform(current);
+    setLocalTransform(m_cached.local * transform);
 }
 
 void GraphicsContextHaiku::setCTM(const AffineTransform& transform)
 {
     HGTRACE(("setCTM: (--todo print values)\n"));
-    m_view->SetTransform(transform);
+    // transform is the whole CTM (as getCTM returns it); the BView state holds only its own part.
+    AffineTransform toView = AffineTransform::makeTranslation(FloatSize(-m_deviceOrigin.x, -m_deviceOrigin.y)) * transform;
+    setLocalTransform(m_cached.base.inverse().value_or(AffineTransform()) * toView);
 }
 
 // Maps a WebCore composite operator and blend mode to the closest app_server alpha function.
@@ -1092,12 +1118,10 @@ void GraphicsContextHaiku::endTransparencyLayer()
 // first clipped element vanished. Pictures also drop SetBlendingMode and cannot blend.
 void GraphicsContextHaiku::pushLayer(float opacity, CompositeOperator op, BlendMode blendMode, bool drawScope, const BRect* deviceBoundsHint)
 {
-    Layer layer { nullptr, m_view, m_targetBitmap, BRect(), opacity, op, blendMode, drawScope };
+    Layer layer { nullptr, m_view, m_targetBitmap, BRect(), opacity, op, blendMode, drawScope, m_cached, m_deviceOrigin };
 
-    // The layer covers the clip bounds in device pixels (GetClippingRegion is not transformed).
-    BRegion clip;
-    m_view->GetClippingRegion(&clip);
-    BRect rect = clip.Frame();
+    // The layer covers the clip bounds in device pixels.
+    BRect rect = clipFrame();
     if (deviceBoundsHint) {
         // One pixel more on each side for antialiased edges.
         rect = rect & BRect(floorf(deviceBoundsHint->left) - 1, floorf(deviceBoundsHint->top) - 1,
@@ -1122,18 +1146,17 @@ void GraphicsContextHaiku::pushLayer(float opacity, CompositeOperator op, BlendM
             GraphicsContextState state({ Change::StrokeThickness, Change::StrokeBrush, Change::StrokeStyle, Change::FillBrush, Change::FillRule, Change::CompositeMode });
             state.mergeAllChanges(m_state);
             view->SetLineMode(m_view->LineCapMode(), m_view->LineJoinMode(), m_view->LineMiterLimit()); // one round trip for the three
-            BView* parentView = m_view;
             m_view = view;
             didUpdateState(state);
             if (drawScope)
                 view->SetBlendingMode(B_PIXEL_ALPHA, B_ALPHA_COMPOSITE);
-            // The whole transform of the parent's state stack (Transform() is only the top state's
-            // part) becomes the layer view's base transform, shifted to the layer origin.
-            // shortcut: a setCTM() inside the layer with a matrix read by getCTM() outside it would
-            // miss that shift; WebCore pairs getCTM/setCTM within one layer, revisit if content shifts.
-            BAffineTransform transform = parentView->TransformTo(B_VIEW_COORDINATES);
-            transform.TranslateBy(-rect.left, -rect.top);
-            view->SetTransform(transform);
+            // The whole transform of the parent's state stack becomes the layer view's transform,
+            // shifted to the layer origin; getCTM adds the shift back.
+            AffineTransform parentTransform = layer.parentCached.base * layer.parentCached.local;
+            m_cached.base = AffineTransform();
+            setLocalTransform(AffineTransform::makeTranslation(FloatSize(-rect.left, -rect.top)) * parentTransform);
+            m_cached.clip = BRect(0, 0, width - 1, height - 1);
+            m_deviceOrigin += rect.LeftTop();
 
             layer.deviceRect = rect;
             m_targetBitmap = bitmap.get();
@@ -1154,6 +1177,8 @@ void GraphicsContextHaiku::popLayer()
     m_view->PopState();
     m_view = layer.parentView;
     m_targetBitmap = layer.parentBitmap;
+    m_cached = layer.parentCached;
+    m_deviceOrigin = layer.parentDeviceOrigin;
     BBitmap* source = layer.bitmap.get();
     BRect sourceRect = layer.deviceRect.OffsetToCopy(B_ORIGIN);
     std::optional<SoftwareBlend::Mode> mode = softwareBlendMode(layer.blendMode);
@@ -1201,7 +1226,7 @@ void GraphicsContextHaiku::popLayer()
     m_view->PushState();
     // Draw in device pixels: undo the whole transform of the state stack (a pushed state's own
     // transform only adds to the ones below it).
-    m_view->SetTransform(m_view->TransformTo(B_VIEW_COORDINATES).Invert());
+    m_view->SetTransform(viewTransform().inverse().value_or(AffineTransform()));
     m_view->SetDrawingMode(B_OP_ALPHA);
     m_view->SetBlendingMode(B_PIXEL_ALPHA, alphaFunctionFor(layer.op, layer.blendMode));
     m_view->DrawBitmap(source, sourceRect, layer.deviceRect); // synchronous, so the bitmap can be reused
@@ -1218,9 +1243,9 @@ IntRect GraphicsContextHaiku::clipBounds() const
     // So, we get the current clipping region, and convert it back to drawing
     // space by applying the reverse of the view transform.
 
-    BRegion region;
-    m_view->GetClippingRegion(&region);
-    BRect rect = region.Frame();
+    BRect rect = clipFrame();
+    if (!rect.IsValid())
+        return IntRect();
 
     BPoint points[4];
     points[0] = rect.LeftTop();
@@ -1228,7 +1253,7 @@ IntRect GraphicsContextHaiku::clipBounds() const
     points[2] = rect.LeftBottom();
     points[3] = rect.RightTop();
 
-    BAffineTransform t = m_view->TransformTo(B_VIEW_COORDINATES);
+    BAffineTransform t = viewTransform();
     t.ApplyInverse(points, 4);
 
     rect.left   = std::min({points[0].x, points[1].x, points[2].x, points[3].x});
@@ -1239,11 +1264,25 @@ IntRect GraphicsContextHaiku::clipBounds() const
     return IntRect(rect);
 }
 
+BRect GraphicsContextHaiku::clipFrame() const
+{
+    if (!m_cached.clip) {
+        BRegion region;
+        m_view->GetClippingRegion(&region);
+        m_cached.clip = region.Frame();
+    }
+    return *m_cached.clip;
+}
+
 
 void GraphicsContextHaiku::save(GraphicsContextState::Purpose)
 {
     HGTRACE(("save: no values\n"));
     m_view->PushState();
+    m_cachedStack.append(m_cached);
+    // A pushed state starts with an identity transform on top of the current one, and the same clip.
+    m_cached.base = viewTransform();
+    m_cached.local = AffineTransform();
     GraphicsContext::save();
 }
 
@@ -1252,6 +1291,8 @@ void GraphicsContextHaiku::restore(GraphicsContextState::Purpose)
     HGTRACE(("restore: no values\n"));
     GraphicsContext::restore();
     m_view->PopState();
+    if (!m_cachedStack.isEmpty())
+        m_cached = m_cachedStack.takeLast();
 }
 
 

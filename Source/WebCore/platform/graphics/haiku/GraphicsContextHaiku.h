@@ -31,12 +31,14 @@
 
 #if USE(HAIKU)
 
+#include "AffineTransform.h"
 #include "GraphicsContext.h"
 
 #include <Bitmap.h>
 #include <View.h>
 
 #include <memory>
+#include <optional>
 
 #include <span>
 #include <stack>
@@ -116,6 +118,20 @@ public:
     BView* m_view;
     BView* m_painter;
 
+    // WebCore-side copy of BView state that otherwise costs an app_server round trip to read (after a
+    // PushState/PopState every BView getter asks app_server). Kept in step by every call that changes it.
+    struct CachedState {
+        AffineTransform base; // composite transform of the BView states below the current one, in view pixels
+        AffineTransform local; // the current BView state's own transform
+        mutable std::optional<BRect> clip; // frame of the view's clipping region (GetClippingRegion), read once when unknown
+    };
+    AffineTransform viewTransform() const { return m_cached.base * m_cached.local; }
+    void setLocalTransform(const AffineTransform&);
+    BRect clipFrame() const;
+    CachedState m_cached;
+    Vector<CachedState> m_cachedStack; // one per save()
+    BPoint m_deviceOrigin; // where the current view's pixel (0, 0) is in the context's device space (layers)
+
     // Transparency layers are drawn by WebKit, not app_server: app_server's BeginLayer records a
     // BPicture, which cannot apply blend modes, drops SetBlendingMode, and leaks popped clips (see
     // pushLayer). Each layer is an offscreen BBitmap whose BView temporarily replaces m_view.
@@ -128,10 +144,13 @@ public:
         CompositeOperator op;
         BlendMode blendMode;
         bool drawScope; // a single draw call with a software blend mode, see SoftwareBlendScope
+        CachedState parentCached;
+        BPoint parentDeviceOrigin;
     };
     void pushLayer(float opacity, CompositeOperator, BlendMode, bool drawScope, const BRect* deviceBoundsHint = nullptr);
     void popLayer();
     Vector<Layer> m_layers;
+
     BBitmap* m_targetBitmap; // the bitmap m_view draws into, when known (needed to read pixels back)
     BBitmap* m_fillBitmap;
     pattern m_strokeStyle;
