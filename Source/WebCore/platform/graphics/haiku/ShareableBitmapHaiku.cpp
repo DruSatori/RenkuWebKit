@@ -37,15 +37,59 @@
 
 namespace WebCore {
 
+// Creates a BBitmap (actually BitmapRef) that reads image data from the
+// address given by data(). This address is in shared memory. The idea is
+// that multiple processes can point to the same underlying bitmap data.
+// One can draw, and the other can display.
+// Only a bitmap that is drawn into should accept views: app_server then makes an offscreen window
+// for it, which costs several round trips to create and to delete.
+static PlatformImagePtr createBitmapOnSharedMemory(ShareableBitmap& shareable, uint32 flags)
+{
+    status_t status;
+
+    // Get area id of shared memory
+    const void* address = shareable.span().data();
+    area_id area = area_for((void*)address);
+    ASSERT(area >= B_OK);
+
+    // Get offset in area to put our BBitmap
+    area_info areaInfo;
+    status = get_area_info(area, &areaInfo);
+    ASSERT(status == B_OK);
+    ptrdiff_t offset = (ptrdiff_t)address - (ptrdiff_t)areaInfo.address;
+
+#if USE(UNIX_DOMAIN_SOCKETS)
+    // We are on UNIX's implementation of shared memory. UNIX's shared memory
+    // doesn't have B_CLONEABLE_AREA by default. We need it enabled so that the
+    // app server can clone it and manipulate the bitmap.
+    status = set_area_protection(area, B_READ_AREA | B_WRITE_AREA | B_CLONEABLE_AREA);
+    ASSERT(status == B_OK);
+#endif
+
+    // Create the BBitmap
+    PlatformImagePtr image = adoptRef(new BitmapRef(
+        area, offset, shareable.bounds(), flags,
+        /*m_configuration.platformColorSpace()*/ B_RGBA32, shareable.bytesPerRow()));
+    ASSERT(image->InitCheck() == B_OK);
+
+    // The bitmap needs to hold a reference to our shared memory.
+    shareable.ref();
+    image->onDestroy = [protectedShareable = &shareable]() {
+        protectedShareable->deref();
+    };
+
+    return image;
+}
+
 std::unique_ptr<GraphicsContext> ShareableBitmap::createGraphicsContext()
 {
-    PlatformImagePtr bitmap = createPlatformImage(DontCopyBackingStore, WebCore::ShouldInterpolate::No);
+    PlatformImagePtr bitmap = createBitmapOnSharedMemory(*this, B_BITMAP_ACCEPTS_VIEWS);
 
     BView* surface = new BView(bitmap->Bounds(), "Shareable", 0, 0);
     bitmap->AddChild(surface);
     surface->LockLooper();
 
-    return makeUnique<GraphicsContextHaiku>(surface, bitmap);
+    return makeUnique<GraphicsContextHaiku>(surface, bitmap, true);
 }
 
 void ShareableBitmap::paint(GraphicsContext& context, const IntPoint& dstPoint, const IntRect& srcRect)
@@ -67,45 +111,8 @@ void ShareableBitmap::paint(GraphicsContext& context, float scaleFactor, const I
 
 WebCore::PlatformImagePtr ShareableBitmap::createPlatformImage(WebCore::BackingStoreCopy, WebCore::ShouldInterpolate)
 {
-    // Creates a BBitmap (actually BitmapRef) that reads image data from the
-    // address given by data(). This address is in shared memory. The idea is
-    // that multiple processes can point to the same underlying bitmap data.
-    // One can draw, and the other can display.
-
-    status_t status;
-
-    // Get area id of shared memory
-    const void* address = span().data();
-    area_id area = area_for((void*)address);
-    ASSERT(area >= B_OK);
-
-    // Get offset in area to put our BBitmap
-    area_info areaInfo;
-    status = get_area_info(area, &areaInfo);
-    ASSERT(status == B_OK);
-    ptrdiff_t offset = (ptrdiff_t)address - (ptrdiff_t)areaInfo.address;
-
-#if USE(UNIX_DOMAIN_SOCKETS)
-    // We are on UNIX's implementation of shared memory. UNIX's shared memory
-    // doesn't have B_CLONEABLE_AREA by default. We need it enabled so that the
-    // app server can clone it and manipulate the bitmap.
-    status = set_area_protection(area, B_READ_AREA | B_WRITE_AREA | B_CLONEABLE_AREA);
-    ASSERT(status == B_OK);
-#endif
-
-    // Create the BBitmap
-    WebCore::PlatformImagePtr image = adoptRef(new BitmapRef(
-        area, offset, bounds(), B_BITMAP_ACCEPTS_VIEWS,
-        /*m_configuration.platformColorSpace()*/ B_RGBA32, bytesPerRow()));
-    ASSERT(image->InitCheck() == B_OK);
-
-    // The bitmap needs to hold a reference to our shared memory.
-    ref();
-    image->onDestroy = [this](){
-        this->deref();
-    };
-
-    return image;
+    // Read only: drawn from, never into.
+    return createBitmapOnSharedMemory(*this, 0);
 }
 
 RefPtr<Image> ShareableBitmap::createImage()

@@ -176,7 +176,7 @@ private:
     GraphicsContextHaiku* m_context { nullptr };
 };
 
-GraphicsContextHaiku::GraphicsContextHaiku(BView* view, RefPtr<BitmapRef> bitmap)
+GraphicsContextHaiku::GraphicsContextHaiku(BView* view, RefPtr<BitmapRef> bitmap, bool freshView)
     : GraphicsContext(IsDeferred::No, {
         GraphicsContextState::Change::StrokeThickness,
         GraphicsContextState::Change::StrokeBrush,
@@ -193,14 +193,18 @@ GraphicsContextHaiku::GraphicsContextHaiku(BView* view, RefPtr<BitmapRef> bitmap
     , m_targetBitmap(bitmap.get())
 {
     HGTRACE(("============= GraphicsContextHaiku new %p =============\n", view));
-    // The view can come with states already pushed (WebKitLegacy pushes one). Free of round trips on a
-    // fresh view; assumes no SetOrigin/SetScale, which WebKit does not use.
-    BAffineTransform local = m_view->Transform();
-    BAffineTransform composite = m_view->TransformTo(B_VIEW_COORDINATES);
-    m_cached.local = AffineTransform(local.sx, local.shy, local.shx, local.sy, local.tx, local.ty);
-    m_cached.base = AffineTransform(composite.sx, composite.shy, composite.shx, composite.sy, composite.tx, composite.ty);
-    if (!m_cached.local.isIdentity())
-        m_cached.base *= m_cached.local.inverse().value_or(AffineTransform());
+    if (freshView)
+        m_cached.clip = m_view->Bounds();
+    else {
+        // The view can come with states already pushed (WebKitLegacy pushes one). Assumes no
+        // SetOrigin/SetScale, which WebKit does not use.
+        BAffineTransform local = m_view->Transform();
+        BAffineTransform composite = m_view->TransformTo(B_VIEW_COORDINATES);
+        m_cached.local = AffineTransform(local.sx, local.shy, local.shx, local.sy, local.tx, local.ty);
+        m_cached.base = AffineTransform(composite.sx, composite.shy, composite.shx, composite.sy, composite.tx, composite.ty);
+        if (!m_cached.local.isIdentity())
+            m_cached.base *= m_cached.local.inverse().value_or(AffineTransform());
+    }
     didUpdateState(m_state);
 
     m_fillBitmap = nullptr; // created on the first translucent fill: a BBitmap costs app_server round trips
@@ -699,8 +703,12 @@ void GraphicsContextHaiku::drawBitmap(BBitmap* image, const WebCore::FloatSize& 
     // x mod w, y mod h
     phaseOffsetX -= std::trunc(phaseOffsetX / tileRect.width()) * tileRect.width();
     phaseOffsetY -= std::trunc(phaseOffsetY / tileRect.height()) * tileRect.height();
-    m_view->DrawTiledBitmapAsync(
-        image, destRect, BPoint(phaseOffsetX, phaseOffsetY));
+    // A bitmap that accepts views is an ImageBuffer's, which can be drawn into or reused for another
+    // buffer as soon as this returns, before app_server would read it.
+    if (image->Flags() & B_BITMAP_ACCEPTS_VIEWS)
+        m_view->DrawTiledBitmap(image, destRect, BPoint(phaseOffsetX, phaseOffsetY));
+    else
+        m_view->DrawTiledBitmapAsync(image, destRect, BPoint(phaseOffsetX, phaseOffsetY));
     m_view->PopState();
 }
 

@@ -60,7 +60,11 @@ public:
     // the parent bitmap alive. Then we wouldn't need to accept the bitmap
     // parameter. However, it seems like we would have to write a wrapper class
     // for BView along with making BitmapRef accept and use the wrapper class.
-    GraphicsContextHaiku(BView* view, RefPtr<BitmapRef> bitmap = nullptr);
+    //
+    // freshView says the view's state is the one a new BView starts with, or a single PushState on
+    // top of it: no transform and no clipping region but its bounds. That saves reading them from
+    // app_server.
+    GraphicsContextHaiku(BView* view, RefPtr<BitmapRef> bitmap = nullptr, bool freshView = false);
     ~GraphicsContextHaiku();
 
     bool hasPlatformContext() const { return m_view != nullptr; }
