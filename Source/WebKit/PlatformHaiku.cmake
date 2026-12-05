@@ -55,6 +55,7 @@ list(APPEND WebKit_SOURCES
     UIProcess/LegacySessionStateCodingNone.cpp
     UIProcess/API/haiku/DownloadClientHaiku.cpp
     UIProcess/API/haiku/FindClientHaiku.cpp
+    UIProcess/API/haiku/IconLoadingClientHaiku.cpp
     UIProcess/API/haiku/NavigationClient.cpp
     UIProcess/API/haiku/PageClientImplHaiku.cpp
     UIProcess/API/haiku/UIClientHaiku.cpp

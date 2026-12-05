@@ -27,6 +27,8 @@
 #include "WebKitVersion.h"
 #include "WebPageProxy.h"
 
+#include "APIUIClient.h"
+
 #include <WebCore/NotImplemented.h>
 #include <WebCore/UserAgent.h>
 
@@ -60,6 +62,13 @@ void WebPageProxy::loadRecentSearches(IPC::Connection&, const String& name, Comp
 
 void WebPageProxy::didUpdateEditorState(const EditorState&, const EditorState&)
 {
+}
+
+// Every console message of the page (console.*, uncaught exceptions, engine
+// warnings), for the application's console.
+void WebPageProxy::addMessageToConsole(String&& message, uint32_t lineNumber, uint32_t columnNumber, String&& sourceID)
+{
+    m_uiClient->addMessageToConsole(*this, WTF::move(message), lineNumber, columnNumber, WTF::move(sourceID));
 }
 
 }

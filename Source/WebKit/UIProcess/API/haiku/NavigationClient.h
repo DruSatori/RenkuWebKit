@@ -57,6 +57,11 @@ public:
     {
     }
 
+    // Sends \a message to \a webView's window and calls the handler with the
+    // reply on the main run loop, without blocking it. Also used by
+    // UIClientHaiku for the JavaScript dialogs.
+    static void askWindow(BWebView*, BMessage&, Function<void(BMessage&)>&&);
+
 private:
     void didStartProvisionalNavigation(WebKit::WebPageProxy&, const WebCore::ResourceRequest&, API::Navigation*, API::Object*) override;
     void didFailProvisionalNavigationWithError(WebKit::WebPageProxy&, WebKit::FrameInfoData&&, API::Navigation*, const WTF::URL&, const WebCore::ResourceError&, API::Object*) override;
@@ -77,7 +82,6 @@ private:
     void notifyLoadError(WebKit::WebPageProxy&, const WTF::URL&, const WebCore::ResourceError&);
 
     void didReceiveServerTrustChallenge(WebKit::AuthenticationChallengeProxy&);
-    void askWindow(BMessage&, Function<void(BMessage&)>&&);
 
     BWebView* m_webView;
 };

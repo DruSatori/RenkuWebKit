@@ -260,7 +260,7 @@ void NavigationClient::didReceiveAuthenticationChallenge(WebPageProxy&, Authenti
     message.AddString("password", toBString(proposed.password()));
     message.AddUInt32("failureCount", challenge.core().previousFailureCount());
 
-    askWindow(message, [challenge = Ref { challenge }](BMessage& reply) {
+    askWindow(m_webView, message, [challenge = Ref { challenge }](BMessage& reply) {
         // A cancelled panel, or an empty user and password, continue without
         // a credential: curl shows the server's own 401/407 page. (Cancel
         // would end in a "Load request cancelled" alert: Haiku's
@@ -355,7 +355,7 @@ void NavigationClient::didReceiveServerTrustChallenge(AuthenticationChallengePro
     message.AddString("text", toBString(text.toString()));
     message.AddString("url", toBString(url.string()));
 
-    askWindow(message, [host, certificate](BMessage& reply) {
+    askWindow(m_webView, message, [host, certificate](BMessage& reply) {
         bool trust = false;
         reply.FindBool("continue", &trust);
         if (trust)
@@ -368,16 +368,16 @@ void NavigationClient::didReceiveServerTrustChallenge(AuthenticationChallengePro
 // Sends \a message to the window and calls \a handler with the reply on the
 // main run loop. A helper thread waits for the reply, so the window's hook
 // may run a modal panel while the engine goes on. Without a window the reply
-// is empty (B_NO_REPLY).
-void NavigationClient::askWindow(BMessage& message, Function<void(BMessage&)>&& handler)
+// is empty (B_NO_REPLY), so the handler always runs.
+void NavigationClient::askWindow(BWebView* webView, BMessage& message, Function<void(BMessage&)>&& handler)
 {
-    if (m_webView->fClosed || !m_webView->fHasListener) {
+    if (webView->fClosed || !webView->fHasListener) {
         BMessage noReply(B_NO_REPLY);
         handler(noReply);
         return;
     }
-    message.AddPointer("view", m_webView);
-    Thread::create("BWebView ask window"_s, [window = m_webView->fListener, message, view = RefPtr { m_webView }, handler = WTF::move(handler)]() mutable {
+    message.AddPointer("view", webView);
+    Thread::create("BWebView ask window"_s, [window = webView->fListener, message, view = RefPtr { webView }, handler = WTF::move(handler)]() mutable {
         BMessage reply;
         if (window.SendMessage(&message, &reply) != B_OK)
             reply.what = B_NO_REPLY;

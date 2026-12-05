@@ -39,8 +39,12 @@ class BWebView;
  * \brief A BWindow that decodes the notifications of its BWebViews
  *        (WebViewConstants.h) and calls the hooks below.
  *
- * Same API as the WebKitLegacy class. Not all hooks are driven by WebKit2
- * yet: IconReceived is never called.
+ * Same API as the WebKitLegacy class.
+ *
+ * JavaScript alert(), confirm() and prompt(), and the beforeunload "leave
+ * this page?" question, are shown here, modal to this window only; the page
+ * waits for the answer. IconReceived() gets the page's favicon at 16x16, or
+ * NULL when the page has none.
  *
  * AuthenticationChallenge() and the certificate-error alert (SSL_CERT_ERROR)
  * may block the window thread, for example with a modal panel; the engine

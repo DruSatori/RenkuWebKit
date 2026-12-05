@@ -41,10 +41,117 @@
 #include <GridLayoutBuilder.h>
 #include <GroupLayout.h>
 #include <GroupLayoutBuilder.h>
+#include <LayoutBuilder.h>
 #include <StringView.h>
 #include <TextControl.h>
+#include <TextView.h>
 
 #include <stdio.h>
+
+namespace {
+
+static constexpr uint32 kMsgPromptOK = 'jpok';
+
+// The page's dialogs block only the page's window, not the whole application
+// (BAlert's default feel). \a parent is the calling window.
+int32 goModalTo(BAlert* alert, BWindow* parent)
+{
+    alert->SetFeel(B_MODAL_SUBSET_WINDOW_FEEL);
+    alert->AddToSubset(parent);
+    return alert->Go();
+}
+
+// window.prompt(): the page's text, a text field and Cancel/OK, modal to the
+// page's window. Go() blocks that window's thread like BAlert::Go(), and
+// keeps the window drawn meanwhile.
+class PromptPanel : public BWindow {
+public:
+    PromptPanel(BWindow* parent, const BString& text, const BString& defaultValue)
+        : BWindow(BRect(0, 0, 10, 10), "JavaScript", B_MODAL_WINDOW_LOOK, B_MODAL_SUBSET_WINDOW_FEEL,
+            B_ASYNCHRONOUS_CONTROLS | B_NOT_RESIZABLE | B_NOT_ZOOMABLE | B_CLOSE_ON_ESCAPE | B_AUTO_UPDATE_SIZE_LIMITS)
+        , fParent(parent)
+        , fDone(create_sem(0, "prompt panel"))
+        , fAccepted(false)
+    {
+        float width = be_plain_font->StringWidth("M") * 30;
+        BTextView* label = new BTextView("text");
+        label->SetText(text.String());
+        label->MakeEditable(false);
+        label->MakeSelectable(false);
+        label->SetWordWrap(true);
+        label->SetViewUIColor(B_PANEL_BACKGROUND_COLOR);
+        label->SetExplicitMinSize(BSize(width, B_SIZE_UNSET));
+
+        fTextControl = new BTextControl("value", nullptr, defaultValue.String(), nullptr);
+        BButton* okButton = new BButton("OK", new BMessage(kMsgPromptOK));
+        BButton* cancelButton = new BButton("Cancel", new BMessage(B_QUIT_REQUESTED));
+
+        BLayoutBuilder::Group<>(this, B_VERTICAL)
+            .SetInsets(B_USE_WINDOW_SPACING)
+            .Add(label)
+            .Add(fTextControl)
+            .AddGroup(B_HORIZONTAL)
+                .AddGlue()
+                .Add(cancelButton)
+                .Add(okButton)
+            .End();
+
+        SetDefaultButton(okButton);
+        fTextControl->MakeFocus(true);
+        fTextControl->TextView()->SelectAll();
+    }
+
+    ~PromptPanel()
+    {
+        delete_sem(fDone);
+    }
+
+    // Shows the panel until OK or Cancel, then quits it. Returns false for
+    // Cancel, else the text in \a result.
+    bool Go(BString& result)
+    {
+        AddToSubset(fParent);
+        CenterIn(fParent->Frame());
+        Show();
+        status_t status;
+        do {
+            status = acquire_sem_etc(fDone, 1, B_RELATIVE_TIMEOUT, 50000);
+            if (status == B_TIMED_OUT)
+                fParent->UpdateIfNeeded();
+        } while (status == B_TIMED_OUT || status == B_INTERRUPTED);
+
+        Lock();
+        bool accepted = fAccepted;
+        result = fTextControl->Text();
+        Quit();
+        return accepted;
+    }
+
+    void MessageReceived(BMessage* message) override
+    {
+        if (message->what == kMsgPromptOK) {
+            fAccepted = true;
+            release_sem(fDone);
+            return;
+        }
+        BWindow::MessageReceived(message);
+    }
+
+    // Cancel, Escape and the close button.
+    bool QuitRequested() override
+    {
+        release_sem(fDone);
+        return false;
+    }
+
+private:
+    BWindow* fParent;
+    BTextControl* fTextControl;
+    sem_id fDone;
+    bool fAccepted;
+};
+
+} // namespace
 
 BWebWindow::BWebWindow(BRect frame, const char* title, window_look look,
         window_feel feel, uint32 flags, uint32 workspace)
@@ -178,6 +285,19 @@ void BWebWindow::MessageReceived(BMessage* message)
             TitleChanged(title, _WebViewForMessage(message));
         break;
     }
+    case ICON_RECEIVED: {
+        // "icon" is the page's favicon at 16x16; none means it has none.
+        BMessage archive;
+        if (message->FindMessage("icon", &archive) == B_OK) {
+            BBitmap icon(&archive);
+            if (icon.InitCheck() == B_OK) {
+                IconReceived(&icon, _WebViewForMessage(message));
+                break;
+            }
+        }
+        IconReceived(NULL, _WebViewForMessage(message));
+        break;
+    }
     case RESIZING_REQUESTED: {
         BRect rect;
         if (message->FindRect("rect", &rect) == B_OK)
@@ -201,16 +321,45 @@ void BWebWindow::MessageReceived(BMessage* message)
         break;
     }
     case SHOW_JS_ALERT: {
+        // The engine waits for the reply, which BMessage sends when the
+        // message is deleted, after the alert.
         BString text = message->FindString("text");
         BAlert* alert = new BAlert("JavaScript", text, "OK");
-        alert->Go();
+        alert->SetShortcut(0, B_ESCAPE);
+        goModalTo(alert, this);
         break;
     }
     case SHOW_JS_CONFIRM: {
         BString text = message->FindString("text");
-        BAlert* alert = new BAlert("JavaScript", text, "Yes", "No");
+        BAlert* alert = new BAlert("JavaScript", text, "Cancel", "OK");
+        alert->SetShortcut(0, B_ESCAPE);
         BMessage reply;
-        reply.AddBool("result", !alert->Go());
+        reply.AddBool("result", goModalTo(alert, this) == 1);
+        message->SendReply(&reply);
+        break;
+    }
+    case SHOW_JS_PROMPT: {
+        // No "result" in the reply is Cancel (prompt() returns null).
+        BString result;
+        PromptPanel* panel = new PromptPanel(this, message->FindString("text"),
+            message->FindString("default"));
+        BMessage reply;
+        if (panel->Go(result))
+            reply.AddString("result", result);
+        message->SendReply(&reply);
+        break;
+    }
+    case SHOW_BEFORE_UNLOAD_CONFIRM: {
+        // The page asks before it is left (beforeunload). Its own text is
+        // not shown: it could pretend to come from the browser.
+        BAlert* alert = new BAlert("Leave page?",
+            "This page is asking you to confirm that you want to leave. "
+            "Changes you made may not be saved.",
+            "Stay on page", "Leave page", NULL, B_WIDTH_AS_USUAL,
+            B_WARNING_ALERT);
+        alert->SetShortcut(0, B_ESCAPE);
+        BMessage reply;
+        reply.AddBool("result", goModalTo(alert, this) == 1);
         message->SendReply(&reply);
         break;
     }

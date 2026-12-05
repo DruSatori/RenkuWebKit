@@ -27,6 +27,8 @@
 #include "UIClientHaiku.h"
 
 #include "APIPageConfiguration.h"
+#include "FrameInfoData.h"
+#include "NavigationClient.h"
 #include "WebHitTestResultData.h"
 #include "WebPageProxy.h"
 #include "WebView.h"
@@ -161,6 +163,68 @@ void UIClientHaiku::windowFrame(WebPageProxy&, Function<void(WebCore::FloatRect)
         m_webView->UnlockLooper();
     }
     completionHandler(WebCore::FloatRect(m_windowFrame));
+}
+
+// #pragma mark - JavaScript dialogs
+
+// The window shows the dialogs (BWebWindow::MessageReceived) and replies with
+// "result". When it cannot answer (no window, window gone) the page gets what
+// a dismissed dialog gives: confirm() false, prompt() null, and the page is
+// left (nobody is there to keep it).
+
+void UIClientHaiku::runJavaScriptAlert(WebPageProxy&, const String& text, WebFrameProxy*, FrameInfoData&&, Function<void()>&& completionHandler)
+{
+    BMessage message(SHOW_JS_ALERT);
+    message.AddString("text", BString(text.utf8().data()));
+    NavigationClient::askWindow(m_webView, message, [completionHandler = WTF::move(completionHandler)](BMessage&) {
+        completionHandler();
+    });
+}
+
+void UIClientHaiku::runJavaScriptConfirm(WebPageProxy&, const String& text, WebFrameProxy*, FrameInfoData&&, Function<void(bool)>&& completionHandler)
+{
+    BMessage message(SHOW_JS_CONFIRM);
+    message.AddString("text", BString(text.utf8().data()));
+    NavigationClient::askWindow(m_webView, message, [completionHandler = WTF::move(completionHandler)](BMessage& reply) {
+        completionHandler(reply.GetBool("result", false));
+    });
+}
+
+void UIClientHaiku::runJavaScriptPrompt(WebPageProxy&, const String& text, const String& defaultValue, WebFrameProxy*, FrameInfoData&&, Function<void(const String&)>&& completionHandler)
+{
+    BMessage message(SHOW_JS_PROMPT);
+    message.AddString("text", BString(text.utf8().data()));
+    message.AddString("default", BString(defaultValue.utf8().data()));
+    NavigationClient::askWindow(m_webView, message, [completionHandler = WTF::move(completionHandler)](BMessage& reply) {
+        // No "result" is Cancel, which prompt() returns as null.
+        BString result;
+        if (reply.FindString("result", &result) != B_OK) {
+            completionHandler(String());
+            return;
+        }
+        completionHandler(String::fromUTF8(result.String()));
+    });
+}
+
+void UIClientHaiku::runBeforeUnloadConfirmPanel(WebPageProxy&, String&&, WebFrameProxy*, FrameInfoData&&, Function<void(bool)>&& completionHandler)
+{
+    // The page's own text is not shown, as in other browsers: it could
+    // pretend to be from the browser.
+    BMessage message(SHOW_BEFORE_UNLOAD_CONFIRM);
+    NavigationClient::askWindow(m_webView, message, [completionHandler = WTF::move(completionHandler)](BMessage& reply) {
+        completionHandler(reply.GetBool("result", true));
+    });
+}
+
+void UIClientHaiku::addMessageToConsole(WebPageProxy&, String&& text, unsigned lineNumber, unsigned columnNumber, String&& sourceID)
+{
+    // Same keys as WebKitLegacy's BWebPage::addMessageToConsole().
+    BMessage message(ADD_CONSOLE_MESSAGE);
+    message.AddString("source", BString(sourceID.utf8().data()));
+    message.AddInt32("line", lineNumber);
+    message.AddInt32("column", columnNumber);
+    message.AddString("string", BString(text.utf8().data()));
+    m_webView->_Notify(message);
 }
 
 void UIClientHaiku::notifyFlag(uint32 what, bool flag)

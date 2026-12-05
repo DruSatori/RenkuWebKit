@@ -32,6 +32,7 @@
 #include "APIUserStyleSheet.h"
 #include "DrawingAreaProxy.h"
 #include "FindClientHaiku.h"
+#include "IconLoadingClientHaiku.h"
 #include "NativeWebKeyboardEvent.h"
 #include "NativeWebMouseEvent.h"
 #include "NativeWebWheelEvent.h"
@@ -185,6 +186,7 @@ void BWebView::_InstallClients()
     fPage->setNavigationClient(makeUniqueRef<NavigationClient>(this));
     fPage->setFindClient(makeUnique<FindClientHaiku>(this));
     fPage->setUIClient(makeUnique<UIClientHaiku>(this));
+    fPage->setIconLoadingClient(makeUnique<IconLoadingClientHaiku>(this));
 
     fObserver = &adoptRef(*new PageLoadStateObserver(this)).leakRef();
     fPage->pageLoadState().addObserver(*fObserver);
@@ -213,6 +215,24 @@ void BWebView::Shutdown()
 
     callOnMainRunLoop([protectedThis = RefPtr { this }] {
         protectedThis->_Close();
+    });
+}
+
+void BWebView::RequestClose()
+{
+    if (fShutDown)
+        return;
+
+    callOnMainRunLoop([protectedThis = RefPtr { this }] {
+        auto& view = *protectedThis;
+        if (view.fClosed)
+            return;
+        // tryClose() reports a page that may close through UIClient::close()
+        // (CLOSE_WINDOW_REQUESTED), unless it can tell right away.
+        if (view.fPage->tryClose()) {
+            BMessage message(CLOSE_WINDOW_REQUESTED);
+            view._Notify(message);
+        }
     });
 }
 
