@@ -29,17 +29,13 @@
 #include <wtf/text/MakeString.h>
 #include <wtf/text/WTFString.h>
 #include <Path.h>
-#include <image.h>
-
-#ifndef WEB_INSPECTOR_DIR
-#define WEB_INSPECTOR_DIR "/boot/system/data/WebKit/inspector"
-#endif
-#ifndef WEB_INSPECTOR_INSTALL_DIR
-#define WEB_INSPECTOR_INSTALL_DIR WEB_INSPECTOR_DIR
-#endif
+#include <PathFinder.h>
 
 namespace WebKit {
 
+// Finds the Web Inspector frontend (the directory holding Main.html).
+// Only libWebKit sources include this header, so the address of this function
+// identifies libWebKit's image, as in ProcessExecutablePathHaiku.cpp.
 inline String inspectorBaseDirectory()
 {
     auto hasMainHtml = [](const String& path) {
@@ -52,43 +48,22 @@ inline String inspectorBaseDirectory()
             return path;
     }
 
-    auto installed = String::fromLatin1(WEB_INSPECTOR_INSTALL_DIR);
-    if (hasMainHtml(installed))
-        return installed;
-
-    auto built = String::fromLatin1(WEB_INSPECTOR_DIR);
-    if (hasMainHtml(built))
-        return built;
-
-    // Runtime discovery relative to the running binary
-    image_info info;
-    int32 cookie = 0;
-    while (get_next_image_info(0, &cookie, &info) == B_OK) {
-        if (info.type != B_APP_IMAGE)
-            continue;
-        BPath parent(info.name);
-        if (parent.GetParent(&parent) != B_OK)
-            break;
-        if (parent.GetParent(&parent) != B_OK)
-            break;
-
-        // Build tree layout: WebKitBuild/<config>/bin/... -> WebKitBuild/<config>/
-        auto derived = makeString(String::fromUTF8(parent.Path()),
-            "/WebInspectorUI/DerivedSources/InspectorResources/WebInspectorUI"_s);
-        if (hasMainHtml(derived))
-            return derived;
-
-        // Non-packaged install layout: <prefix>/bin/... -> <prefix>/, matching
-        // the same "data/WebKit/inspector" convention as WEB_INSPECTOR_INSTALL_DIR.
-        auto nonPackaged = makeString(String::fromUTF8(parent.Path()),
-            "/data/WebKit/inspector"_s);
-        if (hasMainHtml(nonPackaged))
-            return nonPackaged;
-
-        break;
+    // <root>/lib/libWebKit.so -> <root>
+    BPath root;
+    BPathFinder pathFinder(reinterpret_cast<const void*>(&inspectorBaseDirectory));
+    if (pathFinder.FindPath(B_FIND_PATH_IMAGE_PATH, root) == B_OK) {
+        root.GetParent(&root);
+        root.GetParent(&root);
     }
+    auto rootPath = String::fromUTF8(root.Path());
 
-    return String::fromLatin1(WEB_INSPECTOR_DIR);
+    // Build tree layout: WebKitBuild/<config>/lib/libWebKit.so
+    auto derived = makeString(rootPath, "/WebInspectorUI/DerivedSources/InspectorResources/WebInspectorUI"_s);
+    if (hasMainHtml(derived))
+        return derived;
+
+    // Installed layout (package or prefix), see install() in PlatformHaiku.cmake.
+    return makeString(rootPath, "/data/WebKit/inspector"_s);
 }
 
 } // namespace WebKit

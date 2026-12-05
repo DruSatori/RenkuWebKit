@@ -27,6 +27,15 @@ set(WebKit_HAIKU_API_HEADERS
 )
 install(FILES ${WebKit_HAIKU_API_HEADERS} DESTINATION "${CMAKE_INSTALL_PREFIX}/develop/headers/WebKit2")
 
+# Web Inspector frontend: built with WebKit and installed where
+# inspectorBaseDirectory() (Shared/haiku/WebInspectorResourcesHaiku.h) finds it,
+# <prefix>/data/WebKit/inspector next to <prefix>/lib/libWebKit.so.
+if (ENABLE_WEBINSPECTORUI)
+    list(APPEND WebKit_DEPENDENCIES WebInspectorUI)
+    install(DIRECTORY "${WebInspectorUI_DERIVED_SOURCES_DIR}/InspectorResources/WebInspectorUI/"
+        DESTINATION "${CMAKE_INSTALL_PREFIX}/${DATA_INSTALL_DIR}/inspector")
+endif ()
+
 
 list(APPEND WebKit_SOURCES
     NetworkProcess/NetworkDataTaskDataURL.cpp
