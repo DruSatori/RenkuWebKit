@@ -44,13 +44,16 @@ struct ExtensionMap {
 
 static const ExtensionMap extensionMap[] = {
     { "bmp", "image/bmp" },
+    { "css", "text/css" },
     { "gif", "image/gif" },
     { "hpkg", "application/x-vnd.haiku-package" },
+    { "htm", "text/html" },
     { "html", "text/html" },
     { "ico", "image/x-icon" },
     { "jpeg", "image/jpeg" },
     { "jpg", "image/jpeg" },
     { "js", "application/x-javascript" },
+    { "mjs", "application/x-javascript" },
     { "pdf", "application/pdf" },
     { "png", "image/png" },
     { "rss", "application/rss+xml" },

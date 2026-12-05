@@ -393,6 +393,9 @@ public:
     static String defaultSearchFieldHistoryDirectory(const String& baseDataDirectory = nullString());
     static String defaultEnhancedSecurityDirectory(const String& baseDataDirectory = nullString());
 #endif
+#if PLATFORM(HAIKU)
+    static String defaultCookieStorageFile(const String& baseDataDirectory = nullString());
+#endif
     static String defaultServiceWorkerRegistrationDirectory(const String& baseDataDirectory = nullString());
     static String defaultLocalStorageDirectory(const String& baseDataDirectory = nullString());
     static String defaultResourceLoadStatisticsDirectory(const String& baseDataDirectory = nullString());
