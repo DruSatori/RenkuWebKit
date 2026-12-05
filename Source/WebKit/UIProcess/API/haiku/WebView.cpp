@@ -494,6 +494,24 @@ void BWebView::WindowActivated(bool active)
     });
 }
 
+// A tab hidden by the browser (BCardLayout) must suspend painting, and resume
+// it when shown again: WebKit only learns of visibility through IsVisible.
+void BWebView::Show()
+{
+    BView::Show();
+    callOnMainRunLoop([protectedThis = RefPtr { this }] {
+        protectedThis->fPage->activityStateDidChange({ WebCore::ActivityState::IsVisible });
+    });
+}
+
+void BWebView::Hide()
+{
+    BView::Hide();
+    callOnMainRunLoop([protectedThis = RefPtr { this }] {
+        protectedThis->fPage->activityStateDidChange({ WebCore::ActivityState::IsVisible });
+    });
+}
+
 BSize BWebView::MinSize()
 {
     return BLayoutUtils::ComposeSize(ExplicitMinSize(), BSize(100, 100));
