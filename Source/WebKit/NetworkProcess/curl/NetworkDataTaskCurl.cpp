@@ -516,14 +516,15 @@ void NetworkDataTaskCurl::restartWithCredential(const ProtectionSpace& protectio
     ASSERT(m_curlRequest);
 
     auto previousRequest = m_curlRequest->resourceRequest();
-    auto shouldDisableServerTrustEvaluation = protectionSpace.authenticationScheme() == ProtectionSpace::AuthenticationScheme::ServerTrustEvaluationRequested || m_curlRequest->isServerTrustEvaluationDisabled();
+    // A restart for an accepted certificate pins that certificate; later restarts (e.g. HTTP auth) keep the pin.
+    auto trustedCertificate = protectionSpace.authenticationScheme() == ProtectionSpace::AuthenticationScheme::ServerTrustEvaluationRequested ? std::optional { protectionSpace.certificateInfo() } : m_curlRequest->trustedCertificate();
     m_curlRequest->cancel();
 
     m_curlRequest = createCurlRequest(WTF::move(previousRequest), RequestStatus::ReusedRequest);
     m_curlRequest->setAuthenticationScheme(protectionSpace.authenticationScheme());
     m_curlRequest->setUserPass(credential.user(), credential.password());
-    if (shouldDisableServerTrustEvaluation)
-        m_curlRequest->disableServerTrustEvaluation();
+    if (trustedCertificate)
+        m_curlRequest->disableServerTrustEvaluation(*trustedCertificate);
     m_curlRequest->start();
 
     if (m_state != State::Suspended) {

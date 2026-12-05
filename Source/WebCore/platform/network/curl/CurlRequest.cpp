@@ -257,8 +257,8 @@ CURL* CurlRequest::setupTransfer()
         m_curlHandle->setHttpAuthUserPass(m_user, m_password, m_authType);
     }
 
-    if (m_shouldDisableServerTrustEvaluation)
-        m_curlHandle->disableServerTrustEvaluation();
+    if (m_trustedCertificate)
+        m_curlHandle->disableServerTrustEvaluation(*m_trustedCertificate);
 
     m_curlHandle->setHeaderCallbackFunction(didReceiveHeaderCallback, this);
     m_curlHandle->setWriteCallbackFunction(didReceiveDataCallback, this);

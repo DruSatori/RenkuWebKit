@@ -26,10 +26,12 @@
 #include "config.h"
 #include "OpenSSLHelper.h"
 
+#include <openssl/sha.h>
 #include <openssl/x509v3.h>
 #include <wtf/DateMath.h>
 #include <wtf/HexNumber.h>
 #include <wtf/Seconds.h>
+#include <wtf/text/Base64.h>
 #include <wtf/text/MakeString.h>
 #include <wtf/text/StringBuilder.h>
 
@@ -368,6 +370,26 @@ String canonicalizeIPv6Address(std::span<uint8_t, 16> data)
             ipAddress.append(':');
     }
     return ipAddress.toString();
+}
+
+/// Returns the CURLOPT_PINNEDPUBLICKEY value for the certificate in \a pem:
+/// "sha256//" and the base64 SHA-256 of its SubjectPublicKeyInfo, or a null CString.
+CString publicKeyPin(const Vector<uint8_t>& pem)
+{
+    BIO bio { pem };
+    auto x509 = bio.readX509();
+    if (!x509)
+        return { };
+
+    unsigned char* der { nullptr };
+    auto length = i2d_X509_PUBKEY(X509_get_X509_PUBKEY(x509.get()), &der);
+    if (length <= 0)
+        return { };
+
+    std::array<uint8_t, SHA256_DIGEST_LENGTH> digest;
+    SHA256(der, length, digest.data());
+    OPENSSL_free(der);
+    return makeString("sha256//"_s, base64Encoded(digest)).utf8();
 }
 
 std::optional<WebCore::CertificateSummary> createSummaryInfo(const Vector<uint8_t>& pem)
