@@ -202,10 +202,9 @@ GraphicsContextHaiku::GraphicsContextHaiku(BView* view, RefPtr<BitmapRef> bitmap
     if (!m_cached.local.isIdentity())
         m_cached.base *= m_cached.local.inverse().value_or(AffineTransform());
     didUpdateState(m_state);
-    
-    m_fillBitmap = new BBitmap(BRect(0, 0, 5, 5), B_RGBA32);
-    memset(m_fillBitmap->Bits(), 0, m_fillBitmap->BitsLength());
-    
+
+    m_fillBitmap = nullptr; // created on the first translucent fill: a BBitmap costs app_server round trips
+
     m_view->SetDrawingMode(B_OP_ALPHA);
     m_view->SetBlendingMode(B_PIXEL_ALPHA, B_ALPHA_COMPOSITE);
 }
@@ -358,17 +357,39 @@ void GraphicsContextHaiku::fillRect(const FloatRect& rect, const Color& color)
         HGTRACE(("hasDropShadow end\n"));
     }
     
-    // FillRect doesn't respect blending modes, DrawBitmap does
+    fillRectWithColor(rect, color);
+}
+
+// Fills with exactly the given color, whatever the view's high and low colors are.
+void GraphicsContextHaiku::fillRectWithColor(const FloatRect& rect, const Color& color)
+{
+    // An opaque color drawn source-over just replaces the pixels: a plain FillRect does that and does
+    // not wait for app_server. Only on whole device pixels though: app_server antialiases other edges
+    // (with subpixel color fringes when that is on), which the bitmap path below does not.
+    auto onWholePixels = [](const FloatRect& r) {
+        return r.x() == std::round(r.x()) && r.y() == std::round(r.y()) && r.maxX() == std::round(r.maxX()) && r.maxY() == std::round(r.maxY());
+    };
+    if (color.isOpaque() && compositeOperation() == CompositeOperator::SourceOver && compositeMode().blendMode == BlendMode::Normal
+        && viewTransform().preservesAxisAlignment() && onWholePixels(viewTransform().mapRect(rect))) {
+        rgb_color previous = highColor();
+        m_view->SetHighColor(color);
+        m_view->FillRect(BRect(rect), B_SOLID_HIGH);
+        m_view->SetHighColor(previous);
+        return;
+    }
+
+    // Other colors and operators keep the tiled bitmap, the path this port has always blended with
+    // (it was written because FillRect did not follow the blending mode).
+    if (!m_fillBitmap)
+        m_fillBitmap = new BBitmap(BRect(0, 0, 5, 5), B_RGBA32);
     const auto [r, g, b, a] = color.toColorTypeLossy<SRGBA<uint8_t>>().resolved();
     const uint32_t c = ((a << 24) | (r << 16) | (g << 8) | b);
-    m_fillBitmap->Lock();
     uint32_t *bits = reinterpret_cast<uint32_t *>(m_fillBitmap->Bits());
     if(bits[0] != c) {
         std::fill(bits, bits + m_fillBitmap->BitsLength() / 4, c);
     }
     // cannot be async because bitmap might change before the draw is executed
     m_view->DrawTiledBitmap(m_fillBitmap, BRect(rect));
-    m_fillBitmap->Unlock();
 }
 
 void GraphicsContextHaiku::fillRect(const FloatRect& rect, RequiresClipToRect requiresClipToRect)
@@ -387,17 +408,7 @@ void GraphicsContextHaiku::fillRect(const FloatRect& rect, RequiresClipToRect re
         contextShadow.drawRectShadow(*this, FloatRoundedRect(rect));
         HGTRACE(("hasDropShadow end\n"));
     }
-    // FillRect doesn't respect blending modes, DrawBitmap does
-    const auto [r, g, b, a] = state().fillBrush().color().toColorTypeLossy<SRGBA<uint8_t>>().resolved();
-    const uint32_t c = ((a << 24) | (r << 16) | (g << 8) | b);
-    m_fillBitmap->Lock();
-    uint32_t *bits = reinterpret_cast<uint32_t *>(m_fillBitmap->Bits());
-    if(bits[0] != c) {
-        std::fill(bits, bits + m_fillBitmap->BitsLength() / 4, c);
-    }
-    // cannot be async because bitmap might change before the draw is executed
-    m_view->DrawTiledBitmap(m_fillBitmap, BRect(rect));
-    m_fillBitmap->Unlock();
+    fillRectWithColor(rect, state().fillBrush().color());
 }
 
 void GraphicsContextHaiku::fillRect(const WebCore::FloatRect& r, WebCore::Gradient& g, const WebCore::AffineTransform&, RequiresClipToRect)
@@ -471,7 +482,7 @@ void GraphicsContextHaiku::fillRoundedRectImpl(const FloatRoundedRect& roundRect
     shape.Close(); // Automatically completes the shape with the top border
 
     m_view->MovePenTo(B_ORIGIN);
-    m_view->SetHighColor(color);
+    setHighColor(color);
     m_view->FillShape(&shape);
 }
 
@@ -582,7 +593,7 @@ void GraphicsContextHaiku::fillPath(const Path& path)
         const BGradient& gradient = m_state.fillBrush().gradient()->getHaikuGradient();
         m_view->FillShape(path.platformPath(), gradient);
     } else {
-        if (m_view->HighColor().alpha < 255)
+        if (highColor().alpha < 255)
             m_view->SetDrawingMode(B_OP_ALPHA);
 
         m_view->FillShape(path.platformPath(), B_SOLID_LOW);
@@ -636,7 +647,7 @@ void GraphicsContextHaiku::clipToImageBuffer(WebCore::ImageBuffer& imageBuffer, 
     
 	m_view->SetDrawingMode(B_OP_ALPHA);
 	m_view->SetBlendingMode(B_PIXEL_ALPHA, B_ALPHA_COMPOSITE);
-    m_view->SetHighColor(0,0,0,0);
+    setHighColor(make_color(0, 0, 0, 0));
     m_view->FillRect(destRect);
     m_view->DrawBitmap(bmp, destRect);
     m_view->EndPicture();
@@ -706,7 +717,7 @@ void GraphicsContextHaiku::drawFocusRing(const Path& path, float width, const Co
     // look good.
     width = 1;
 
-    m_view->SetHighColor(color);
+    setHighColor(color);
     m_view->SetPenSize(width);
     m_view->StrokeShape(path.platformPath(), B_SOLID_HIGH);
 }
@@ -727,7 +738,7 @@ void GraphicsContextHaiku::drawFocusRing(const Vector<FloatRect>& rects, float w
     // elements. Maybe we should disable that somewhere.
     width = 1;
 
-    m_view->SetHighColor(color);
+    setHighColor(color);
     m_view->SetPenSize(width);
     // FIXME: maybe we should implement this with BShape?
     for (unsigned i = 0; i < rectCount; ++i)
@@ -989,7 +1000,7 @@ void GraphicsContextHaiku::didUpdateState(GraphicsContextState& state)
         // or anything else. Support should be moved to app_server using the trick
         // mentionned here: http://permalink.gmane.org/gmane.comp.graphics.agg/2241
         //color.alpha *= state.alpha();
-        m_view->SetHighColor(color);
+        setHighColor(color);
     }
     if (state.changes().contains(GraphicsContextState::Change::StrokeStyle)) {
         switch (strokeStyle()) {
@@ -1033,11 +1044,11 @@ void GraphicsContextHaiku::didUpdateState(GraphicsContextState& state)
         Style                       = 1 << 7,
 #endif
     if (state.changes().contains(GraphicsContextState::Change::Alpha)) {
-        rgb_color stroke = m_view->HighColor();
+        rgb_color stroke = highColor();
         rgb_color fill = m_view->LowColor();
         stroke.alpha = static_cast<uint8_t>(255 * state.alpha());
         fill.alpha = static_cast<uint8_t>(255 * state.alpha());
-        m_view->SetHighColor(stroke);
+        setHighColor(stroke);
         m_view->SetLowColor(fill);
     }
     if (state.changes().contains(GraphicsContextState::Change::DropShadow)) {
@@ -1147,6 +1158,7 @@ void GraphicsContextHaiku::pushLayer(float opacity, CompositeOperator op, BlendM
             state.mergeAllChanges(m_state);
             view->SetLineMode(m_view->LineCapMode(), m_view->LineJoinMode(), m_view->LineMiterLimit()); // one round trip for the three
             m_view = view;
+            m_cached = CachedState();
             didUpdateState(state);
             if (drawScope)
                 view->SetBlendingMode(B_PIXEL_ALPHA, B_ALPHA_COMPOSITE);
@@ -1272,6 +1284,19 @@ BRect GraphicsContextHaiku::clipFrame() const
         m_cached.clip = region.Frame();
     }
     return *m_cached.clip;
+}
+
+// shortcut: platformContext() users that set the high color outside a PushState/PopState pair
+// (ScrollbarThemeHaiku) are not seen; a later fillRectWithColor puts back the color set here last.
+void GraphicsContextHaiku::setHighColor(rgb_color color)
+{
+    m_cached.highColor = color;
+    m_view->SetHighColor(color);
+}
+
+rgb_color GraphicsContextHaiku::highColor() const
+{
+    return m_cached.highColor ? *m_cached.highColor : m_view->HighColor();
 }
 
 

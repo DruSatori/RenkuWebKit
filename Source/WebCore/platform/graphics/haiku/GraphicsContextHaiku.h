@@ -124,10 +124,14 @@ public:
         AffineTransform base; // composite transform of the BView states below the current one, in view pixels
         AffineTransform local; // the current BView state's own transform
         mutable std::optional<BRect> clip; // frame of the view's clipping region (GetClippingRegion), read once when unknown
+        std::optional<rgb_color> highColor; // last set through setHighColor, unknown until then
     };
     AffineTransform viewTransform() const { return m_cached.base * m_cached.local; }
     void setLocalTransform(const AffineTransform&);
     BRect clipFrame() const;
+    void setHighColor(rgb_color);
+    rgb_color highColor() const;
+    void fillRectWithColor(const FloatRect&, const Color&);
     CachedState m_cached;
     Vector<CachedState> m_cachedStack; // one per save()
     BPoint m_deviceOrigin; // where the current view's pixel (0, 0) is in the context's device space (layers)
