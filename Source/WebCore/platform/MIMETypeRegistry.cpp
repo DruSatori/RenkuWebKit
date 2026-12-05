@@ -437,15 +437,21 @@ String MIMETypeRegistry::mimeTypeForPath(StringView path)
     if (localPath.FindFirst("file://") == 0 && localPath.Length() > 7) {
         offset = 7;
     }
+    String attributeType;
     BEntry entry(localPath.String() + offset, true);
     if (entry.Exists()) {
         BNode node(&entry);
         BNodeInfo nodeInfo(&node);
         char mimeType[B_MIME_TYPE_LENGTH];
-        if (nodeInfo.GetType(mimeType) == B_OK) {
-            return String::fromUTF8(mimeType);
-        }
+        if (nodeInfo.GetType(mimeType) == B_OK)
+            attributeType = String::fromUTF8(mimeType);
     }
+    // Generic types (often set by sniffing or a text editor) lose to a known
+    // extension, so a .html typed text/plain still renders as HTML.
+    if (!attributeType.isEmpty()
+        && !equalLettersIgnoringASCIICase(attributeType, "text/plain"_s)
+        && !equalLettersIgnoringASCIICase(attributeType, "application/octet-stream"_s))
+        return attributeType;
 #endif
     auto position = path.reverseFind('.');
     if (position != notFound) {
@@ -453,6 +459,10 @@ String MIMETypeRegistry::mimeTypeForPath(StringView path)
         if (result.length())
             return result;
     }
+#if PLATFORM(HAIKU)
+    if (!attributeType.isEmpty())
+        return attributeType;
+#endif
     return defaultMIMEType();
 }
 
