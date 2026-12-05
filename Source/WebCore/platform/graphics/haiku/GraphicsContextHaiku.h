@@ -64,7 +64,12 @@ public:
     ~GraphicsContextHaiku();
 
     bool hasPlatformContext() const { return m_view != nullptr; }
-    PlatformGraphicsContext* platformContext() const { return m_view; }
+    // Callers may draw into the view directly.
+    PlatformGraphicsContext* platformContext() const { m_hasPendingDrawing = true; return m_view; }
+
+    // Whether drawing may have been sent to app_server since the last call, which then has to land
+    // (BView::Sync) before the target bitmap's pixels are read or written.
+    bool takePendingDrawing() { return std::exchange(m_hasPendingDrawing, false); }
 
     void didUpdateState(GraphicsContextState&) override;
     void drawRect(const FloatRect&, float borderThickness = 1) override;
@@ -155,6 +160,7 @@ public:
     void popLayer();
     Vector<Layer> m_layers;
 
+    mutable bool m_hasPendingDrawing { true };
     BBitmap* m_targetBitmap; // the bitmap m_view draws into, when known (needed to read pixels back)
     BBitmap* m_fillBitmap;
     pattern m_strokeStyle;

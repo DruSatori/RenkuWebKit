@@ -54,8 +54,7 @@ void ShareableBitmap::paint(GraphicsContext& context, const IntPoint& dstPoint, 
 
     BView* viewSurface = context.platformContext();
 
-    viewSurface->DrawBitmap(bitmap.get());
-    viewSurface->Sync();
+    viewSurface->DrawBitmap(bitmap.get()); // waits for app_server itself
 }
 
 void ShareableBitmap::paint(GraphicsContext& context, float scaleFactor, const IntPoint& dstPoint, const IntRect& srcRect)

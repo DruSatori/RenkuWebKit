@@ -218,6 +218,7 @@ GraphicsContextHaiku::~GraphicsContextHaiku()
 // Draws a filled rectangle with a stroked border.
 void GraphicsContextHaiku::drawRect(const FloatRect& rect, float borderThickness)
 {
+    m_hasPendingDrawing = true;
     HGTRACE(("drawRect: [%f:%f] [%f:%f]\n", rect.x(), rect.y(), rect.width(), rect.height()));
     if (m_state.fillBrush().pattern())
         notImplemented();
@@ -239,6 +240,7 @@ void GraphicsContextHaiku::drawNativeImage(const NativeImage& image, const Float
 
 void GraphicsContextHaiku::drawBitmap(BBitmap* image, const FloatRect& destRect, const FloatRect& srcRect, const ImagePaintingOptions& options)
 {
+    m_hasPendingDrawing = true;
     HGTRACE(("drawBitmap:  src([%f:%f] [%f:%f])\n", srcRect.x(), srcRect.y(), srcRect.width(), srcRect.height()));
     HGTRACE(("            dest([%f:%f] [%f:%f])\n", destRect.x(), destRect.y(), destRect.width(), destRect.height()));
 
@@ -270,6 +272,7 @@ void GraphicsContextHaiku::drawBitmap(BBitmap* image, const FloatRect& destRect,
 // the edges, but opposite corners of the rectangle containing the line.
 void GraphicsContextHaiku::drawLine(const FloatPoint& point1, const FloatPoint& point2)
 {
+    m_hasPendingDrawing = true;
     HGTRACE(("drawline: [%f:%f] [%f:%f])\n", point1.x(), point1.y(), point2.x(), point2.y()));
     if (strokeStyle() == WebCore::StrokeStyle::NoStroke || !strokeColor().isVisible())
         return;
@@ -293,6 +296,7 @@ void GraphicsContextHaiku::drawLine(const FloatPoint& point1, const FloatPoint& 
 // This method is only used to draw the little circles used in lists.
 void GraphicsContextHaiku::drawEllipse(const FloatRect& rect)
 {
+    m_hasPendingDrawing = true;
     HGTRACE(("drawEllipse: [%f:%f] [%f:%f]\n", rect.x(), rect.y(), rect.width(), rect.height()));
     if (m_state.fillBrush().pattern() || m_state.fillBrush().gradient() || fillColor().isVisible()) {
 //        TODO: What's this shadow business?
@@ -312,6 +316,7 @@ void GraphicsContextHaiku::drawEllipse(const FloatRect& rect)
 
 void GraphicsContextHaiku::strokeRect(const FloatRect& rect, float width)
 {
+    m_hasPendingDrawing = true;
     HGTRACE(("strokeRect: [%f:%f] [%f:%f] width:%f\n", rect.x(), rect.y(), rect.width(), rect.height(), width));
     if (strokeStyle() == WebCore::StrokeStyle::NoStroke || width <= 0.0f || !strokeColor().isVisible())
         return;
@@ -325,6 +330,7 @@ void GraphicsContextHaiku::strokeRect(const FloatRect& rect, float width)
 
 void GraphicsContextHaiku::strokePath(const Path& path)
 {
+    m_hasPendingDrawing = true;
     HGTRACE(("strokePath: (--todo print values)\n"));
     FloatRect strokeBounds = path.fastBoundingRect();
     strokeBounds.inflate(strokeThickness());
@@ -346,6 +352,7 @@ void GraphicsContextHaiku::strokePath(const Path& path)
 
 void GraphicsContextHaiku::fillRect(const FloatRect& rect, const Color& color)
 {
+    m_hasPendingDrawing = true;
     HGTRACE(("fillRect(color): [%f:%f] [%f:%f]\n", rect.x(), rect.y(), rect.width(), rect.height()));
     SoftwareBlendScope blendScope(*this, compositeMode().blendMode, rect);
 
@@ -363,6 +370,7 @@ void GraphicsContextHaiku::fillRect(const FloatRect& rect, const Color& color)
 // Fills with exactly the given color, whatever the view's high and low colors are.
 void GraphicsContextHaiku::fillRectWithColor(const FloatRect& rect, const Color& color)
 {
+    m_hasPendingDrawing = true;
     // An opaque color drawn source-over just replaces the pixels: a plain FillRect does that and does
     // not wait for app_server. Only on whole device pixels though: app_server antialiases other edges
     // (with subpixel color fringes when that is on), which the bitmap path below does not.
@@ -394,6 +402,7 @@ void GraphicsContextHaiku::fillRectWithColor(const FloatRect& rect, const Color&
 
 void GraphicsContextHaiku::fillRect(const FloatRect& rect, RequiresClipToRect requiresClipToRect)
 {
+    m_hasPendingDrawing = true;
     HGTRACE(("fillRect: [%f:%f] [%f:%f]\n", rect.x(), rect.y(), rect.width(), rect.height()));
     SoftwareBlendScope blendScope(*this, compositeMode().blendMode, rect);
     if (RefPtr fillGradient = this->fillGradient()) {
@@ -413,6 +422,7 @@ void GraphicsContextHaiku::fillRect(const FloatRect& rect, RequiresClipToRect re
 
 void GraphicsContextHaiku::fillRect(const WebCore::FloatRect& r, WebCore::Gradient& g, const WebCore::AffineTransform&, RequiresClipToRect)
 {
+    m_hasPendingDrawing = true;
     HGTRACE(("fillRect(gradient): [%f:%f] [%f:%f]\n", r.x(), r.y(), r.width(), r.height()));
     SoftwareBlendScope blendScope(*this, compositeMode().blendMode, r);
     // No ClipToRect: FillRect already stays inside r, and an unbalanced ClipToRect here
@@ -424,6 +434,7 @@ void GraphicsContextHaiku::fillRect(const WebCore::FloatRect& r, WebCore::Gradie
 
 void GraphicsContextHaiku::fillRoundedRectImpl(const FloatRoundedRect& roundRect, const Color& color)
 {
+    m_hasPendingDrawing = true;
     HGTRACE(("fillRoundedRectImpl: [%f:%f] [%f:%f]\n", roundRect.rect().x(), roundRect.rect().y(), roundRect.rect().width(), roundRect.rect().height()));
     if (!color.isVisible())
         return;
@@ -523,6 +534,7 @@ void GraphicsContextHaiku::fillRectWithRoundedHole(const FloatRect& rect, const 
 
 void GraphicsContextHaiku::fillPath(const Path& path)
 {
+    m_hasPendingDrawing = true;
 #if 0
     TextStream ts;
     ts << "fillPath " << path;
@@ -673,6 +685,7 @@ void GraphicsContextHaiku::drawBitmap(BBitmap* image, const WebCore::FloatSize& 
     const FloatRect& tileRect, const AffineTransform&,
     const FloatPoint& phase, const FloatSize& spacing, const ImagePaintingOptions& options)
 {
+    m_hasPendingDrawing = true;
     HGTRACE(("drawBitmap: (--todo print values)\n"));
     if (!image->IsValid()) // If the image hasn't fully loaded.
         return;
@@ -709,6 +722,7 @@ void GraphicsContextHaiku::clipOut(const FloatRect& rect)
 
 void GraphicsContextHaiku::drawFocusRing(const Path& path, float width, const Color& color, float zoomFactor)
 {
+    m_hasPendingDrawing = true;
     HGTRACE(("drawFocusRing(path): (--todo print values)\n"));
     if (width <= 0 || !color.isVisible())
         return;
@@ -724,6 +738,7 @@ void GraphicsContextHaiku::drawFocusRing(const Path& path, float width, const Co
 
 void GraphicsContextHaiku::drawFocusRing(const Vector<FloatRect>& rects, float width, const Color& color, float zoomFactor)
 {
+    m_hasPendingDrawing = true;
     HGTRACE(("drawFocusRing(rects): (--todo print values)\n"));
     if (width <= 0 || !color.isVisible())
         return;
@@ -749,6 +764,7 @@ void GraphicsContextHaiku::drawLinesForText(const FloatPoint& point,
     float thickness, const std::span<const FloatSegment> widths, bool printing,
     bool doubleUnderlines, WebCore::StrokeStyle style)
 {
+    m_hasPendingDrawing = true;
     HGTRACE(("drawLinesForText: (--todo print values)\n"));
     if (widths.empty() || style == WebCore::StrokeStyle::NoStroke)
         return;
@@ -785,6 +801,7 @@ void GraphicsContextHaiku::drawDotsForDocumentMarker(WebCore::FloatRect const&,
 /* Used by canvas.clearRect. Must clear the given rectangle with transparent black. */
 void GraphicsContextHaiku::clearRect(const FloatRect& rect)
 {
+    m_hasPendingDrawing = true;
     HGTRACE(("clearRect: [%f:%f] [%f:%f]\n", rect.x(), rect.y(), rect.width(), rect.height()));
     // B_OP_COPY writes alpha 255 once a transform is set (app_server then takes the AGG path),
     // which left cleared areas opaque black, e.g. the source buffer of every CSS filter.
@@ -1181,6 +1198,7 @@ void GraphicsContextHaiku::pushLayer(float opacity, CompositeOperator op, BlendM
 
 void GraphicsContextHaiku::popLayer()
 {
+    m_hasPendingDrawing = true;
     Layer layer = m_layers.takeLast();
     if (!layer.bitmap)
         return;
@@ -1201,7 +1219,8 @@ void GraphicsContextHaiku::popLayer()
         // shortcut: clips made by ClipToShape/ClipToPicture (alpha masks: rounded and clip-path
         // clips, rotated rects) are not in GetClippingRegion and are ignored here; the layer
         // content itself is still clipped by them. Apply them as a mask if that shows up on pages.
-        m_view->Sync();
+        // No Sync(): app_server answers GetClippingRegion after drawing what was sent before it, so
+        // the destination's pending drawing has landed when it returns.
         BRegion clip;
         m_view->GetClippingRegion(&clip);
         BRegion bounds(layer.deviceRect & m_targetBitmap->Bounds());

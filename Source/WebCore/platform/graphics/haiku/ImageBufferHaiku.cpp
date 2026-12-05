@@ -89,8 +89,7 @@ ImageBufferData::~ImageBufferData()
 
 WTF::RefPtr<WebCore::NativeImage> ImageBufferHaikuSurfaceBackend::copyNativeImage()
 {
-    if (m_data.m_view)
-        m_data.m_view->Sync();
+    flushContext();
 
     // This actually creates a new BBitmap and copies the data
     BitmapRef* ref = new BitmapRef(*(BBitmap*)m_data.m_image.get());
@@ -100,8 +99,8 @@ WTF::RefPtr<WebCore::NativeImage> ImageBufferHaikuSurfaceBackend::copyNativeImag
 
 WTF::RefPtr<WebCore::NativeImage> ImageBufferHaikuSurfaceBackend::createNativeImageReference()
 {
-    if (m_data.m_view)
-        m_data.m_view->Sync();
+    // The image is drawn through another BView, whose app_server thread would not wait for this one.
+    flushContext();
 
     // This just creates a new reference to the existing BBitmap
     PlatformImagePtr ref = m_data.m_image;
@@ -156,8 +155,9 @@ GraphicsContext& ImageBufferHaikuSurfaceBackend::context()
 void ImageBufferHaikuSurfaceBackend::flushContext()
 {
     // app_server draws into the bitmap asynchronously; wait for it before the bits are read
-    // (the Cairo backend does cairo_surface_flush here).
-    if (m_data.m_view)
+    // (the Cairo backend does cairo_surface_flush here). Nothing to wait for when nothing was drawn
+    // since the last wait, as between getPixelBuffer and putPixelBuffer in ShadowBlur.
+    if (m_data.m_view && m_data.m_context->takePendingDrawing())
         m_data.m_view->Sync();
 }
 
