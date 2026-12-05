@@ -27,12 +27,13 @@
 #include "wtf/RunLoop.h"
 
 #include <Application.h>
-#include <errno.h>
 #include <Handler.h>
-#include <MessageQueue.h>
-#include <MessageRunner.h>
+#include <Messenger.h>
 #include <OS.h>
+#include <algorithm>
+#include <map>
 #include <stdio.h>
+#include <wtf/Lock.h>
 
 /*
 The main idea behind this implementation of RunLoop for Haiku is to use a
@@ -45,9 +46,24 @@ the main thread, which already has a BApplication on it. So,
   BHandler to it.
 
 Either way, the RunLoop should then be ready to handle messages sent to it.
+
+Timers: each RunLoop's LoopHandler keeps its active timers in a map ordered by
+deadline. A timer thread, spawned on first use, sleeps on a semaphore until the
+earliest deadline, then posts a single 'tmrf' to the handler (a local port
+write; nothing goes through the registrar). The 'tmrf' carries no timer pointer:
+the handler fires whatever is due in the map at that point, so a stopped,
+restarted or destroyed timer can never be reached through a stale message.
+Only one 'tmrf' is in flight at a time. The map and the thread's bookkeeping
+are guarded by m_timerLock; TimerBase's own flags are RunLoop-thread only.
 */
 
 namespace WTF {
+
+// Deadline arithmetic; intervals may be huge (Seconds::infinity() clamps to INT64_MAX).
+static bigtime_t addClamped(bigtime_t time, bigtime_t interval)
+{
+    return interval > B_INFINITE_TIMEOUT - time ? B_INFINITE_TIMEOUT : time + interval;
+}
 
 class LoopHandler: public BHandler
 {
@@ -57,19 +73,160 @@ class LoopHandler: public BHandler
         {
         }
 
+        ~LoopHandler()
+        {
+            if (m_timerThread < 0)
+                return;
+            {
+                Locker locker { m_timerLock };
+                m_quitting = true;
+            }
+            release_sem(m_timerSem);
+            status_t result;
+            wait_for_thread(m_timerThread, &result);
+            delete_sem(m_timerSem);
+        }
+
         void MessageReceived(BMessage* message) override
         {
             if (message->what == 'loop') {
                 RunLoop::currentSingleton().performWork();
             } else if (message->what == 'tmrf') {
-                RunLoop::TimerBase* timer
-                    = (RunLoop::TimerBase*)message->GetPointer("timer");
-                timer->timerFired();
+                fireDueTimers();
             } else {
                 message->PrintToStream();
                 BHandler::MessageReceived(message);
             }
         }
+
+        // Called on the RunLoop thread once the handler is attached to its looper.
+        void setTimerTarget()
+        {
+            Locker locker { m_timerLock };
+            m_timerTarget = BMessenger(this);
+            wakeTimerThreadIfNeeded();
+        }
+
+        void schedule(RunLoop::TimerBase& timer, bigtime_t fireTime)
+        {
+            Locker locker { m_timerLock };
+            if (timer.m_isActive)
+                m_timers.erase({ timer.m_fireTime, timer.m_sequence });
+            timer.m_fireTime = fireTime;
+            timer.m_sequence = m_nextSequence++;
+            timer.m_isActive = true;
+            m_timers.emplace(std::make_pair(fireTime, timer.m_sequence), &timer);
+            wakeTimerThreadIfNeeded();
+        }
+
+        void unschedule(RunLoop::TimerBase& timer)
+        {
+            Locker locker { m_timerLock };
+            if (timer.m_isActive)
+                m_timers.erase({ timer.m_fireTime, timer.m_sequence });
+            timer.m_isActive = false;
+            // No wake-up: the thread may wake at the old deadline and find nothing due.
+        }
+
+    private:
+        using TimerKey = std::pair<bigtime_t, uint64_t>; // deadline, then start order
+
+        void fireDueTimers()
+        {
+            {
+                Locker locker { m_timerLock };
+                m_firePosted = false;
+                m_waitingUntil = B_INFINITE_TIMEOUT; // the thread sleeps until signalled
+            }
+
+            // Look each timer up again after every callback: a callback may stop,
+            // restart or destroy any timer.
+            bigtime_t now = system_time();
+            for (;;) {
+                RunLoop::TimerBase* timer;
+                {
+                    Locker locker { m_timerLock };
+                    if (m_timers.empty() || m_timers.begin()->first.first > now)
+                        break;
+                    timer = m_timers.begin()->second;
+                    m_timers.erase(m_timers.begin());
+                    if (timer->m_isRepeating) {
+                        bigtime_t next = addClamped(timer->m_fireTime, timer->m_interval);
+                        // Fell behind (or zero interval): resume the period from now, no burst.
+                        if (next <= now)
+                            next = addClamped(now, std::max<bigtime_t>(timer->m_interval, 1));
+                        timer->m_fireTime = next;
+                        timer->m_sequence = m_nextSequence++;
+                        m_timers.emplace(std::make_pair(next, timer->m_sequence), timer);
+                    } else
+                        timer->m_isActive = false;
+                }
+                timer->fired();
+            }
+
+            Locker locker { m_timerLock };
+            wakeTimerThreadIfNeeded();
+        }
+
+        void wakeTimerThreadIfNeeded() WTF_REQUIRES_LOCK(m_timerLock)
+        {
+            if (m_timers.empty() || m_timers.begin()->first.first >= m_waitingUntil)
+                return;
+            if (m_timerThread < 0) {
+                m_timerSem = create_sem(0, "RunLoop timers");
+                m_timerThread = spawn_thread(timerThreadEntry, "RunLoop timers",
+                    B_URGENT_DISPLAY_PRIORITY, this);
+                RELEASE_ASSERT(m_timerSem >= 0 && m_timerThread >= 0);
+                resume_thread(m_timerThread);
+            }
+            m_waitingUntil = m_timers.begin()->first.first;
+            release_sem_etc(m_timerSem, 1, B_DO_NOT_RESCHEDULE);
+        }
+
+        static status_t timerThreadEntry(void* handler)
+        {
+            static_cast<LoopHandler*>(handler)->timerThreadLoop();
+            return B_OK;
+        }
+
+        void timerThreadLoop()
+        {
+            m_timerLock.lock();
+            while (!m_quitting) {
+                bigtime_t deadline = B_INFINITE_TIMEOUT;
+                // Without a target yet (RunLoop::run() not reached) wait for setTimerTarget().
+                if (!m_firePosted && !m_timers.empty() && m_timerTarget.IsValid())
+                    deadline = m_timers.begin()->first.first;
+
+                if (deadline <= system_time()) {
+                    m_firePosted = true;
+                    m_waitingUntil = 0; // fireDueTimers() takes over the waking
+                    BMessenger target = m_timerTarget;
+                    m_timerLock.unlock();
+                    // Fails harmlessly once the looper is gone (RunLoop::stop()).
+                    target.SendMessage('tmrf');
+                    m_timerLock.lock();
+                    continue;
+                }
+
+                if (!m_firePosted)
+                    m_waitingUntil = deadline;
+                m_timerLock.unlock();
+                acquire_sem_etc(m_timerSem, 1, B_ABSOLUTE_TIMEOUT, deadline);
+                m_timerLock.lock();
+            }
+            m_timerLock.unlock();
+        }
+
+        Lock m_timerLock;
+        std::map<TimerKey, RunLoop::TimerBase*> m_timers WTF_GUARDED_BY_LOCK(m_timerLock);
+        uint64_t m_nextSequence WTF_GUARDED_BY_LOCK(m_timerLock) { 0 };
+        BMessenger m_timerTarget WTF_GUARDED_BY_LOCK(m_timerLock);
+        bigtime_t m_waitingUntil WTF_GUARDED_BY_LOCK(m_timerLock) { B_INFINITE_TIMEOUT };
+        bool m_firePosted WTF_GUARDED_BY_LOCK(m_timerLock) { false };
+        bool m_quitting WTF_GUARDED_BY_LOCK(m_timerLock) { false };
+        sem_id m_timerSem { -1 };
+        thread_id m_timerThread { -1 };
 };
 
 
@@ -120,6 +277,7 @@ void RunLoop::run()
     looper->LockLooper();
     looper->AddHandler(currentSingleton().m_handler);
     looper->UnlockLooper();
+    static_cast<LoopHandler*>(currentSingleton().m_handler)->setTimerTarget();
 
     // There might already be messages available to process, so lets address
     // those if there are any.
@@ -162,10 +320,10 @@ void RunLoop::wakeUp()
         m_handler->Looper()->PostMessage('loop', m_handler);
 }
 
-RunLoop::TimerBase::TimerBase(WTF::Ref<RunLoop>&& runLoop, WTF::ASCIILiteral)
+RunLoop::TimerBase::TimerBase(WTF::Ref<RunLoop>&& runLoop, WTF::ASCIILiteral description)
     : m_runLoop(runLoop)
+    , m_description(description)
 {
-    m_messageRunner = nullptr;
 }
 
 RunLoop::TimerBase::~TimerBase()
@@ -174,65 +332,25 @@ RunLoop::TimerBase::~TimerBase()
     stop();
 }
 
-void RunLoop::TimerBase::timerFired()
-{
-    // was timer stopped?
-    if (m_messageRunner == nullptr)
-        return;
-
-    // do we need to stop it?
-    bigtime_t interval = 0;
-    int32 count = 0;
-
-    m_messageRunner->GetInfo(&interval, &count);
-    if (count == 1)
-        stop();
-
-    fired();
-}
-
 void RunLoop::TimerBase::start(Seconds nextFireInterval, bool repeat)
 {
-    if (m_messageRunner) {
-        delete m_messageRunner;
-        m_messageRunner = nullptr;
-    }
-
-    BMessage* message = new BMessage('tmrf');
-    message->AddPointer("timer", this);
-
-    m_messageRunner = new BMessageRunner(m_runLoop->m_handler,
-        message, nextFireInterval.microseconds(), repeat ? -1 : 1);
+    assertIsCurrent(m_runLoop.get());
+    bigtime_t interval = std::max<bigtime_t>(nextFireInterval.microsecondsAs<bigtime_t>(), 0);
+    m_interval = interval;
+    m_isRepeating = repeat;
+    static_cast<LoopHandler*>(m_runLoop->m_handler)->schedule(*this, addClamped(system_time(), interval));
 }
 
 bool RunLoop::TimerBase::isActive() const
 {
-    return m_messageRunner != NULL && m_messageRunner->GetInfo(NULL, NULL) == B_OK;
+    return m_isActive;
 }
 
 void RunLoop::TimerBase::stop()
 {
     assertIsCurrent(m_runLoop.get());
-
-    delete m_messageRunner;
-    m_messageRunner = nullptr;
-
-    // Cancel any 'tmrf' message already queued for this timer
-    BLooper* looper = m_runLoop->m_handler->Looper();
-    if (!looper)
-        return;
-
-    BMessageQueue* queue = looper->MessageQueue();
-    queue->Lock();
-    int32 index = 0;
-    while (BMessage* message = queue->FindMessage('tmrf', index)) {
-        if ((RunLoop::TimerBase*)message->GetPointer("timer") == this) {
-            queue->RemoveMessage(message);
-            break;
-        }
-        index++;
-    }
-    queue->Unlock();
+    if (m_isActive)
+        static_cast<LoopHandler*>(m_runLoop->m_handler)->unschedule(*this);
 }
 
 RunLoop::CycleResult RunLoop::cycle(RunLoopMode)
@@ -247,7 +365,8 @@ RunLoop::CycleResult RunLoop::cycle(RunLoopMode)
 
 Seconds RunLoop::TimerBase::secondsUntilFire() const
 {
-    // FIXME implement
-    return 0_s;
+    if (!m_isActive)
+        return 0_s;
+    return Seconds::fromMicroseconds(std::max<bigtime_t>(m_fireTime - system_time(), 0));
 }
 }
