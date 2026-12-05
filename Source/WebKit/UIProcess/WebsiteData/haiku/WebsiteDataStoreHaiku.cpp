@@ -28,8 +28,31 @@
 #include "WebsiteDataStoreParameters.h"
 
 #include <WebCore/NotImplemented.h>
+#include <FindDirectory.h>
+#include <Path.h>
+#include <image.h>
+#include <wtf/NeverDestroyed.h>
 
 namespace WebKit {
+
+// ~/config/settings/<app> or ~/config/cache/<app>, named after the running
+// executable, for data stores created without base directories.
+static String applicationDirectory(directory_which which)
+{
+    BPath path;
+    if (find_directory(which, &path) != B_OK)
+        return { };
+
+    image_info info;
+    int32 cookie = 0;
+    while (get_next_image_info(B_CURRENT_TEAM, &cookie, &info) == B_OK) {
+        if (info.type == B_APP_IMAGE) {
+            path.Append(BPath(info.name).Leaf());
+            break;
+        }
+    }
+    return String::fromUTF8(path.Path());
+}
 
 void WebsiteDataStore::platformInitialize()
 {
@@ -50,7 +73,8 @@ String WebsiteDataStore::cacheDirectoryFileSystemRepresentation(const String& di
 {
     if (!baseCacheDirectory.isNull())
         return FileSystem::pathByAppendingComponent(baseCacheDirectory, directoryName);
-    return FileSystem::pathByAppendingComponent("/app0"_s, directoryName);
+    static NeverDestroyed<String> cacheDirectory = applicationDirectory(B_USER_CACHE_DIRECTORY);
+    return FileSystem::pathByAppendingComponent(cacheDirectory.get(), directoryName);
 }
 
 String WebsiteDataStore::websiteDataDirectoryFileSystemRepresentation(const String& directoryName,
@@ -58,7 +82,14 @@ String WebsiteDataStore::websiteDataDirectoryFileSystemRepresentation(const Stri
 {
     if (!baseDataDirectory.isNull())
         return FileSystem::pathByAppendingComponent(baseDataDirectory, directoryName);
-    return FileSystem::pathByAppendingComponent("/app0"_s, directoryName);
+    static NeverDestroyed<String> dataDirectory = applicationDirectory(B_USER_SETTINGS_DIRECTORY);
+    return FileSystem::pathByAppendingComponent(dataDirectory.get(), directoryName);
+}
+
+// The curl default is cookie.jar.db in the current directory.
+String WebsiteDataStore::defaultCookieStorageFile(const String& baseDataDirectory)
+{
+    return websiteDataDirectoryFileSystemRepresentation("cookie.jar.db"_s, baseDataDirectory);
 }
 
 UnifiedOriginStorageLevel WebsiteDataStore::defaultUnifiedOriginStorageLevel()

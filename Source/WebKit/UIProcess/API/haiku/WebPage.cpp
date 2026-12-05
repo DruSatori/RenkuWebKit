@@ -44,7 +44,6 @@
 #include "WebViewConstants.h"
 #include "WebsiteDataStore.h"
 #include "WebsiteDataStoreConfiguration.h"
-#include <wtf/FileSystem.h>
 #include <wtf/MainThread.h>
 #include <wtf/NeverDestroyed.h>
 #include <wtf/RefPtr.h>
@@ -122,9 +121,6 @@ void BWebPage::_SetPersistentStoragePath(const BString& path)
     String base = String::fromUTF8(path.String());
     Ref<WebsiteDataStoreConfiguration> configuration
         = WebsiteDataStoreConfiguration::createWithBaseDirectories(base, base);
-    // Only Cocoa derives a cookie file from the base directory. Same name as
-    // the curl default (cookie.jar.db), so existing cookie stores carry over.
-    configuration->setCookieStorageFile(FileSystem::pathByAppendingComponent(base, "cookie.jar.db"_s));
     dataStore = WebsiteDataStore::create(WTF::move(configuration), PAL::SessionID::generatePersistentSessionID());
 }
 
