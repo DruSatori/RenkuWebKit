@@ -141,6 +141,17 @@ private:
     bool m_isWaitingForDidUpdate { false };
     bool m_scheduledWhileWaitingForDidUpdate { false };
 
+#if PLATFORM(HAIKU)
+    // The update bitmap and its context, kept across frames: making them costs a shared memory file,
+    // an app_server bitmap with an offscreen window, and deleting them as much again. The bitmap only
+    // grows, so the strips of a scroll fit.
+    RefPtr<WebCore::ShareableBitmap> m_updateBitmap;
+    std::unique_ptr<WebCore::GraphicsContext> m_updateContext;
+    // Sent to the UI process, which may still read it: true until the next DisplayDidRefresh, which
+    // the UI process sends after it is done with the updates before it (it handles them in order).
+    bool m_updateBitmapInFlight { false };
+#endif
+
     bool m_alwaysUseCompositing { false };
     bool m_supportsAsyncScrolling { true };
     bool m_shouldSendEnterAcceleratedCompositingMode { false };
