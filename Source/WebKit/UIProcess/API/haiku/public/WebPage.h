@@ -121,7 +121,6 @@ private:
 	friend class BWebView;
 	friend class UIClientHaiku;
 	friend class BWebSettings;
-	friend class BWebCookieStore;
 
 	// The process pool, preferences and data store shared by all views
 	// (BApplication thread only).
