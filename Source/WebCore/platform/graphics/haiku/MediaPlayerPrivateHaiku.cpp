@@ -31,6 +31,7 @@
 #include "wtf/NeverDestroyed.h"
 #include <wtf/URL.h>
 
+#include <support/Autolock.h>
 #include <support/Locker.h>
 #include <Bitmap.h>
 #include <DataIO.h>
@@ -340,7 +341,10 @@ WTF::MediaTime MediaPlayerPrivate::currentTime() const
 
 Ref<MediaTimePromise> MediaPlayerPrivate::seekToTarget(const SeekTarget& time)
 {
-    m_mediaLock.Lock();
+    BAutolock locker(m_mediaLock);
+    if (!locker.IsLocked())
+        return MediaTimePromise::createAndReject(PlatformMediaError::Cancelled);
+
     bigtime_t newTime = (bigtime_t)(time.time.toDouble() * 1000000);
     if (m_videoTrack)
         m_videoTrack->SeekToTime(&newTime);
@@ -359,7 +363,7 @@ Ref<MediaTimePromise> MediaPlayerPrivate::seekToTarget(const SeekTarget& time)
         }
     }
     m_player.timeChanged();
-    m_mediaLock.Unlock();
+    return MediaTimePromise::createAndResolve(MediaTime::createWithDouble(m_currentTime));
 }
 
 
