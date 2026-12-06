@@ -194,15 +194,19 @@ void NavigationClient::decidePolicyForNavigationAction(WebPageProxy&, Ref<API::N
 
 void NavigationClient::decidePolicyForNavigationResponse(WebPageProxy&, Ref<API::NavigationResponse>&& navigationResponse, Ref<WebFramePolicyListenerProxy>&& listener)
 {
-    if (navigationResponse->response().isAttachment()) {
-        listener->download();
+    if (!navigationResponse->response().isAttachment() && navigationResponse->canShowMIMEType()) {
+        listener->use();
         return;
     }
 
-    if (navigationResponse->canShowMIMEType())
-        listener->use();
-    else
+    // Only a main-frame navigation becomes a download: a hidden ad or
+    // tracker frame's response is dropped, as in Safari and WebKitGTK. A
+    // local file is never copied to the downloads folder (WebKitLegacy
+    // did the same); a missing one arrives as application/octet-stream.
+    if (navigationResponse->frame().isMainFrame() && !navigationResponse->response().url().protocolIsFile())
         listener->download();
+    else
+        listener->ignore();
 }
 
 void NavigationClient::navigationActionDidBecomeDownload(WebPageProxy&, API::NavigationAction&, DownloadProxy& download)
