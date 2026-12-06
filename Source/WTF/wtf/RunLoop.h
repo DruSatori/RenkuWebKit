@@ -57,7 +57,6 @@
 #if USE(HAIKU_EVENT_LOOP)
 #include <Handler.h>
 
-class BMessageRunner;
 class BLooper;
 #endif
 
@@ -212,8 +211,13 @@ public:
         bool m_isRepeating { false };
         Seconds m_interval { 0 };
 #elif USE(HAIKU_EVENT_LOOP)
-        BMessageRunner* m_messageRunner;
-        void timerFired();
+        // Written only on the RunLoop thread. m_fireTime and m_sequence mirror
+        // this timer's key in LoopHandler's deadline map (see RunLoopHaiku.cpp).
+        bigtime_t m_fireTime { 0 };
+        uint64_t m_sequence { 0 };
+        bigtime_t m_interval { 0 };
+        bool m_isRepeating { false };
+        bool m_isActive { false };
         friend class LoopHandler;
 #elif USE(GENERIC_EVENT_LOOP)
         bool isActiveWithLock() const WTF_REQUIRES_LOCK(m_runLoop->m_loopLock);
