@@ -35,7 +35,7 @@ class BView;
 
 namespace WebCore {
 
-class GraphicsContext;
+class GraphicsContextHaiku;
 class IntSize;
 
 class ImageBufferData {
@@ -44,7 +44,7 @@ public:
     ~ImageBufferData();
 
     BView* m_view;
-    GraphicsContext* m_context;
+    GraphicsContextHaiku* m_context;
 
     PlatformImagePtr m_image;
 };

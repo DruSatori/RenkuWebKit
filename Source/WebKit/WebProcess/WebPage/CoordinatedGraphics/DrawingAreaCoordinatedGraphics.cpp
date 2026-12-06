@@ -51,6 +51,7 @@
 #include "LayerTreeHostPlayStation.h"
 #elif PLATFORM(HAIKU)
 #include "LayerTreeHostHaiku.h"
+#include <View.h>
 #endif
 
 #if USE(GLIB_EVENT_LOOP)
@@ -385,6 +386,9 @@ void DrawingAreaCoordinatedGraphics::displayDidRefresh(MonotonicTime)
         return;
 
     m_isWaitingForDidUpdate = false;
+#if PLATFORM(HAIKU)
+    m_updateBitmapInFlight = false;
+#endif
 
     if (!m_scheduledWhileWaitingForDidUpdate)
         return;
@@ -648,7 +652,21 @@ void DrawingAreaCoordinatedGraphics::display(UpdateInfo& updateInfo)
     IntSize bitmapSize = bounds.size();
     float deviceScaleFactor = webPage->corePage()->deviceScaleFactor();
     bitmapSize.scale(deviceScaleFactor);
+#if PLATFORM(HAIKU)
+    RefPtr<ShareableBitmap> bitmap;
+    if (m_updateBitmapInFlight)
+        bitmap = ShareableBitmap::create({ bitmapSize }); // the UI process may still be reading the kept one
+    else {
+        if (!m_updateBitmap || m_updateBitmap->size().width() < bitmapSize.width() || m_updateBitmap->size().height() < bitmapSize.height()) {
+            IntSize size = m_updateBitmap ? bitmapSize.expandedTo(m_updateBitmap->size()) : bitmapSize;
+            m_updateContext = nullptr;
+            m_updateBitmap = ShareableBitmap::create({ size });
+        }
+        bitmap = m_updateBitmap;
+    }
+#else
     auto bitmap = ShareableBitmap::create({ bitmapSize });
+#endif
     if (!bitmap)
         return;
 
@@ -670,19 +688,51 @@ void DrawingAreaCoordinatedGraphics::display(UpdateInfo& updateInfo)
     m_scrollRect = IntRect();
     m_scrollOffset = IntSize();
 
+#if PLATFORM(HAIKU)
+    std::unique_ptr<GraphicsContext> ownedContext;
+    GraphicsContext* graphicsContext = nullptr;
+    if (bitmap == m_updateBitmap) {
+        if (!m_updateContext)
+            m_updateContext = bitmap->createGraphicsContext();
+        graphicsContext = m_updateContext.get();
+        m_updateBitmapInFlight = true;
+    } else {
+        ownedContext = bitmap->createGraphicsContext();
+        graphicsContext = ownedContext.get();
+    }
+    if (graphicsContext) {
+        graphicsContext->save(); // the context is used again next frame
+        graphicsContext->applyDeviceScaleFactor(deviceScaleFactor);
+        graphicsContext->translate(-bounds.x(), -bounds.y());
+    }
+#else
     auto graphicsContext = bitmap->createGraphicsContext();
     if (graphicsContext) {
         graphicsContext->applyDeviceScaleFactor(deviceScaleFactor);
         graphicsContext->translate(-bounds.x(), -bounds.y());
     }
+#endif
 
     updateInfo.updateRectBounds = bounds;
 
     for (const auto& rect : rects) {
-        if (graphicsContext)
+        if (graphicsContext) {
+#if PLATFORM(HAIKU)
+            graphicsContext->clearRect(rect); // a reused bitmap holds the last frame, a new one is transparent
+#endif
             webPage->drawRect(*graphicsContext, rect);
+        }
         updateInfo.updateRects.append(rect);
     }
+
+#if PLATFORM(HAIKU)
+    if (graphicsContext) {
+        graphicsContext->restore();
+        // app_server draws asynchronously; the UI process reads the bitmap as soon as it gets it.
+        // (Deleting a context's bitmap used to wait as a side effect.)
+        graphicsContext->platformContext()->Sync();
+    }
+#endif
 
     webPage->didUpdateRendering();
 

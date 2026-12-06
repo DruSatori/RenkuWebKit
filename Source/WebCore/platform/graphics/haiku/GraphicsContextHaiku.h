@@ -31,12 +31,14 @@
 
 #if USE(HAIKU)
 
+#include "AffineTransform.h"
 #include "GraphicsContext.h"
 
 #include <Bitmap.h>
 #include <View.h>
 
 #include <memory>
+#include <optional>
 
 #include <span>
 #include <stack>
@@ -58,11 +60,20 @@ public:
     // the parent bitmap alive. Then we wouldn't need to accept the bitmap
     // parameter. However, it seems like we would have to write a wrapper class
     // for BView along with making BitmapRef accept and use the wrapper class.
-    GraphicsContextHaiku(BView* view, RefPtr<BitmapRef> bitmap = nullptr);
+    //
+    // freshView says the view's state is the one a new BView starts with, or a single PushState on
+    // top of it: no transform and no clipping region but its bounds. That saves reading them from
+    // app_server.
+    GraphicsContextHaiku(BView* view, RefPtr<BitmapRef> bitmap = nullptr, bool freshView = false);
     ~GraphicsContextHaiku();
 
     bool hasPlatformContext() const { return m_view != nullptr; }
-    PlatformGraphicsContext* platformContext() const { return m_view; }
+    // Callers may draw into the view directly.
+    PlatformGraphicsContext* platformContext() const { m_hasPendingDrawing = true; return m_view; }
+
+    // Whether drawing may have been sent to app_server since the last call, which then has to land
+    // (BView::Sync) before the target bitmap's pixels are read or written.
+    bool takePendingDrawing() { return std::exchange(m_hasPendingDrawing, false); }
 
     void didUpdateState(GraphicsContextState&) override;
     void drawRect(const FloatRect&, float borderThickness = 1) override;
@@ -116,6 +127,24 @@ public:
     BView* m_view;
     BView* m_painter;
 
+    // WebCore-side copy of BView state that otherwise costs an app_server round trip to read (after a
+    // PushState/PopState every BView getter asks app_server). Kept in step by every call that changes it.
+    struct CachedState {
+        AffineTransform base; // composite transform of the BView states below the current one, in view pixels
+        AffineTransform local; // the current BView state's own transform
+        mutable std::optional<BRect> clip; // frame of the view's clipping region (GetClippingRegion), read once when unknown
+        std::optional<rgb_color> highColor; // last set through setHighColor, unknown until then
+    };
+    AffineTransform viewTransform() const { return m_cached.base * m_cached.local; }
+    void setLocalTransform(const AffineTransform&);
+    BRect clipFrame() const;
+    void setHighColor(rgb_color);
+    rgb_color highColor() const;
+    void fillRectWithColor(const FloatRect&, const Color&);
+    CachedState m_cached;
+    Vector<CachedState> m_cachedStack; // one per save()
+    BPoint m_deviceOrigin; // where the current view's pixel (0, 0) is in the context's device space (layers)
+
     // Transparency layers are drawn by WebKit, not app_server: app_server's BeginLayer records a
     // BPicture, which cannot apply blend modes, drops SetBlendingMode, and leaks popped clips (see
     // pushLayer). Each layer is an offscreen BBitmap whose BView temporarily replaces m_view.
@@ -128,10 +157,14 @@ public:
         CompositeOperator op;
         BlendMode blendMode;
         bool drawScope; // a single draw call with a software blend mode, see SoftwareBlendScope
+        CachedState parentCached;
+        BPoint parentDeviceOrigin;
     };
     void pushLayer(float opacity, CompositeOperator, BlendMode, bool drawScope, const BRect* deviceBoundsHint = nullptr);
     void popLayer();
     Vector<Layer> m_layers;
+
+    mutable bool m_hasPendingDrawing { true };
     BBitmap* m_targetBitmap; // the bitmap m_view draws into, when known (needed to read pixels back)
     BBitmap* m_fillBitmap;
     pattern m_strokeStyle;

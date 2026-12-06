@@ -90,7 +90,7 @@ void BackingStore::incorporateUpdate(UpdateInfo&& updateInfo)
 #if ASSERT_ENABLED
     IntSize updateSize = updateInfo.updateRectBounds.size();
     updateSize.scale(m_deviceScaleFactor);
-    ASSERT(bitmapData->size() == updateSize);
+    ASSERT(IntRect({ }, bitmapData->size()).contains(IntRect({ }, updateSize))); // the web process reuses a larger bitmap
 #endif
 
     scroll(updateInfo.scrollRect, updateInfo.scrollOffset);

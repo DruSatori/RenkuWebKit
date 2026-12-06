@@ -39,6 +39,8 @@
 #include <wtf/text/Base64.h>
 #include <wtf/text/CString.h>
 #include <wtf/FastMalloc.h>
+#include <wtf/MainThread.h>
+#include <wtf/NeverDestroyed.h>
 #include <BitmapStream.h>
 #include <Picture.h>
 #include <String.h>
@@ -49,21 +51,48 @@
 namespace WebCore {
 
 
+// A bitmap that accepts views costs app_server several round trips to create (about 250 us for
+// 400x300) and to delete, and ShadowBlur makes a buffer of the same size on every paint, so the
+// bitmaps of dead buffers are kept for the next buffer of their size (main thread only: they stay
+// locked by the thread that created them).
+static constexpr size_t bufferPoolSize = 4;
+static constexpr size_t bufferPoolMaxBytes = 4 * 1024 * 1024; // per bitmap
+static Vector<PlatformImagePtr>& bufferPool()
+{
+    static NeverDestroyed<Vector<PlatformImagePtr>> pool;
+    return pool;
+}
+
 ImageBufferData::ImageBufferData(const IntSize& size)
     : m_view(NULL)
     , m_context(NULL)
-    , m_image(adoptRef(new BitmapRef(BRect(0, 0, size.width() - 1, size.height() - 1), B_RGBA32, true)))
 {
-    // Always keep the bitmap locked, we are the only client.
-    m_image->Lock();
-    if(size.isEmpty())
-        return;
+    BRect bounds(0, 0, size.width() - 1, size.height() - 1);
+    if (!size.isEmpty() && isMainThread()) {
+        auto& pool = bufferPool();
+        for (size_t i = 0; i < pool.size(); ++i) {
+            if (pool[i]->Bounds() == bounds) {
+                m_image = pool[i];
+                pool.removeAt(i);
+                break;
+            }
+        }
+    }
 
-    if (!m_image->IsLocked() || !m_image->IsValid())
-        return;
+    if (!m_image) {
+        m_image = adoptRef(new BitmapRef(bounds, B_RGBA32, true));
+        // Always keep the bitmap locked, we are the only client.
+        m_image->Lock();
+        if(size.isEmpty())
+            return;
 
-    m_view = new BView(m_image->Bounds(), "WebKit ImageBufferData", 0, 0);
-    m_image->AddChild(m_view);
+        if (!m_image->IsLocked() || !m_image->IsValid())
+            return;
+
+        m_image->AddChild(new BView(m_image->Bounds(), "WebKit ImageBufferData", 0, 0));
+    }
+    m_view = m_image->ChildAt(0);
+    m_view->PushState(); // popped when the bitmap goes back to the pool, so a reused view starts clean
 
     // Fill with completely transparent color.
     memset(m_image->Bits(), 0, m_image->BitsLength());
@@ -74,23 +103,34 @@ ImageBufferData::ImageBufferData(const IntSize& size)
     m_view->SetLineMode(B_BUTT_CAP, B_MITER_JOIN, 10);
     m_view->SetDrawingMode(B_OP_ALPHA);
     m_view->SetBlendingMode(B_PIXEL_ALPHA, B_ALPHA_COMPOSITE);
-    m_context = new GraphicsContextHaiku(m_view, m_image);
+    m_context = new GraphicsContextHaiku(m_view, m_image, true);
 }
 
 
 ImageBufferData::~ImageBufferData()
 {
-    m_view = nullptr;
-        // m_bitmap owns m_view and deletes it when going out of this destructor.
-    m_image = nullptr;
+    // Reusable unless a NativeImage still refers to the bitmap or the context left states pushed.
+    bool reuse = m_context && isMainThread() && !m_context->stackSize() && m_context->m_layers.isEmpty();
+    if (reuse && m_context->takePendingDrawing())
+        m_view->Sync(); // the next buffer clears the bits itself
     delete m_context;
+    m_context = nullptr;
+    if (reuse && m_image->hasOneRef() && m_image->BitsLength() <= bufferPoolMaxBytes) {
+        m_view->PopState();
+        auto& pool = bufferPool();
+        if (pool.size() == bufferPoolSize)
+            pool.removeAt(0);
+        pool.append(WTF::move(m_image));
+    }
+    m_view = nullptr;
+        // m_image owns m_view and deletes it with itself.
+    m_image = nullptr;
 }
 
 
 WTF::RefPtr<WebCore::NativeImage> ImageBufferHaikuSurfaceBackend::copyNativeImage()
 {
-    if (m_data.m_view)
-        m_data.m_view->Sync();
+    flushContext();
 
     // This actually creates a new BBitmap and copies the data
     BitmapRef* ref = new BitmapRef(*(BBitmap*)m_data.m_image.get());
@@ -100,8 +140,8 @@ WTF::RefPtr<WebCore::NativeImage> ImageBufferHaikuSurfaceBackend::copyNativeImag
 
 WTF::RefPtr<WebCore::NativeImage> ImageBufferHaikuSurfaceBackend::createNativeImageReference()
 {
-    if (m_data.m_view)
-        m_data.m_view->Sync();
+    // The image is drawn through another BView, whose app_server thread would not wait for this one.
+    flushContext();
 
     // This just creates a new reference to the existing BBitmap
     PlatformImagePtr ref = m_data.m_image;
@@ -156,8 +196,9 @@ GraphicsContext& ImageBufferHaikuSurfaceBackend::context()
 void ImageBufferHaikuSurfaceBackend::flushContext()
 {
     // app_server draws into the bitmap asynchronously; wait for it before the bits are read
-    // (the Cairo backend does cairo_surface_flush here).
-    if (m_data.m_view)
+    // (the Cairo backend does cairo_surface_flush here). Nothing to wait for when nothing was drawn
+    // since the last wait, as between getPixelBuffer and putPixelBuffer in ShadowBlur.
+    if (m_data.m_view && m_data.m_context->takePendingDrawing())
         m_data.m_view->Sync();
 }
 
