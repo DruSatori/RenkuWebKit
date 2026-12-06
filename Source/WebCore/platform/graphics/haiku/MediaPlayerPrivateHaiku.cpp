@@ -22,14 +22,20 @@
 
 #if ENABLE(VIDEO)
 
+#include "AV1Utilities.h"
 #include "GraphicsContext.h"
+#include "HEVCUtilities.h"
 #include "NotImplemented.h"
+#include "VP9Utilities.h"
 #include "wtf/text/CString.h"
 #include "wtf/NeverDestroyed.h"
+#include <wtf/URL.h>
 
+#include <support/Autolock.h>
 #include <support/Locker.h>
 #include <Bitmap.h>
 #include <DataIO.h>
+#include <Entry.h>
 #include <HttpRequest.h>
 #include <MediaDefs.h>
 #include <MediaFile.h>
@@ -335,7 +341,10 @@ WTF::MediaTime MediaPlayerPrivate::currentTime() const
 
 Ref<MediaTimePromise> MediaPlayerPrivate::seekToTarget(const SeekTarget& time)
 {
-    m_mediaLock.Lock();
+    BAutolock locker(m_mediaLock);
+    if (!locker.IsLocked())
+        return MediaTimePromise::createAndReject(PlatformMediaError::Cancelled);
+
     bigtime_t newTime = (bigtime_t)(time.time.toDouble() * 1000000);
     if (m_videoTrack)
         m_videoTrack->SeekToTime(&newTime);
@@ -354,7 +363,7 @@ Ref<MediaTimePromise> MediaPlayerPrivate::seekToTarget(const SeekTarget& time)
         }
     }
     m_player.timeChanged();
-    m_mediaLock.Unlock();
+    return MediaTimePromise::createAndResolve(MediaTime::createWithDouble(m_currentTime));
 }
 
 
@@ -413,11 +422,21 @@ void MediaPlayerPrivate::IdentifyTracks(const String& url)
     // TODO something here is blocking inside the Media Kit. We should rework
     // things so that this is run in a separate thread (Media Thread?). This
     // would avoid the annoying freeze whenever a media is being loaded.
+    URL mediaURL { url };
+    if (mediaURL.protocolIsFile()) {
+        // Open local files directly: BMediaFile(BUrl) streams them through http_streamer's BAdapterIO,
+        // where a read across the end of the data waits out a 10 s timeout and fails, so an MP4 with
+        // its moov atom at the end needed ~40 s to fail with "moov atom not found".
+        entry_ref ref;
+        get_ref_for_path(mediaURL.fileSystemPath().utf8().data(), &ref);
+        m_mediaFile = new BMediaFile(&ref);
+    } else {
 #if B_HAIKU_VERSION <= B_HAIKU_VERSION_1_BETA_5
-    m_mediaFile = new BMediaFile(BUrl(url.utf8().data()));
+        m_mediaFile = new BMediaFile(BUrl(url.utf8().data()));
 #else
-    m_mediaFile = new BMediaFile(BUrl(url.utf8().data(), false));
+        m_mediaFile = new BMediaFile(BUrl(url.utf8().data(), false));
 #endif
+    }
 
     if (m_mediaFile->InitCheck() == B_OK) {
         for (int i = m_mediaFile->CountTracks() - 1; i >= 0; i--)
@@ -494,17 +513,60 @@ void MediaPlayerPrivate::getSupportedTypes(HashSet<String>& types)
     types = mimeTypeCache();
 }
 
+/**
+ * @brief Whether the Media Kit can decode one RFC 6381 codec string (e.g. "avc1.4d401e", "vp09.00.10.08").
+ *
+ * shortcut: a fixed list verified to decode through the ffmpeg media plugin (libavcodec 60 + dav1d) on
+ * RenkuOS, not a live query: the plugin registers its decoders only as {B_MISC_FORMAT_FAMILY, 'ffmp',
+ * AVCodecID}, whose numbering differs between ffmpeg majors, and lists hwaccel-only decoders too.
+ * Re-verify when the ffmpeg package changes major version.
+ */
+static bool canDecodeCodec(StringView codec)
+{
+    if (codec.startsWith("avc1."_s))
+        return !!parseAVCCodecParameters(codec);
+    if (codec.startsWith("hev1."_s) || codec.startsWith("hvc1."_s))
+        return !!parseHEVCCodecParameters(codec);
+    if (codec.startsWith("av01."_s)) {
+        auto av1 = parseAV1CodecParameters(codec);
+        return av1 && av1->bitDepth <= 10; // 12-bit was not verified
+    }
+    if (codec.startsWith("vp"_s)) {
+        // "vp8", "vp9", "vp8.0", "vp9.0", "vp08.*", "vp09.*"
+        auto vp = parseVPCodecParameters(codec);
+        return vp && vp->bitDepth <= 10; // 12-bit was not verified
+    }
+
+    static constexpr ASCIILiteral audioCodecs[] = {
+        "mp4a.40.2"_s, "mp4a.40.5"_s, "mp4a.40.29"_s, // AAC LC, HE-AAC, HE-AAC v2
+        "mp4a.69"_s, "mp4a.6b"_s, "mp3"_s,
+        "opus"_s, "vorbis"_s, "flac"_s,
+    };
+    for (auto audioCodec : audioCodecs) {
+        if (equalIgnoringASCIICase(codec, audioCodec))
+            return true;
+    }
+    return false;
+}
+
 MediaPlayer::SupportsType MediaPlayerPrivate::supportsType(const MediaEngineSupportParameters& parameters)
 {
     if (parameters.type.isEmpty())
         return MediaPlayer::SupportsType::IsNotSupported;
 
-    // spec says we should not return "probably" if the codecs string is empty
-    if (mimeTypeCache().contains(parameters.type.containerType())) {
-        return parameters.type.codecs().isEmpty() ? MediaPlayer::SupportsType::MayBeSupported : MediaPlayer::SupportsType::IsSupported;
-    }
+    if (!mimeTypeCache().contains(parameters.type.containerType()))
+        return MediaPlayer::SupportsType::IsNotSupported;
 
-    return MediaPlayer::SupportsType::IsNotSupported;
+    // spec says we should not return "probably" if the codecs string is empty
+    auto codecs = parameters.type.codecs();
+    if (codecs.isEmpty())
+        return MediaPlayer::SupportsType::MayBeSupported;
+
+    for (auto& codec : codecs) {
+        if (!canDecodeCodec(codec))
+            return MediaPlayer::SupportsType::IsNotSupported;
+    }
+    return MediaPlayer::SupportsType::IsSupported;
 }
 
 DestinationColorSpace MediaPlayerPrivate::colorSpace()
