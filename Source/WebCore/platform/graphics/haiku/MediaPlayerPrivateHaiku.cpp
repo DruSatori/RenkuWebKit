@@ -29,10 +29,12 @@
 #include "VP9Utilities.h"
 #include "wtf/text/CString.h"
 #include "wtf/NeverDestroyed.h"
+#include <wtf/URL.h>
 
 #include <support/Locker.h>
 #include <Bitmap.h>
 #include <DataIO.h>
+#include <Entry.h>
 #include <HttpRequest.h>
 #include <MediaDefs.h>
 #include <MediaFile.h>
@@ -416,11 +418,21 @@ void MediaPlayerPrivate::IdentifyTracks(const String& url)
     // TODO something here is blocking inside the Media Kit. We should rework
     // things so that this is run in a separate thread (Media Thread?). This
     // would avoid the annoying freeze whenever a media is being loaded.
+    URL mediaURL { url };
+    if (mediaURL.protocolIsFile()) {
+        // Open local files directly: BMediaFile(BUrl) streams them through http_streamer's BAdapterIO,
+        // where a read across the end of the data waits out a 10 s timeout and fails, so an MP4 with
+        // its moov atom at the end needed ~40 s to fail with "moov atom not found".
+        entry_ref ref;
+        get_ref_for_path(mediaURL.fileSystemPath().utf8().data(), &ref);
+        m_mediaFile = new BMediaFile(&ref);
+    } else {
 #if B_HAIKU_VERSION <= B_HAIKU_VERSION_1_BETA_5
-    m_mediaFile = new BMediaFile(BUrl(url.utf8().data()));
+        m_mediaFile = new BMediaFile(BUrl(url.utf8().data()));
 #else
-    m_mediaFile = new BMediaFile(BUrl(url.utf8().data(), false));
+        m_mediaFile = new BMediaFile(BUrl(url.utf8().data(), false));
 #endif
+    }
 
     if (m_mediaFile->InitCheck() == B_OK) {
         for (int i = m_mediaFile->CountTracks() - 1; i >= 0; i--)
