@@ -64,8 +64,9 @@ public:
     WEBCORE_EXPORT void invalidateClient();
     WEBCORE_EXPORT void setAuthenticationScheme(ProtectionSpace::AuthenticationScheme);
     WEBCORE_EXPORT void setUserPass(const String&, const String&);
-    bool isServerTrustEvaluationDisabled() { return m_shouldDisableServerTrustEvaluation; }
-    void disableServerTrustEvaluation() { m_shouldDisableServerTrustEvaluation = true; }
+    // Set when the user accepted an untrusted certificate: the load skips CA checks but is pinned to that certificate.
+    const std::optional<CertificateInfo>& trustedCertificate() const LIFETIME_BOUND { return m_trustedCertificate; }
+    void disableServerTrustEvaluation(const CertificateInfo& trustedCertificate) { m_trustedCertificate = trustedCertificate; }
     void enableLocalhostAlias() { m_localhostAlias = CurlHandle::LocalhostAlias::Enable; }
 
     WEBCORE_EXPORT void start();
@@ -166,7 +167,7 @@ private:
     String m_user;
     String m_password;
     unsigned long m_authType { CURLAUTH_ANY };
-    bool m_shouldDisableServerTrustEvaluation { false };
+    std::optional<CertificateInfo> m_trustedCertificate;
     CurlHandle::LocalhostAlias m_localhostAlias { CurlHandle::LocalhostAlias::Disable };
 
     enum class StartState : uint8_t { StartSuspended, WaitingForStart, DidStart };

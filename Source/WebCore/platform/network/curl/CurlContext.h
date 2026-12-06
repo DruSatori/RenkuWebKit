@@ -276,6 +276,7 @@ public:
     void setHttpAuthUserPass(const String&, const String&, long authType = CURLAUTH_ANY);
 
     void disableServerTrustEvaluation();
+    void disableServerTrustEvaluation(const CertificateInfo& trustedCertificate);
     void setCACertPath(const char*);
     void setCACertBlob(void*, size_t);
     void setSslVerifyPeer(VerifyPeer);

@@ -28,12 +28,14 @@
 #include "CertificateInfo.h"
 #include <openssl/ssl.h>
 #include <wtf/Vector.h>
+#include <wtf/text/CString.h>
 
 namespace OpenSSL {
 
 std::unique_ptr<WebCore::CertificateInfo> createCertificateInfo(std::optional<long>&&, SSL*);
 WebCore::CertificateInfo::CertificateChain createCertificateChain(X509_STORE_CTX*);
 std::optional<WebCore::CertificateSummary> createSummaryInfo(const Vector<uint8_t>& pem);
+CString publicKeyPin(const Vector<uint8_t>& pem);
 
 String tlsVersion(const SSL*);
 String tlsCipherName(const SSL*);
