@@ -149,6 +149,110 @@ static void returnLayerBitmap(std::unique_ptr<BBitmap> bitmap)
         pool.append(std::move(bitmap));
 }
 
+// app_server's bilinear filter reads 2x2 source pixels per destination pixel, so an image drawn at
+// less than half its size aliases (moire, jagged edges). Like a mipmap level, a reduced copy averages
+// 2^levelX x 2^levelY blocks (weighted by alpha, the pixels being unpremultiplied) and leaves bilinear
+// at most a 2x reduction.
+static RefPtr<BitmapRef> boxReducedBitmap(BBitmap& source, int levelX, int levelY)
+{
+    int width = source.Bounds().IntegerWidth() + 1;
+    int height = source.Bounds().IntegerHeight() + 1;
+    int reducedWidth = (width + (1 << levelX) - 1) >> levelX;
+    int reducedHeight = (height + (1 << levelY) - 1) >> levelY;
+    RefPtr<BitmapRef> reduced = adoptRef(new BitmapRef(BRect(0, 0, reducedWidth - 1, reducedHeight - 1), 0, B_RGBA32));
+    if (!reduced->IsValid())
+        return nullptr;
+
+    // Per destination pixel of one row: sums of color * alpha (3), alpha and pixel count.
+    Vector<uint64_t> sums(reducedWidth * 5);
+    const uint8* sourceBits = static_cast<const uint8*>(source.Bits());
+    uint8* reducedRow = static_cast<uint8*>(reduced->Bits());
+    for (int y0 = 0; y0 < height; y0 += 1 << levelY, reducedRow += reduced->BytesPerRow()) {
+        sums.fill(0);
+        for (int y = y0; y < std::min(height, y0 + (1 << levelY)); y++) {
+            const uint8* pixel = sourceBits + y * source.BytesPerRow();
+            for (int x = 0; x < width; x++, pixel += 4) {
+                uint64_t* sum = &sums[(x >> levelX) * 5];
+                sum[0] += pixel[0] * pixel[3];
+                sum[1] += pixel[1] * pixel[3];
+                sum[2] += pixel[2] * pixel[3];
+                sum[3] += pixel[3];
+                sum[4]++;
+            }
+        }
+        for (int x = 0; x < reducedWidth; x++) {
+            const uint64_t* sum = &sums[x * 5];
+            uint8* pixel = reducedRow + x * 4;
+            for (int c = 0; c < 3; c++)
+                pixel[c] = sum[3] ? (sum[c] + sum[3] / 2) / sum[3] : 0;
+            pixel[3] = (sum[3] + sum[4] / 2) / sum[4];
+        }
+    }
+    return reduced;
+}
+
+// Reduced copies by source bitmap and level, most recently used last. An entry keeps its source alive,
+// so a source's address cannot be reused while it is cached; it is dropped once the cache holds the only
+// reference to the source, and the oldest go past reducedCacheBytes or reducedCacheEntries (lookups scan
+// the list). Main thread only.
+// shortcut: dead sources are only dropped on the next reduced draw, so they can outlive their image until
+// then; add a memory-pressure hook if that shows up.
+struct ReducedImage {
+    RefPtr<BitmapRef> source;
+    RefPtr<BitmapRef> reduced;
+    int levelX;
+    int levelY;
+};
+static constexpr size_t reducedCacheBytes = 32 * 1024 * 1024;
+static constexpr size_t reducedCacheEntries = 256;
+static Vector<ReducedImage>& reducedImages()
+{
+    static NeverDestroyed<Vector<ReducedImage>> cache;
+    return cache;
+}
+
+static int reductionLevel(float scale)
+{
+    // Halvings that leave a scale of 0.5 or more; none at 0.5 itself, where bilinear averages 2x2 exactly.
+    return scale > 0 && scale < 0.5f ? std::min(15, static_cast<int>(std::floor(std::log2(1 / scale)))) : 0;
+}
+
+// A copy of image reduced for drawing at scaleX x scaleY of its size, or nullptr to draw image itself.
+// Only bitmaps that own pixels nothing draws into are reduced: decoded images (ImageBuffer targets
+// accept views, shared-memory bitmaps carry onDestroy).
+static RefPtr<BitmapRef> reducedBitmapFor(BitmapRef& image, float scaleX, float scaleY, int& levelX, int& levelY)
+{
+    levelX = reductionLevel(scaleX);
+    levelY = reductionLevel(scaleY);
+    if ((!levelX && !levelY) || !isMainThread() || image.ColorSpace() != B_RGBA32
+        || (image.Flags() & B_BITMAP_ACCEPTS_VIEWS) || image.onDestroy)
+        return nullptr;
+
+    auto& cache = reducedImages();
+    cache.removeAllMatching([&](auto& entry) { return entry.source->hasOneRef(); });
+    for (size_t i = 0; i < cache.size(); i++) {
+        if (cache[i].source.get() != &image || cache[i].levelX != levelX || cache[i].levelY != levelY)
+            continue;
+        auto entry = std::move(cache[i]);
+        cache.removeAt(i);
+        cache.append(std::move(entry));
+        return cache.last().reduced;
+    }
+
+    RefPtr<BitmapRef> reduced = boxReducedBitmap(image, levelX, levelY);
+    if (!reduced || static_cast<size_t>(reduced->BitsLength()) > reducedCacheBytes)
+        return reduced;
+    size_t bytes = reduced->BitsLength();
+    for (auto& entry : cache)
+        bytes += entry.reduced->BitsLength();
+    while (!cache.isEmpty() && (bytes > reducedCacheBytes || cache.size() >= reducedCacheEntries)) {
+        bytes -= cache.first().reduced->BitsLength();
+        cache.removeAt(0);
+    }
+    cache.append({ &image, reduced, levelX, levelY });
+    return reduced;
+}
+
 // Draws one primitive with a blend mode app_server lacks (background-blend-mode, canvas
 // globalCompositeOperation): the primitive goes into a layer the size of its device bounds, which
 // popLayer then blends onto the destination. Does nothing for normal blending or inside another scope.
@@ -239,7 +343,19 @@ void GraphicsContextHaiku::drawNativeImage(const NativeImage& image, const Float
 {
     HGTRACE(("drawNativeImage:  src([%f:%f] [%f:%f])\n", srcRect.x(), srcRect.y(), srcRect.width(), srcRect.height()));
     HGTRACE(("                 dest([%f:%f] [%f:%f])\n", destRect.x(), destRect.y(), destRect.width(), destRect.height()));
-    drawBitmap(image.platformImage().get(), destRect, srcRect, options);
+    RefPtr<BitmapRef> bitmap = image.platformImage();
+    if (bitmap && options.interpolationQuality() != InterpolationQuality::DoNotInterpolate && !srcRect.isEmpty()) {
+        AffineTransform ctm = viewTransform();
+        int levelX, levelY;
+        if (auto reduced = reducedBitmapFor(*bitmap, destRect.width() * ctm.xScale() / srcRect.width(),
+                destRect.height() * ctm.yScale() / srcRect.height(), levelX, levelY)) {
+            FloatRect reducedSource = srcRect;
+            reducedSource.scale(1.0f / (1 << levelX), 1.0f / (1 << levelY));
+            drawBitmap(reduced.get(), destRect, reducedSource, options);
+            return;
+        }
+    }
+    drawBitmap(bitmap.get(), destRect, srcRect, options);
 }
 
 void GraphicsContextHaiku::drawBitmap(BBitmap* image, const FloatRect& destRect, const FloatRect& srcRect, const ImagePaintingOptions& options)
