@@ -91,6 +91,10 @@ MediaPlayerPrivate::MediaPlayerPrivate(MediaPlayer& player)
     , m_readyState(MediaPlayer::ReadyState::HaveNothing)
     , m_volume(1.0)
     , m_currentTime(0.f)
+    , m_duration(-1)
+    , m_muted(false)
+    , m_audioEnded(false)
+    , m_videoEnded(false)
     , m_paused(true)
     , m_abort(false)
     , m_loadingThread(-1)
@@ -157,6 +161,7 @@ void MediaPlayerPrivate::cancelLoad()
     m_mediaFile = nullptr;
     m_audioTrack = nullptr;
     m_videoTrack = nullptr;
+    m_duration = -1;
     m_mediaLock.Unlock();
 }
 
@@ -166,32 +171,82 @@ void MediaPlayerPrivate::prepareToPlay()
     // TODO should we seek the tracks to 0? reset m_currentTime? other things?
 }
 
+template<typename T>
+static void scaleSamples(void* buffer, size_t size, float gain, float bias = 0)
+{
+    T* samples = static_cast<T*>(buffer);
+    for (size_t i = 0; i < size / sizeof(T); i++)
+        samples[i] = static_cast<T>((samples[i] - bias) * gain + bias);
+}
+
+/**
+ * @brief Applies the element's volume (0 when muted) to one buffer of decoded samples.
+ *
+ * Done here rather than with BSoundPlayer::SetVolume(), which sets this player's input gain in the
+ * system mixer: that gain bottoms out at the mixer's minimum (not silence), and the mixer slider
+ * belongs to the user.
+ */
+static void applyGain(void* buffer, size_t size, uint32 format, float gain)
+{
+    if (gain >= 1.f)
+        return;
+    switch (format) {
+    case media_raw_audio_format::B_AUDIO_FLOAT:
+        scaleSamples<float>(buffer, size, gain);
+        break;
+    case media_raw_audio_format::B_AUDIO_DOUBLE:
+        scaleSamples<double>(buffer, size, gain);
+        break;
+    case media_raw_audio_format::B_AUDIO_INT:
+        scaleSamples<int32>(buffer, size, gain);
+        break;
+    case media_raw_audio_format::B_AUDIO_SHORT:
+        scaleSamples<int16>(buffer, size, gain);
+        break;
+    case media_raw_audio_format::B_AUDIO_CHAR:
+        scaleSamples<int8>(buffer, size, gain);
+        break;
+    case media_raw_audio_format::B_AUDIO_UCHAR:
+        scaleSamples<uint8>(buffer, size, gain, 128);
+        break;
+    }
+}
+
 void MediaPlayerPrivate::playCallback(void* cookie, void* buffer,
-    size_t /*size*/, const media_raw_audio_format& /*format*/)
+    size_t size, const media_raw_audio_format& format)
 {
     MediaPlayerPrivate* player = (MediaPlayerPrivate*)cookie;
 
     if (!player->m_mediaLock.Lock())
         return;
 
-    if (player->m_audioTrack) {
+    if (player->m_audioTrack && !player->m_audioEnded) {
         player->m_currentTime = player->m_audioTrack->CurrentTime() / 1000000.f;
 
         int64 size64;
-        if (player->m_audioTrack->ReadFrames(buffer, &size64) != B_OK)
-        {
-            player->m_currentTime = player->m_audioTrack->Duration() / 1000000.f;
-            player->m_soundPlayer->Stop(false);
-
-            callOnMainThread([p = WeakPtr(player)] {
-                if (p)
-                    p->m_player.timeChanged();
-            });
-
-            player->m_audioTrack = nullptr;
+        if (player->m_audioTrack->ReadFrames(buffer, &size64) == B_OK)
+            applyGain(buffer, size, format.format, player->m_muted ? 0.f : player->m_volume);
+        else {
+            // End of stream: keep the track and the sound player, so that duration stays valid and a seek
+            // (loop, or the user) resumes from the new position. Do not read again until then: the ffmpeg
+            // decoders return spurious B_NO_MEMORY errors when read past the end.
+            player->m_audioEnded = true;
+            player->m_currentTime = player->m_duration / 1000000.f;
+            player->reportEnded();
         }
     }
+    if (player->m_audioTrack && player->m_audioEnded)
+        memset(buffer, format.format == media_raw_audio_format::B_AUDIO_UCHAR ? 128 : 0, size);
     player->m_mediaLock.Unlock();
+}
+
+/** @brief Tells the element that the end of the stream was reached. */
+void MediaPlayerPrivate::reportEnded()
+{
+    callOnMainThread([p = WeakPtr(this)] {
+        if (p)
+            p->m_player.timeChanged();
+    });
 }
 
 
@@ -242,12 +297,14 @@ status_t MediaPlayerPrivate::videoThread(void* cookie)
             continue;
         }
 
-        if (!player->m_mediaLock.Lock())
+        // Not m_mediaLock: playCallback() must not wait for a video frame to decode.
+        if (!player->m_videoLock.Lock())
             continue;
 
         if (player->m_videoTrack) {
-            // Detect seek or external time update
-            if (std::abs(player->m_currentTime - lastObservedTime) > 0.5f) {
+            // Without audio only this thread and seekToTarget() write m_currentTime, so a change is a seek.
+            // At the end the clock holds still until one.
+            if (player->m_currentTime != lastObservedTime || player->m_videoEnded) {
                 startTime = system_time();
                 startMediaTime = (bigtime_t)(player->m_currentTime * 1000000);
             }
@@ -255,16 +312,24 @@ status_t MediaPlayerPrivate::videoThread(void* cookie)
             bigtime_t videoTime = player->m_videoTrack->CurrentTime();
             bigtime_t audioTime;
 
-            if (player->m_audioTrack) {
+            // With an audio track, playCallback() owns m_currentTime; the video only follows it.
+            if (player->m_audioTrack)
                 audioTime = player->m_audioTrack->CurrentTime();
-            } else {
-                audioTime = startMediaTime + (system_time() - startTime);
+            else {
+                audioTime = startMediaTime + (player->m_videoEnded ? 0 : system_time() - startTime);
+                // The last frame ends at the duration, so no read fails at the end: report it from the clock.
+                bool atEnd = player->m_duration > 0 && audioTime >= player->m_duration;
+                if (atEnd)
+                    audioTime = player->m_duration;
+                player->m_currentTime = audioTime / 1000000.f;
+                if (atEnd && !player->m_videoEnded) {
+                    player->m_videoEnded = true;
+                    player->reportEnded();
+                }
             }
-
-            player->m_currentTime = audioTime / 1000000.f;
             lastObservedTime = player->m_currentTime;
 
-            if (videoTime < audioTime) {
+            if (videoTime < audioTime && !player->m_videoEnded) {
                 int64 count;
                 if (player->m_videoTrack->ReadFrames(player->m_frameBuffer->Bits(), &count) == B_OK) {
                     callOnMainThread([player = WeakPtr(player)] {
@@ -272,13 +337,19 @@ status_t MediaPlayerPrivate::videoThread(void* cookie)
                             player->m_player.repaint();
                     });
                 } else {
-                    player->m_videoTrack = nullptr;
+                    // End of stream: keep the track so a seek can resume it, and stop reading until then.
+                    player->m_videoEnded = true;
+                    if (!player->m_audioTrack) {
+                        if (player->m_duration > 0)
+                            player->m_currentTime = player->m_duration / 1000000.f;
+                        player->reportEnded();
+                    }
                 }
             } else {
                 snooze(5000);
             }
         }
-        player->m_mediaLock.Unlock();
+        player->m_videoLock.Unlock();
         snooze(1000);
     }
 
@@ -328,10 +399,9 @@ void MediaPlayerPrivate::setPageIsVisible(bool)
 
 WTF::MediaTime MediaPlayerPrivate::duration() const
 {
-    // TODO handle the case where there is a video, but no audio track.
-    if (!m_audioTrack)
-        return WTF::MediaTime();
-    return WTF::MediaTime::createWithDouble(m_audioTrack->Duration() / 1000000.f);
+    if (m_duration < 0)
+        return WTF::MediaTime::invalidTime();
+    return WTF::MediaTime::createWithDouble(m_duration / 1000000.f);
 }
 
 WTF::MediaTime MediaPlayerPrivate::currentTime() const
@@ -342,7 +412,8 @@ WTF::MediaTime MediaPlayerPrivate::currentTime() const
 Ref<MediaTimePromise> MediaPlayerPrivate::seekToTarget(const SeekTarget& time)
 {
     BAutolock locker(m_mediaLock);
-    if (!locker.IsLocked())
+    BAutolock videoLocker(m_videoLock);
+    if (!locker.IsLocked() || !videoLocker.IsLocked())
         return MediaTimePromise::createAndReject(PlatformMediaError::Cancelled);
 
     bigtime_t newTime = (bigtime_t)(time.time.toDouble() * 1000000);
@@ -352,6 +423,8 @@ Ref<MediaTimePromise> MediaPlayerPrivate::seekToTarget(const SeekTarget& time)
         m_audioTrack->SeekToTime(&newTime);
 
     m_currentTime = newTime / 1000000.f;
+    m_audioEnded = false;
+    m_videoEnded = false;
 
     if (m_paused && m_videoTrack && m_frameBuffer) {
         int64 count;
@@ -374,9 +447,12 @@ bool MediaPlayerPrivate::paused() const
 
 void MediaPlayerPrivate::setVolume(float volume)
 {
-    m_volume = volume;
-    if (m_soundPlayer)
-        m_soundPlayer->SetVolume(volume);
+    m_volume = volume; // applied by playCallback()
+}
+
+void MediaPlayerPrivate::setMuted(bool muted)
+{
+    m_muted = muted; // applied by playCallback()
 }
 
 MediaPlayer::NetworkState MediaPlayerPrivate::networkState() const
@@ -411,7 +487,8 @@ void MediaPlayerPrivate::paint(GraphicsContext& context, const FloatRect& r)
     if (m_frameBuffer) {
         BView* target = context.platformContext();
         target->SetDrawingMode(B_OP_COPY);
-        target->DrawBitmap(m_frameBuffer, r);
+        // Frames are scaled to the element's box: filter them, or scaling is nearest-neighbour.
+        target->DrawBitmap(m_frameBuffer, m_frameBuffer->Bounds(), r, B_FILTER_BITMAP_BILINEAR);
     }
 }
 
@@ -466,7 +543,6 @@ void MediaPlayerPrivate::IdentifyTracks(const String& url)
 
                 m_soundPlayer = new BSoundPlayer(&format.u.raw_audio,
                     "HTML5 Audio", playCallback, NULL, this);
-                m_soundPlayer->SetVolume(m_volume);
                 if (!m_paused)
                     m_soundPlayer->Start();
 
@@ -475,6 +551,10 @@ void MediaPlayerPrivate::IdentifyTracks(const String& url)
             }
 
         }
+
+        // Cached: BMediaTrack::Duration() takes the stream's reader lock, which a read waiting for network data holds.
+        if (BMediaTrack* track = m_audioTrack ? m_audioTrack : m_videoTrack)
+            m_duration = track->Duration();
 
         if (m_videoTrack) {
             m_videoThread = spawn_thread(videoThread, "video decoder", B_NORMAL_PRIORITY, this);

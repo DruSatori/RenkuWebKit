@@ -84,11 +84,12 @@ public:
         bool paused() const override;
 
         void setVolume(float) override;
+        void setMuted(bool) override;
 
         MediaPlayer::NetworkState networkState() const override;
         MediaPlayer::ReadyState readyState() const override;
 
-        WTF::MediaTime maxTimeSeekable() const override { return currentTime(); }
+        WTF::MediaTime maxTimeSeekable() const override { return duration(); }
 
         PlatformTimeRanges& buffered() const override;
         bool didLoadingProgress() const override;
@@ -102,6 +103,7 @@ private:
         void IdentifyTracks(const String& url);
         static status_t loadingThread(void* cookie);
         static status_t videoThread(void* cookie);
+        void reportEnded();
 
 
         static void playCallback(void*, void*, size_t,
@@ -117,7 +119,8 @@ private:
         BMediaTrack* m_videoTrack;
         BSoundPlayer* m_soundPlayer;
         BBitmap* m_frameBuffer;
-        BLocker m_mediaLock;
+        BLocker m_mediaLock; // the audio track and the sound player
+        BLocker m_videoLock; // the video track and m_frameBuffer's contents
 
         MediaPlayer& m_player;
         MediaPlayer::NetworkState m_networkState;
@@ -125,6 +128,10 @@ private:
 
         float m_volume;
         float m_currentTime;
+        bigtime_t m_duration; // -1 until the tracks are known
+        bool m_muted;
+        bool m_audioEnded;
+        bool m_videoEnded;
         bool m_paused;
         bool m_abort;
 
