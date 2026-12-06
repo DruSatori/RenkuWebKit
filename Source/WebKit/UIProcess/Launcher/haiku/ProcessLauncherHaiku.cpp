@@ -80,7 +80,15 @@ void ProcessLauncher::launchProcess()
         // make client socket available to child process. This is necessary since
         // CLOEXEC is set on it.
 
-    int status = posix_spawn(&m_processID, executablePath, &file_actions, NULL, argv, ::environ);
+    // The WebProcess's JIT threads contend on libroot's malloc pools; each "+" doubles them (capped by libroot). The user's own setting wins.
+    Vector<char*> environment;
+    for (char** variable = ::environ; variable && *variable; variable++)
+        environment.append(*variable);
+    if (m_launchOptions.processType == ProcessLauncher::ProcessType::Web && !getenv("MALLOC_OPTIONS"))
+        environment.append(const_cast<char*>("MALLOC_OPTIONS=++"));
+    environment.append(nullptr);
+
+    int status = posix_spawn(&m_processID, executablePath, &file_actions, NULL, argv, environment.mutableSpan().data());
     posix_spawn_file_actions_destroy(&file_actions);
 
     if (status != 0)
