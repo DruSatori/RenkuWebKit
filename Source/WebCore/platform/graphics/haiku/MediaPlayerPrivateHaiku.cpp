@@ -22,8 +22,11 @@
 
 #if ENABLE(VIDEO)
 
+#include "AV1Utilities.h"
 #include "GraphicsContext.h"
+#include "HEVCUtilities.h"
 #include "NotImplemented.h"
+#include "VP9Utilities.h"
 #include "wtf/text/CString.h"
 #include "wtf/NeverDestroyed.h"
 
@@ -494,17 +497,60 @@ void MediaPlayerPrivate::getSupportedTypes(HashSet<String>& types)
     types = mimeTypeCache();
 }
 
+/**
+ * @brief Whether the Media Kit can decode one RFC 6381 codec string (e.g. "avc1.4d401e", "vp09.00.10.08").
+ *
+ * shortcut: a fixed list verified to decode through the ffmpeg media plugin (libavcodec 60 + dav1d) on
+ * RenkuOS, not a live query: the plugin registers its decoders only as {B_MISC_FORMAT_FAMILY, 'ffmp',
+ * AVCodecID}, whose numbering differs between ffmpeg majors, and lists hwaccel-only decoders too.
+ * Re-verify when the ffmpeg package changes major version.
+ */
+static bool canDecodeCodec(StringView codec)
+{
+    if (codec.startsWith("avc1."_s))
+        return !!parseAVCCodecParameters(codec);
+    if (codec.startsWith("hev1."_s) || codec.startsWith("hvc1."_s))
+        return !!parseHEVCCodecParameters(codec);
+    if (codec.startsWith("av01."_s)) {
+        auto av1 = parseAV1CodecParameters(codec);
+        return av1 && av1->bitDepth <= 10; // 12-bit was not verified
+    }
+    if (codec.startsWith("vp"_s)) {
+        // "vp8", "vp9", "vp8.0", "vp9.0", "vp08.*", "vp09.*"
+        auto vp = parseVPCodecParameters(codec);
+        return vp && vp->bitDepth <= 10; // 12-bit was not verified
+    }
+
+    static constexpr ASCIILiteral audioCodecs[] = {
+        "mp4a.40.2"_s, "mp4a.40.5"_s, "mp4a.40.29"_s, // AAC LC, HE-AAC, HE-AAC v2
+        "mp4a.69"_s, "mp4a.6b"_s, "mp3"_s,
+        "opus"_s, "vorbis"_s, "flac"_s,
+    };
+    for (auto audioCodec : audioCodecs) {
+        if (equalIgnoringASCIICase(codec, audioCodec))
+            return true;
+    }
+    return false;
+}
+
 MediaPlayer::SupportsType MediaPlayerPrivate::supportsType(const MediaEngineSupportParameters& parameters)
 {
     if (parameters.type.isEmpty())
         return MediaPlayer::SupportsType::IsNotSupported;
 
-    // spec says we should not return "probably" if the codecs string is empty
-    if (mimeTypeCache().contains(parameters.type.containerType())) {
-        return parameters.type.codecs().isEmpty() ? MediaPlayer::SupportsType::MayBeSupported : MediaPlayer::SupportsType::IsSupported;
-    }
+    if (!mimeTypeCache().contains(parameters.type.containerType()))
+        return MediaPlayer::SupportsType::IsNotSupported;
 
-    return MediaPlayer::SupportsType::IsNotSupported;
+    // spec says we should not return "probably" if the codecs string is empty
+    auto codecs = parameters.type.codecs();
+    if (codecs.isEmpty())
+        return MediaPlayer::SupportsType::MayBeSupported;
+
+    for (auto& codec : codecs) {
+        if (!canDecodeCodec(codec))
+            return MediaPlayer::SupportsType::IsNotSupported;
+    }
+    return MediaPlayer::SupportsType::IsSupported;
 }
 
 DestinationColorSpace MediaPlayerPrivate::colorSpace()
