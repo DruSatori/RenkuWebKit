@@ -153,7 +153,7 @@ void UIClientHaiku::setWindowFrame(WebPageProxy&, const WebCore::FloatRect& fram
     m_webView->_Notify(message);
 }
 
-void UIClientHaiku::windowFrame(WebPageProxy&, Function<void(WebCore::FloatRect)>&& completionHandler)
+void UIClientHaiku::windowFrame(WebPageProxy&, Function<void(std::optional<WebCore::FloatRect>)>&& completionHandler)
 {
     // Never wait for a busy window (the WebProcess is waiting for us);
     // answer with the last frame read instead.

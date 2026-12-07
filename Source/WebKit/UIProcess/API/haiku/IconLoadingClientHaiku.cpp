@@ -79,7 +79,7 @@ static unsigned rank(const LinkIcon& icon)
     return std::numeric_limits<unsigned>::max() - *icon.size;
 }
 
-void IconLoadingClientHaiku::getLoadDecisionForIcons(const HashMap<CallbackID, LinkIcon>& icons, CompletionHandler<void(HashSet<CallbackID>&&)>&& completionHandler)
+void IconLoadingClientHaiku::getLoadDecisionForIcons(const Vector<std::pair<CallbackID, LinkIcon>>& icons, CompletionHandler<void(HashSet<CallbackID>&&)>&& completionHandler)
 {
     std::optional<CallbackID> best;
     const LinkIcon* bestIcon = nullptr;

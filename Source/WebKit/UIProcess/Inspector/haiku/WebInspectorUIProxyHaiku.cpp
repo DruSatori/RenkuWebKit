@@ -376,7 +376,7 @@ void WebInspectorUIProxy::platformShowCertificate(const WebCore::CertificateInfo
     notImplemented();
 }
 
-void WebInspectorUIProxy::platformSave(Vector<WebCore::InspectorFrontendClient::SaveData>&&, bool)
+void WebInspectorUIProxy::platformSave(WebCore::InspectorFrontendClient::SaveMode, Vector<WebCore::InspectorFrontendClient::SaveData>&&, bool)
 {
     notImplemented();
 }

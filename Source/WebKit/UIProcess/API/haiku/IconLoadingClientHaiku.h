@@ -44,7 +44,7 @@ public:
     }
 
 private:
-    void getLoadDecisionForIcons(const HashMap<WebKit::CallbackID, WebCore::LinkIcon>&, CompletionHandler<void(HashSet<WebKit::CallbackID>&&)>&&) override;
+    void getLoadDecisionForIcons(const Vector<std::pair<WebKit::CallbackID, WebCore::LinkIcon>>&, CompletionHandler<void(HashSet<WebKit::CallbackID>&&)>&&) override;
     void iconLoaded(const WebKit::CallbackID&, const WebCore::LinkIcon&, API::Data*) override;
 
     void sendIcon(const BMessage* archive);

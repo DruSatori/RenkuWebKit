@@ -118,7 +118,7 @@ void setDownloadListener(const BMessenger& listener)
 
 } // namespace WebKit
 
-void DownloadClientHaiku::decideDestinationWithSuggestedFilename(WebKit::DownloadProxy& download, const WebCore::ResourceResponse& response, const WTF::String& suggestedFilename, CompletionHandler<void(WebKit::AllowOverwrite, WTF::String)>&& completionHandler)
+void DownloadClientHaiku::decideDestinationWithSuggestedFilename(WebKit::DownloadProxy& download, const WebCore::ResourceResponse& response, const WTF::String& suggestedFilename, CompletionHandler<void(WebKit::AllowOverwrite, WTF::String&&)>&& completionHandler)
 {
     m_download = &download;
     m_downloadID = download.downloadID().toUInt64();

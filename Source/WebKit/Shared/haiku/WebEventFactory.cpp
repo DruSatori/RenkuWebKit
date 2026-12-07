@@ -125,8 +125,7 @@ WebMouseEventInit WebEventFactory::createWebMouseEvent(const BMessage* message)
         .deltaY = deltaY,
         .deltaZ = 0,
         .clickCount = clickCount,
-        .force = 0,
-        .inputSource = WebEventInputSource::UserDriven
+        .force = 0
 		}
     };
 }

@@ -295,10 +295,10 @@ Ref<WebContextMenuProxy> PageClientImpl::createContextMenuProxy(WebPageProxy& pa
 }
 #endif
 
-RefPtr<WebColorPicker> PageClientImpl::createColorPicker(WebPageProxy& page, const WebCore::Color& initialColor, const WebCore::IntRect& rect, ColorControlSupportsAlpha,
+RefPtr<WebColorPicker> PageClientImpl::createColorPicker(WebPageProxy& page, const WebCore::Color& initialColor, ColorControlSupportsAlpha,
     Vector<WebCore::Color>&& suggestions, std::optional<WebCore::FrameIdentifier>)
 {
-    return WebColorPickerHaiku::create(protect(page.colorPickerClient()).ptr(), initialColor, rect,
+    return WebColorPickerHaiku::create(protect(page.colorPickerClient()).ptr(), initialColor, { },
         WTF::move(suggestions), &fWebView);
 }
 

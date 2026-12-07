@@ -90,7 +90,7 @@ enum {
 
     DownloadClientHaiku() = default;
 
-    void decideDestinationWithSuggestedFilename(WebKit::DownloadProxy&, const WebCore::ResourceResponse&, const WTF::String&, CompletionHandler<void(WebKit::AllowOverwrite, WTF::String)>&&) override;
+    void decideDestinationWithSuggestedFilename(WebKit::DownloadProxy&, const WebCore::ResourceResponse&, const WTF::String&, CompletionHandler<void(WebKit::AllowOverwrite, WTF::String&&)>&&) override;
     void didCreateDestination(WebKit::DownloadProxy&, const WTF::String& path) override;
     void didReceiveData(WebKit::DownloadProxy&, uint64_t, uint64_t, uint64_t) override;
     void didFinish(WebKit::DownloadProxy&) override;
@@ -115,7 +115,7 @@ enum {
 
     BWebDownload* m_webDownload { nullptr };
     RefPtr<WebKit::DownloadProxy> m_download;
-    CompletionHandler<void(WebKit::AllowOverwrite, WTF::String)> m_decideDestination;
+    CompletionHandler<void(WebKit::AllowOverwrite, WTF::String&&)> m_decideDestination;
 
     // Written before B_DOWNLOAD_ADDED, then read-only.
     BString m_url;

@@ -67,7 +67,7 @@ private:
     void setIsResizable(WebKit::WebPageProxy&, bool) override;
 
     void setWindowFrame(WebKit::WebPageProxy&, const WebCore::FloatRect&) override;
-    void windowFrame(WebKit::WebPageProxy&, Function<void(WebCore::FloatRect)>&&) override;
+    void windowFrame(WebKit::WebPageProxy&, Function<void(std::optional<WebCore::FloatRect>)>&&) override;
 
     void runJavaScriptAlert(WebKit::WebPageProxy&, const WTF::String&, WebKit::WebFrameProxy*, WebKit::FrameInfoData&&, Function<void()>&&) override;
     void runJavaScriptConfirm(WebKit::WebPageProxy&, const WTF::String&, WebKit::WebFrameProxy*, WebKit::FrameInfoData&&, Function<void(bool)>&&) override;

@@ -26,6 +26,8 @@
 #include "config.h"
 #include "NavigationClient.h"
 
+#include "WebFrameProxy.h"
+
 #include "APIError.h"
 #include "APIFrameInfo.h"
 #include "APINavigation.h"
@@ -124,13 +126,13 @@ void NavigationClient::didFinishNavigation(WebPageProxy& page, API::Navigation*,
 
 void NavigationClient::didFailProvisionalNavigationWithError(WebPageProxy& page, FrameInfoData&& frameInfo, API::Navigation*, const WTF::URL& url, const WebCore::ResourceError& error, API::Object*)
 {
-    if (frameInfo.isMainFrame)
+    if (RefPtr frame = WebFrameProxy::webFrame(frameInfo.frameID); frame && frame->isMainFrame())
         notifyLoadError(page, url, error);
 }
 
 void NavigationClient::didFailNavigationWithError(WebPageProxy& page, const WebKit::FrameInfoData& frameInfo, API::Navigation*, const WTF::URL& url, const WebCore::ResourceError& error, API::Object*)
 {
-    if (frameInfo.isMainFrame)
+    if (RefPtr frame = WebFrameProxy::webFrame(frameInfo.frameID); frame && frame->isMainFrame())
         notifyLoadError(page, url, error);
 }
 

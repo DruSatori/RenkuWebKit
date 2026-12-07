@@ -325,7 +325,7 @@ void WebDateTimePickerHaiku::platformShowDateTimePicker(WebCore::DateTimeChooser
     m_window = new DateTimePickerWindow(*this);
     m_window->Configure(params);
 
-    const auto& rect = params.anchorRectInRootView;
+    const auto& rect = params.anchorRectInMainFrameView;
     if (m_webView && !rect.isEmpty()) {
         BPoint topLeft(rect.x(), rect.y() + rect.height());
         if (m_webView->LockLooper()) {
