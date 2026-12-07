@@ -30,13 +30,15 @@
 #include "LayerTreeHostHaiku.h"
 
 #if USE(COORDINATED_GRAPHICS)
-#include "CoordinatedSceneState.h"
+#include "CoordinatedSceneStatePlayStation.h"
+#include "CoordinatedTileManager.h"
 #include "DrawingArea.h"
 #include "WebPageInlines.h"
 #include "WebPageProxyMessages.h"
 #include "WebProcess.h"
 #include <WebCore/AsyncScrollingCoordinator.h>
 #include <WebCore/Chrome.h>
+#include <WebCore/CoordinatedTileManager.h>
 #include <WebCore/Damage.h>
 #include <WebCore/GraphicsLayerCoordinated.h>
 #include <WebCore/LocalFrame.h>
@@ -51,12 +53,6 @@
 #include <wtf/SetForScope.h>
 #include <wtf/SystemTracing.h>
 #include <wtf/TZoneMallocInlines.h>
-
-#if USE(CAIRO)
-#include <WebCore/CairoPaintingEngine.h>
-#elif USE(SKIA)
-#include <WebCore/SkiaPaintingEngine.h>
-#endif
 
 namespace WebKit {
 using namespace WebCore;
@@ -74,17 +70,14 @@ LayerTreeHost::LayerTreeHost(WebPage& webPage, WebCore::PlatformDisplayID displa
 #if !HAVE(DISPLAY_LINK)
     , m_displayID(displayID)
 #endif
+#if USE(CAIRO) || USE(HAIKU)
     , m_tileManager(CoordinatedTileManager::create())
+#elif USE(SKIA)
+    , m_tileManager(CoordinatedTileManager::create(nullptr))
+#endif
 {
     {
         auto& rootLayer = m_sceneState->rootLayer();
-#if ENABLE(DAMAGE_TRACKING)
-        rootLayer.setDamagePropagationEnabled(webPage.corePage()->settings().propagateDamagingInformation());
-        if (webPage.corePage()->settings().propagateDamagingInformation()) {
-            m_damageInGlobalCoordinateSpace = std::make_shared<Damage>(m_webPage.size());
-            rootLayer.setDamageInGlobalCoordinateSpace(m_damageInGlobalCoordinateSpace);
-        }
-#endif
         Locker locker { rootLayer.lock() };
         rootLayer.setAnchorPoint(FloatPoint3D(0, 0, 0));
         rootLayer.setSize(m_webPage.size());
@@ -93,21 +86,9 @@ LayerTreeHost::LayerTreeHost(WebPage& webPage, WebCore::PlatformDisplayID displa
     scheduleRenderingUpdate();
 
 #if HAVE(DISPLAY_LINK)
-    m_compositor = ThreadedCompositor::create(*this);
+    lazyInitialize(m_compositor, ThreadedCompositor::create(*this));
 #else
-    m_compositor = ThreadedCompositor::create(*this, *this, displayID);
-#endif
-#if ENABLE(DAMAGE_TRACKING)
-    std::optional<OptionSet<ThreadedCompositor::DamagePropagationFlags>> damagePropagationFlags;
-    const auto& settings = webPage.corePage()->settings();
-    if (settings.propagateDamagingInformation()) {
-        damagePropagationFlags = OptionSet<ThreadedCompositor::DamagePropagationFlags> { };
-        if (settings.unifyDamagedRegions())
-            damagePropagationFlags->add(ThreadedCompositor::DamagePropagationFlags::Unified);
-        if (settings.useDamagingInformationForCompositing())
-            damagePropagationFlags->add(ThreadedCompositor::DamagePropagationFlags::UseForCompositing);
-    }
-    m_compositor->setDamagePropagationFlags(damagePropagationFlags);
+    lazyInitialize(m_compositor, ThreadedCompositor::create(*this, *this, displayID));
 #endif
     m_layerTreeContext.contextID = m_compositor->surfaceID();
 }
@@ -119,9 +100,7 @@ LayerTreeHost::~LayerTreeHost()
 
     cancelRenderingUpdate();
 
-#if USE(SKIA)
-    m_skiaPaintingEngine = nullptr;
-#endif
+    m_tileManager = nullptr;
 
     // ThreadedCompositor must be invalidated before invalidating CoordinatedSceneState
     // to invalidate pending layers in the compositor thread.
@@ -205,9 +184,9 @@ void LayerTreeHost::flushLayers()
         return it.value->hasOneRef();
     });
 
-    if (m_waitUntilPaintingComplete) {
-        m_sceneState->waitUntilPaintingComplete();
-        m_waitUntilPaintingComplete = false;
+    if (m_waitUntilPaintingFinished) {
+        m_sceneState->waitUntilPaintingFinished();
+        m_waitUntilPaintingFinished = false;
     }
 }
 
@@ -292,10 +271,10 @@ void LayerTreeHost::updateRenderingWithForcedRepaint()
     m_webPage.corePage()->forceRepaintAllFrames();
     m_forceFrameSync = true;
 
-    // Make sure `m_sceneState->waitUntilPaintingComplete()` is invoked at the
+    // Make sure `m_sceneState->waitUntilPaintingFinished()` is invoked at the
     // end of the currently running layer flush, or after the next one if there
     // is none ongoing at present.
-    m_waitUntilPaintingComplete = true;
+    m_waitUntilPaintingFinished = true;
 
     // If updateRenderingWithForcedRepaint() is invoked via JS through e.g. a rAF() callback, a call
     // to `page->updateRendering()` _during_ a layer flush is responsible for that.
@@ -331,9 +310,9 @@ void LayerTreeHost::updateRenderingWithForcedRepaintAsync(CompletionHandler<void
 
 void LayerTreeHost::sizeDidChange()
 {
-	// Defer the flush through scheduleRenderingUpdate() to avoid calling flushLayers()
-	// directly on a suspended compositor 
     m_pendingResize = true;
+    // Haiku: defer the flush through scheduleRenderingUpdate() to avoid calling flushLayers()
+    // directly on a suspended compositor.
     scheduleRenderingUpdate();
 }
 
@@ -369,11 +348,6 @@ void LayerTreeHost::backgroundColorDidChange()
 
 void LayerTreeHost::attachLayer(CoordinatedPlatformLayer& layer)
 {
-#if ENABLE(DAMAGE_TRACKING)
-    layer.setDamagePropagationEnabled(webPage().corePage()->settings().propagateDamagingInformation());
-    if (m_damageInGlobalCoordinateSpace)
-        layer.setDamageInGlobalCoordinateSpace(m_damageInGlobalCoordinateSpace);
-#endif
     m_sceneState->addLayer(layer);
 }
 
@@ -400,30 +374,7 @@ bool LayerTreeHost::isCompositionRequiredOrOngoing() const
 
 void LayerTreeHost::requestComposition(CompositionReason)
 {
-#if ENABLE(SCROLLING_THREAD)
-    if (ScrollingThread::isCurrentThread()) {
-        if (!m_compositionRequiredInScrollingThread)
-            return;
-        m_compositionRequiredInScrollingThread = false;
-    }
-#endif
-
     m_compositor->scheduleUpdate();
-}
-
-RunLoop* LayerTreeHost::compositingRunLoop() const
-{
-    return m_compositor->runLoop();
-}
-
-int LayerTreeHost::maxTextureSize() const
-{
-    return m_compositor->maxTextureSize();
-}
-
-void LayerTreeHost::didChangeLayerPendingScrollingPosition(CoordinatedPlatformLayer& layer)
-{
-    m_sceneState->didChangeLayerPendingScrollingPosition(layer);
 }
 
 void LayerTreeHost::didApplyLayerScrollingPositions()
@@ -434,6 +385,21 @@ void LayerTreeHost::didApplyLayerScrollingPositions()
     if (ScrollingThread::isCurrentThread() && std::exchange(m_compositionRequiredInScrollingThread, false))
         requestComposition(CompositionReason::AsyncScrolling);
 #endif
+}
+
+void LayerTreeHost::didChangeLayerPendingScrollingPosition(CoordinatedPlatformLayer& layer)
+{
+    m_sceneState->didChangeLayerPendingScrollingPosition(layer);
+}
+
+RunLoop* LayerTreeHost::compositingRunLoop() const
+{
+    return m_compositor->runLoop();
+}
+
+int LayerTreeHost::maxTextureSize() const
+{
+    return m_compositor->maxTextureSize();
 }
 
 Ref<CoordinatedImageBackingStore> LayerTreeHost::imageBackingStore(Ref<NativeImage>&& nativeImage)
@@ -560,30 +526,6 @@ void LayerTreeHost::renderNextFrame(bool forceRepaint)
     }
 
     WTFEndSignpost(this, RenderNextFrame);
-}
-#endif
-
-#if ENABLE(DAMAGE_TRACKING)
-void LayerTreeHost::notifyFrameDamageForTesting(Region&& damageRegion)
-{
-    Locker locker { m_frameDamageHistoryForTestingLock };
-    m_frameDamageHistoryForTesting.append(WTF::move(damageRegion));
-}
-
-void LayerTreeHost::resetDamageHistoryForTesting()
-{
-    {
-        Locker locker { m_frameDamageHistoryForTestingLock };
-        m_frameDamageHistoryForTesting.clear();
-    }
-    m_compositor->enableFrameDamageNotificationForTesting();
-}
-
-void LayerTreeHost::foreachRegionInDamageHistoryForTesting(Function<void(const Region&)>&& callback)
-{
-    Locker locker { m_frameDamageHistoryForTestingLock };
-    for (const auto& region : m_frameDamageHistoryForTesting)
-        callback(region);
 }
 #endif
 

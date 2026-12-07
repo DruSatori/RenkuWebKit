@@ -98,7 +98,7 @@ if (USE_COORDINATED_GRAPHICS)
     list(APPEND WebKit_SOURCES
         WebProcess/WebPage/CoordinatedGraphics/AcceleratedSurfaceHaiku.cpp
         WebProcess/WebPage/CoordinatedGraphics/CompositingRunLoop.cpp
-        WebProcess/WebPage/CoordinatedGraphics/CoordinatedSceneState.cpp
+        WebProcess/WebPage/CoordinatedGraphics/CoordinatedSceneStatePlayStation.cpp
         WebProcess/WebPage/CoordinatedGraphics/LayerTreeHostHaiku.cpp
         WebProcess/WebPage/CoordinatedGraphics/ThreadedCompositorHaiku.cpp
         WebProcess/WebPage/CoordinatedGraphics/ThreadedDisplayRefreshMonitorPlayStation.cpp

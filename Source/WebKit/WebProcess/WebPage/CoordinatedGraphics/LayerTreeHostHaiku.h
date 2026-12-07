@@ -32,7 +32,6 @@
 #include "ThreadedCompositorHaiku.h"
 #include <WebCore/CoordinatedImageBackingStore.h>
 #include <WebCore/CoordinatedPlatformLayer.h>
-#include <WebCore/CoordinatedTileManager.h>
 #include <WebCore/FloatPoint.h>
 #include <WebCore/GraphicsLayerClient.h>
 #include <WebCore/GraphicsLayerFactory.h>
@@ -49,23 +48,14 @@
 #include "ThreadedDisplayRefreshMonitorPlayStation.h"
 #endif
 
-#if ENABLE(DAMAGE_TRACKING)
-#include <WebCore/Region.h>
-#endif
-
 namespace WebCore {
+class CoordinatedTileManager;
 class Damage;
 class IntRect;
 class IntSize;
 class GraphicsLayer;
 class GraphicsLayerFactory;
 class NativeImage;
-class SkiaPaintingEngine;
-#if USE(CAIRO)
-namespace Cairo {
-class PaintingEngine;
-}
-#endif
 }
 
 namespace WebKit {
@@ -124,12 +114,6 @@ public:
     WebCore::PlatformDisplayID displayID() const { return m_displayID; }
 #endif
 
-#if ENABLE(DAMAGE_TRACKING)
-    void notifyFrameDamageForTesting(WebCore::Region&&);
-    void resetDamageHistoryForTesting();
-    void foreachRegionInDamageHistoryForTesting(Function<void(const WebCore::Region&)>&&);
-#endif
-
 private:
     void updateRootLayer();
     WebCore::FloatRect visibleContentsRect() const;
@@ -142,8 +126,6 @@ private:
 
     // CoordinatedPlatformLayer::Client
     WebCore::CoordinatedTileManager& tileManager() const LIFETIME_BOUND override { return *m_tileManager; }
-    void didChangeLayerPendingScrollingPosition(WebCore::CoordinatedPlatformLayer&) override;
-    void didApplyLayerScrollingPositions() override;
     Ref<WebCore::CoordinatedImageBackingStore> imageBackingStore(Ref<WebCore::NativeImage>&&) override;
 
     void attachLayer(WebCore::CoordinatedPlatformLayer&) override;
@@ -151,6 +133,8 @@ private:
     void notifyCompositionRequired() override;
     bool isCompositionRequiredOrOngoing() const override;
     void requestComposition(WebCore::CompositionReason) override;
+    void didChangeLayerPendingScrollingPosition(WebCore::CoordinatedPlatformLayer&) override;
+    void didApplyLayerScrollingPositions() override;
     RunLoop* compositingRunLoop() const override;
     int maxTextureSize() const override;
     void willPaintTile() override { };
@@ -177,7 +161,7 @@ private:
     bool m_pendingForceRepaint { false };
 #endif
     bool m_isFlushingLayers { false };
-    bool m_waitUntilPaintingComplete { false };
+    bool m_waitUntilPaintingFinished { false };
     bool m_isSuspended { false };
     bool m_isWaitingForRenderer { false };
     bool m_scheduledWhileWaitingForRenderer { false };
@@ -186,7 +170,7 @@ private:
 #if ENABLE(SCROLLING_THREAD)
     bool m_compositionRequiredInScrollingThread { false };
 #endif
-    RefPtr<ThreadedCompositor> m_compositor;
+    const RefPtr<ThreadedCompositor> m_compositor;
     struct {
         CompletionHandler<void()> callback;
 #if HAVE(DISPLAY_LINK)
@@ -203,12 +187,6 @@ private:
     HashMap<uint64_t, Ref<WebCore::CoordinatedImageBackingStore>> m_imageBackingStores;
 
     uint32_t m_compositionRequestID { 0 };
-
-#if ENABLE(DAMAGE_TRACKING)
-    Lock m_frameDamageHistoryForTestingLock;
-    Vector<WebCore::Region> m_frameDamageHistoryForTesting WTF_GUARDED_BY_LOCK(m_frameDamageHistoryForTestingLock);
-    std::shared_ptr<WebCore::Damage> m_damageInGlobalCoordinateSpace;
-#endif
 };
 
 } // namespace WebKit
