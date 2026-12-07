@@ -36,7 +36,7 @@
 #include <windows.h>
 #endif
 
-#if PAS_OS(LINUX) || PAS_PLATFORM(PLAYSTATION)
+#if PAS_OS(LINUX) || PAS_OS(HAIKU) || PAS_PLATFORM(PLAYSTATION)
 #include <time.h>
 #endif
 
@@ -85,6 +85,15 @@ uint64_t pas_get_current_monotonic_time_nanoseconds(void)
 {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC_COARSE, &ts);
+    return ts.tv_sec * 1.0e9 + ts.tv_nsec;
+}
+
+#elif PAS_OS(HAIKU)
+
+uint64_t pas_get_current_monotonic_time_nanoseconds(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts); /* Haiku has no CLOCK_MONOTONIC_COARSE. */
     return ts.tv_sec * 1.0e9 + ts.tv_nsec;
 }
 
