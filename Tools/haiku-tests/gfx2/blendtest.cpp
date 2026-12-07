@@ -1,3 +1,7 @@
+// Copyright (c) 2026 Dru Satori @ Druware Software Designs
+// SPDX-License-Identifier: MIT
+// License text: RENKU-LICENSE.md at the repository root.
+
 // Self-check for Source/WebCore/platform/graphics/haiku/SoftwareBlendHaiku.h.
 // c++ -std=c++20 -I Source/WebCore/platform/graphics/haiku Tools/haiku-tests/gfx2/blendtest.cpp -o /tmp/blendtest && /tmp/blendtest
 #include "SoftwareBlendHaiku.h"

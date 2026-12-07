@@ -1,3 +1,7 @@
+// Copyright (c) 2026 Dru Satori @ Druware Software Designs
+// SPDX-License-Identifier: MIT
+// License text: RENKU-LICENSE.md at the repository root.
+
 // Probe for the app_server bug behind "content after mix-blend-mode vanishes": a clip set and popped
 // inside a BView::BeginLayer layer keeps clipping later drawing in that layer, because
 // CanvasCallbacks::PopState (src/servers/app/ServerPicture.cpp) does not call UpdateCurrentDrawingRegion().

@@ -1,5 +1,6 @@
 /*
  * Copyright (C) 2010 Stephan Aßmus <superstippi@gmx.de>
+ * Copyright (C) 2026 Dru Satori @ Druware Software Designs
  *
  * All rights reserved.
  *

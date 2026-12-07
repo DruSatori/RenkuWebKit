@@ -2,6 +2,7 @@
  * Copyright (C) 2007 Ryan Leavengood <leavengood@gmail.com>
  * Copyright (C) 2009 Maxime Simon <simon.maxime@gmail.com>
  * Copyright (C) 2010 Stephan Aßmus <superstippi@gmx.de>
+ * Copyright (C) 2026 Dru Satori @ Druware Software Designs
  *
  * All rights reserved.
  *
