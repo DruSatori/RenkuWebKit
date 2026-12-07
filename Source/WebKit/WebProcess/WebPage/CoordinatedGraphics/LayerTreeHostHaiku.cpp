@@ -74,11 +74,7 @@ LayerTreeHost::LayerTreeHost(WebPage& webPage, WebCore::PlatformDisplayID displa
 #if !HAVE(DISPLAY_LINK)
     , m_displayID(displayID)
 #endif
-#if USE(CAIRO)
-    , m_paintingEngine(Cairo::PaintingEngine::create())
-#elif USE(SKIA)
-    , m_skiaPaintingEngine(SkiaPaintingEngine::create())
-#endif
+    , m_tileManager(CoordinatedTileManager::create())
 {
     {
         auto& rootLayer = m_sceneState->rootLayer();
@@ -425,12 +421,20 @@ int LayerTreeHost::maxTextureSize() const
     return m_compositor->maxTextureSize();
 }
 
-#if USE(CAIRO)
-Cairo::PaintingEngine& LayerTreeHost::paintingEngine()
+void LayerTreeHost::didChangeLayerPendingScrollingPosition(CoordinatedPlatformLayer& layer)
 {
-    return *m_paintingEngine;
+    m_sceneState->didChangeLayerPendingScrollingPosition(layer);
 }
+
+void LayerTreeHost::didApplyLayerScrollingPositions()
+{
+    m_sceneState->commitPendingScrollingPositions();
+
+#if ENABLE(SCROLLING_THREAD)
+    if (ScrollingThread::isCurrentThread() && std::exchange(m_compositionRequiredInScrollingThread, false))
+        requestComposition(CompositionReason::AsyncScrolling);
 #endif
+}
 
 Ref<CoordinatedImageBackingStore> LayerTreeHost::imageBackingStore(Ref<NativeImage>&& nativeImage)
 {

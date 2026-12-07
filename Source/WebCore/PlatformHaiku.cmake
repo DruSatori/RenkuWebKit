@@ -11,6 +11,10 @@ if (USE_TEXTURE_MAPPER)
 include(platform/TextureMapper.cmake)
 endif ()
 
+if (USE_COORDINATED_GRAPHICS)
+    include(platform/CoordinatedGraphics.cmake)
+endif ()
+
 # Enable all GNU and BSD extensions
 add_definitions(-D_DEFAULT_SOURCE)
 
@@ -18,8 +22,6 @@ if (USE_CURL)
   include(platform/Curl.cmake)
   list(APPEND WebCore_SOURCES
     platform/network/haiku/CurlSSLHandleHaiku.cpp
-    platform/network/curl/CurlCacheEntry.cpp
-    platform/network/curl/CurlCacheManager.cpp
   )
 else ()
   list(APPEND WebCore_INCLUDE_DIRECTORIES
@@ -60,12 +62,13 @@ list(APPEND WebCore_INCLUDE_DIRECTORIES
   "${THIRDPARTY_DIR}/ANGLE/"
   "${THIRDPARTY_DIR}/ANGLE/include/KHR"
   "${THIRDPARTY_DIR}/ANGLE/include/GLSLANG"
-  "${WEBCORE_DIR}/page/scrolling/coordinatedgraphics"
+  "${WEBCORE_DIR}/page/scrolling/coordinated"
   "${WEBCORE_DIR}/platform/glib"
   "${WEBCORE_DIR}/platform/haiku"
   "${WEBCORE_DIR}/platform/graphics/egl"
   "${WEBCORE_DIR}/platform/graphics/opengl"
   "${WEBCORE_DIR}/platform/graphics/opentype"
+  "${WEBCORE_DIR}/platform/graphics/coordinated"
   "${WEBCORE_DIR}/platform/graphics/texmap/coordinated"
   "${WEBCORE_DIR}/platform/mediacapabilities"
   "${WEBCORE_DIR}/platform/graphics/opengl"

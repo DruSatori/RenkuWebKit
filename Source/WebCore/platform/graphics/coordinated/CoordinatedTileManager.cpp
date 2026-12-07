@@ -218,7 +218,7 @@ void CoordinatedTileManager::didFinishRenderingUpdate()
     WTFEndSignpost(this, TilePaintingTaskQueueSort);
 }
 
-#elif USE(CAIRO)
+#elif USE(CAIRO) || USE(HAIKU)
 
 std::unique_ptr<CoordinatedTileManager> CoordinatedTileManager::create()
 {
@@ -226,7 +226,9 @@ std::unique_ptr<CoordinatedTileManager> CoordinatedTileManager::create()
 }
 
 CoordinatedTileManager::CoordinatedTileManager()
+#if USE(CAIRO)
     : m_paintingEngine(Cairo::PaintingEngine::create())
+#endif
 {
 }
 
@@ -236,7 +238,11 @@ Ref<CoordinatedTileBuffer> CoordinatedTileManager::schedulePaint(GraphicsLayerCo
     scaledDirtyRect.scale(1 / contentsScale);
 
     auto buffer = CoordinatedUnacceleratedTileBuffer::create(dirtyRect.size(), contentsOpaque ? CoordinatedTileBuffer::NoFlags : CoordinatedTileBuffer::SupportsAlpha, 0, CoordinatedTileBuffer::IsInScrollDirection::No, std::nullopt);
+#if USE(CAIRO)
     m_paintingEngine->paint(layer, buffer.get(), dirtyRect, enclosingIntRect(scaledDirtyRect), IntRect { { }, dirtyRect.size() }, contentsScale);
+#else
+    UNUSED_PARAM(layer); // Haiku has no tile painting engine; tiles stay unpainted as before the merge.
+#endif
     return buffer;
 }
 

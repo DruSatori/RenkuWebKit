@@ -62,7 +62,7 @@ public:
 #if USE(SKIA)
     explicit CoordinatedTileManager(sk_sp<GrContextThreadSafeProxy>&&);
     static std::unique_ptr<CoordinatedTileManager> create(sk_sp<GrContextThreadSafeProxy>&&);
-#elif USE(CAIRO)
+#elif USE(CAIRO) || USE(HAIKU)
     static std::unique_ptr<CoordinatedTileManager> create();
     CoordinatedTileManager();
 #endif
@@ -81,7 +81,7 @@ public:
 
     Ref<SkiaRecordingResult> record(const GraphicsLayerCoordinated&, const IntRect& recordRect, bool contentsOpaque, float contentsScale, unsigned dirtyTilesCount);
     Ref<CoordinatedTileBuffer> scheduleReplay(const GraphicsLayerCoordinated&, const Ref<SkiaRecordingResult>&, const IntRect& tileRect, const IntRect& dirtyRect, unsigned distance, bool isInScrollDirection);
-#elif USE(CAIRO)
+#elif USE(CAIRO) || USE(HAIKU)
     Ref<CoordinatedTileBuffer> schedulePaint(GraphicsLayerCoordinated&, const IntRect& dirtyRect, bool contentsOpaque, float contentsScale);
 #endif
 
