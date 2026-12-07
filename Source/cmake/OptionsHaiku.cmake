@@ -21,7 +21,9 @@ add_definitions(-D_GNU_SOURCE)
 add_definitions(-DLOG_DISABLED=0 -DERROR_DISABLED=0 -DFATAL_DISABLED=0)
 
 set(ENABLE_WEBKIT ON)
-set(ENABLE_WEBKIT_LEGACY ON)
+# WebKit2 only: upstream main builds WebKitLegacy with CMake for Cocoa only, and
+# libWebKit carries its own copy of WebCore.
+set(ENABLE_WEBKIT_LEGACY OFF)
 
 set(USE_ANGLE_EGL OFF)
 
