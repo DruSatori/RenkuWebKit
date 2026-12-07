@@ -165,6 +165,11 @@ if (LD_SUPPORTS_DISABLE_NEW_DTAGS)
     add_link_options("LINKER:--disable-new-dtags")
 endif ()
 
+# Haiku's runtime_loader does not apply DT_RELR relocations: binaries linked
+# with them crash in their static initializers.
+if (HAIKU)
+    set(LD_SUPPORTS_PACK_RELATIVE_RELOCS OFF)
+endif ()
 option(LD_PACK_RELATIVE_RELOCS "Pack relative relocations using DT_RELR" ${LD_SUPPORTS_PACK_RELATIVE_RELOCS})
 if (LD_PACK_RELATIVE_RELOCS)
     add_link_options("LINKER:-z,pack-relative-relocs")
