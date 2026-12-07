@@ -84,6 +84,7 @@ list(APPEND WebCore_SOURCES
 
   page/haiku/DragControllerHaiku.cpp
   page/haiku/EventHandlerHaiku.cpp
+  page/haiku/QuirkTableHaiku.cpp
   page/haiku/ResourceUsageOverlayHaiku.cpp
   page/haiku/ResourceUsageThreadHaiku.cpp
 
@@ -277,6 +278,11 @@ if (ENABLE_WEB_AUDIO)
 endif ()
 
 # Directory listing template for FTP/file/gopher directory listings.
+# QuirkTableHaiku.cpp reads <root>/data/WebKit/quirks/QuirkTable.json, <root> being
+# the parent of the lib directory: the build tree, and the install prefix.
+configure_file(page/QuirkTable.json ${CMAKE_BINARY_DIR}/${DATA_INSTALL_DIR}/quirks/QuirkTable.json COPYONLY)
+install(FILES page/QuirkTable.json DESTINATION ${CMAKE_INSTALL_PREFIX}/${DATA_INSTALL_DIR}/quirks)
+
 install(FILES "${WEBCORE_DIR}/platform/haiku/resources/Directory Listing Template.html"
     DESTINATION ${CMAKE_INSTALL_PREFIX}/${DATA_INSTALL_DIR})
 

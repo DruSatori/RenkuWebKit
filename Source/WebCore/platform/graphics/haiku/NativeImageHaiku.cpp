@@ -49,6 +49,13 @@ ColorSpace NativeImage::colorSpace() const
     return ColorSpace::SRGB();
 }
 
+NativeImage::UnpremultipliedPixels NativeImage::unpremultipliedPixels() const
+{
+    // shortcut: not provided (empty means the caller composites instead, as on Cairo); B_RGBA32
+    // bitmaps are already unpremultiplied BGRA, so this could be a swizzle if a caller needs it.
+    return { };
+}
+
 std::optional<Color> NativeImage::singlePixelSolidColor() const
 {
     if (size() != IntSize(1, 1))

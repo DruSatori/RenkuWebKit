@@ -179,6 +179,7 @@ list(APPEND WebKit_LIBRARIES
     ${OPENGL_LIBRARIES}
     ${PNG_LIBRARIES}
     ${SQLITE_LIBRARIES}
+    tracker # BFilePanel (file chooser); came in through libWebKitLegacy before
     -Wl,--whole-archive WTF -Wl,--no-whole-archive
 )
 

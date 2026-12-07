@@ -227,6 +227,19 @@ void CoordinatedUnacceleratedTileBuffer::finishPainting()
 }
 #endif
 
+#if USE(HAIKU)
+// No Haiku tile painting engine yet (CoordinatedTileManager leaves tiles unpainted):
+// the tile is just the allocated, cleared buffer.
+bool CoordinatedUnacceleratedTileBuffer::prepareForPainting()
+{
+    return tryAllocateData();
+}
+
+void CoordinatedUnacceleratedTileBuffer::finishPainting()
+{
+}
+#endif
+
 #if USE(SKIA)
 bool CoordinatedUnacceleratedTileBuffer::prepareForPainting()
 {

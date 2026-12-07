@@ -136,6 +136,11 @@ ColorSpace ShareableBitmapConfiguration::validateColorSpace(WebCore::ColorSpace 
     return space;
 }
 
+RefPtr<NativeImage> ShareableBitmap::createNativeImage()
+{
+    return NativeImage::create(createPlatformImage());
+}
+
 void ShareableBitmap::setOwnershipOfMemory(const ProcessIdentity&)
 {
 }
