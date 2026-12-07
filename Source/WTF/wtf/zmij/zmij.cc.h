@@ -149,6 +149,9 @@ constexpr bool is_big_endian = true;
 constexpr bool is_big_endian = false;
 #endif
 
+#ifdef bswap64
+#undef bswap64 // Haiku's bsd/endian.h defines bswap64 as a macro.
+#endif
 inline auto bswap64(uint64_t x) noexcept -> uint64_t {
 #if ZMIJ_HAS_BUILTIN(__builtin_bswap64)
   return __builtin_bswap64(x);

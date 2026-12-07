@@ -837,34 +837,26 @@ static constexpr bool unreachableForValue = false;
 
 #elif USE(HAIKU)
 
-#define BEDC_SEND(channel, color, file, line, function, ...) do { \
-    if (LOG_CHANNEL(channel).state != WTFLogChannelState::Off) { \
+// Haiku backend for the shared RELEASE_LOG macros below: the BeDC debug console, priority = colour.
+#define WTF_RELEASE_LOG_PRIORITY_DEFAULT (DC_BLUE)
+#define WTF_RELEASE_LOG_PRIORITY_INFO (DC_GREEN)
+#define WTF_RELEASE_LOG_PRIORITY_DEBUG (DC_BLUE)
+#define WTF_RELEASE_LOG_PRIORITY_ERROR (DC_YELLOW)
+#define WTF_RELEASE_LOG_PRIORITY_FAULT (DC_RED)
+#define WTF_RELEASE_LOG_WITH_LEVEL_PRIORITY(logLevel) WTF_RELEASE_LOG_PRIORITY_INFO
+
+#define WTF_RELEASE_LOG_SEND(channel, priority, file, line, function, fmt, ...) do { \
+    auto& logChannel = (channel); \
+    if (logChannel.state != WTFLogChannelState::Off) { \
         app_info appInfo; \
         be_app->GetAppInfo(&appInfo); \
-        BeDC dc(appInfo.signature, color); \
-        dc.SendFormat("FILE:%s LINE:%s FUNC:%s CHANNEL: %s", file, line, function, LOG_CHANNEL(channel).name); \
-        dc.SendFormat(__VA_ARGS__); \
+        BeDC dc(appInfo.signature, priority); \
+        dc.SendFormat("FILE:%s LINE:%u FUNC:%s CHANNEL: %s", file, static_cast<unsigned>(line), function, logChannel.name); \
+        dc.SendFormat(fmt WTF_LOG_PRINTF_ARGS(__VA_ARGS__)); \
     } \
 } while (0)
 
-#define _XSTRINGIFY(line) #line
-#define _STRINGIFY(line) _XSTRINGIFY(line)
-#define RELEASE_LOG(channel, ...) BEDC_SEND(channel, DC_BLUE, __FILE__, _STRINGIFY(__LINE__), __func__, __VA_ARGS__)
-#define RELEASE_LOG_ERROR(channel, ...) BEDC_SEND(channel, DC_YELLOW, __FILE__, _STRINGIFY(__LINE__), __func__, __VA_ARGS__)
-#define RELEASE_LOG_FAULT(channel, ...) BEDC_SEND(channel, DC_RED, __FILE__, _STRINGIFY(__LINE__), __func__, __VA_ARGS__)
-#define RELEASE_LOG_FAULT_WITH_PAYLOAD(channel, format, ...) BEDC_SEND(channel, DC_RED, __FILE__, _STRINGIFY(__LINE__), __func__, format __VA_OPT__(, SAFE_PRINTF_TYPE(__VA_ARGS__)))
-#define RELEASE_LOG_INFO(channel, ...) BEDC_SEND(channel, DC_GREEN, __FILE__, _STRINGIFY(__LINE__), __func__, __VA_ARGS__)
-#define RELEASE_LOG_DEBUG(channel, ...) BEDC_SEND(channel, DC_BLUE, __FILE__, _STRINGIFY(__LINE__), __func__, __VA_ARGS__)
-
-#define RELEASE_LOG_WITH_LEVEL(channel, logLevel, ...) do { \
-    if (LOG_CHANNEL(channel).level >= (logLevel)) \
-        BEDC_SEND(channel, DC_GREEN, __FILE__, _STRINGIFY(__LINE__), __func__, __VA_ARGS__); \
-} while (0)
-
-#define RELEASE_LOG_WITH_LEVEL_IF(isAllowed, channel, logLevel, ...) do { \
-    if ((isAllowed) && LOG_CHANNEL(channel).level >= (logLevel)) \
-        BEDC_SEND(channel, DC_GREEN, __FILE__, _STRINGIFY(__LINE__), __func__, __VA_ARGS__); \
-} while (0)
+#define RELEASE_LOG_FAULT_WITH_PAYLOAD(channel, format, ...) RELEASE_LOG_FAULT(channel, format __VA_OPT__(, SAFE_PRINTF_TYPE(__VA_ARGS__)))
 
 #elif USE(OS_LOG)
 
