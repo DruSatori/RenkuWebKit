@@ -246,7 +246,7 @@ public:
 
     void flushCompositingState(const OptionSet<CompositionReason>&);
 
-#if USE(CAIRO)
+#if USE(CAIRO) || USE(HAIKU)
     bool hasPendingTilesCreation() const { assertIsMainThread(); return m_pendingTilesCreation; }
 #endif
     bool hasPendingBackingStoreTileUpdates() const;
@@ -412,7 +412,7 @@ private:
 
     // Accessed only from the main thread.
     bool m_drawsContent WTF_GUARDED_BY_CAPABILITY(mainThread) { false };
-#if USE(CAIRO)
+#if USE(CAIRO) || USE(HAIKU)
     bool m_pendingTilesCreation WTF_GUARDED_BY_CAPABILITY(mainThread) { false };
 #endif
     bool m_needsTilesUpdate WTF_GUARDED_BY_CAPABILITY(mainThread) { false };

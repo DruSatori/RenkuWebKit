@@ -211,7 +211,7 @@ void RenderThemeHaiku::adjustMenuListButtonStyle(Style::ComputedStyle& style, co
 
     // Calculate our min-height
     const int menuListButtonMinHeight = 20;
-    int minHeight = style.computedFontSize();
+    int minHeight = style.usedFontSize();
     minHeight = std::max(minHeight, menuListButtonMinHeight);
 
     style.setMinHeight(WebCore::Style::MinimumSize::Fixed { minHeight });
@@ -381,50 +381,50 @@ Color RenderThemeHaiku::systemColor(CSSValueID cssValueID, OptionSet<StyleColorO
     const bool useDarkAppearance = options.contains(StyleColorOptions::UseDarkAppearance);
 
     switch (cssValueID) {
-    case CSSValueButtonface:
+    case CSSValueID::Buttonface:
         return colorForValue(B_CONTROL_BACKGROUND_COLOR, useDarkAppearance);
 
     // Doesn't exist?
-    //case CSSValueButtonborder:
+    //case CSSValueID::Buttonborder:
     //    return colorForValue(B_CONTROL_BORDER_COLOR, useDarkAppearence);
 
-    case CSSValueActivebuttontext:
-    case CSSValueButtontext:
+    case CSSValueID::Activebuttontext:
+    case CSSValueID::Buttontext:
         return colorForValue(B_CONTROL_TEXT_COLOR, useDarkAppearance);
 
-    case CSSValueField:
-    case CSSValueCanvas:
-    case CSSValueWindow:
+    case CSSValueID::Field:
+    case CSSValueID::Canvas:
+    case CSSValueID::Window:
         return colorForValue(B_DOCUMENT_BACKGROUND_COLOR, useDarkAppearance);
 
-    case CSSValueCanvastext:
-    case CSSValueFieldtext:
+    case CSSValueID::Canvastext:
+    case CSSValueID::Fieldtext:
         return colorForValue(B_DOCUMENT_TEXT_COLOR, useDarkAppearance);
 
-    case CSSValueWebkitFocusRingColor:
-    case CSSValueActiveborder:
-    case CSSValueHighlight:
+    case CSSValueID::WebkitFocusRingColor:
+    case CSSValueID::Activeborder:
+    case CSSValueID::Highlight:
         return colorForValue(B_CONTROL_HIGHLIGHT_COLOR, useDarkAppearance);
 
-    case CSSValueHighlighttext:
+    case CSSValueID::Highlighttext:
         return colorForValue(B_CONTROL_TEXT_COLOR, useDarkAppearance);
 
-    case CSSValueWebkitLink:
-    case CSSValueLinktext:
+    case CSSValueID::WebkitLink:
+    case CSSValueID::Linktext:
         return colorForValue(B_LINK_TEXT_COLOR, useDarkAppearance);
 
-    case CSSValueVisitedtext:
+    case CSSValueID::Visitedtext:
         return colorForValue(B_LINK_VISITED_COLOR, useDarkAppearance);
 
-    // case CSSValueWebkitActivetext:
-    case CSSValueWebkitActivelink:
+    // case CSSValueID::WebkitActivetext:
+    case CSSValueID::WebkitActivelink:
         return colorForValue(B_LINK_ACTIVE_COLOR, useDarkAppearance);
 
     /* is there any haiku colors that make sense to use here?
-    case CSSValueSelecteditem:
-    case CSSValueSelecteditemtext:
-    case CSSValueMark:
-    case CSSValueMarkText:
+    case CSSValueID::Selecteditem:
+    case CSSValueID::Selecteditemtext:
+    case CSSValueID::Mark:
+    case CSSValueID::MarkText:
     */
     default:
         return RenderTheme::systemColor(cssValueID, options);

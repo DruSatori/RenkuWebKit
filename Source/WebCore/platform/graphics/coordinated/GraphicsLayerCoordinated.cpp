@@ -875,7 +875,7 @@ void GraphicsLayerCoordinated::flushCompositingState(const FloatRect& visibleRec
 
     recursiveCommitChanges(commitState);
 
-#if USE(CAIRO)
+#if USE(CAIRO) || USE(HAIKU)
     bool hasPendingTilesCreation = updateBackingStoresIfNeeded();
     if (hasPendingTilesCreation)
         client().notifySubsequentFlushRequired(this);
@@ -1452,7 +1452,7 @@ bool GraphicsLayerCoordinated::needsCommit(CommitState& commitState) const
     if (isRunningTransformAnimation() || m_hasDescendantsWithRunningTransformAnimations)
         return true;
 
-#if USE(CAIRO)
+#if USE(CAIRO) || USE(HAIKU)
     if (m_platformLayer->hasPendingTilesCreation() || m_hasDescendantsWithPendingTilesCreation)
         return true;
 #endif
@@ -1491,7 +1491,7 @@ void GraphicsLayerCoordinated::recursiveCommitChanges(CommitState& commitState, 
     if (RefPtr replicaLayer = downcast<GraphicsLayerCoordinated>(m_replicaLayer))
         replicaLayer->commitLayerChanges(childCommitState, pageScaleFactor, baseRelativePosition, affectedByTransformAnimation);
 
-#if USE(CAIRO)
+#if USE(CAIRO) || USE(HAIKU)
     bool hasDescendantsWithPendingTilesCreation = false;
 #endif
     bool hasDescendantsWithRunningTransformAnimations = false;
@@ -1499,7 +1499,7 @@ void GraphicsLayerCoordinated::recursiveCommitChanges(CommitState& commitState, 
         auto& child = downcast<GraphicsLayerCoordinated>(currentChild.get());
         child.recursiveCommitChanges(childCommitState, pageScaleFactor, positionRelativeToBase, affectedByPageScale);
 
-#if USE(CAIRO)
+#if USE(CAIRO) || USE(HAIKU)
         if (child.coordinatedPlatformLayer().hasPendingTilesCreation() || child.m_hasDescendantsWithPendingTilesCreation)
             hasDescendantsWithPendingTilesCreation = true;
 #endif
@@ -1508,13 +1508,13 @@ void GraphicsLayerCoordinated::recursiveCommitChanges(CommitState& commitState, 
     }
 
     m_hasDescendantsWithPendingChanges = false;
-#if USE(CAIRO)
+#if USE(CAIRO) || USE(HAIKU)
     m_hasDescendantsWithPendingTilesCreation = hasDescendantsWithPendingTilesCreation;
 #endif
     m_hasDescendantsWithRunningTransformAnimations = hasDescendantsWithRunningTransformAnimations;
 }
 
-#if USE(CAIRO)
+#if USE(CAIRO) || USE(HAIKU)
 bool GraphicsLayerCoordinated::updateBackingStoresIfNeeded()
 {
     bool hasPendingTilesCreation = false;

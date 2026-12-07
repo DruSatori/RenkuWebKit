@@ -43,8 +43,8 @@ void
 FontPlatformData::findMatchingFontFamily(const AtomString& familyName, font_family& fontFamily)
 {
     UTF8CString familyNameUTF8 = makeUTF8CString(familyName.string());
-    if (BFont().SetFamilyAndStyle(familyNameUTF8.data(), 0) == B_OK)
-        strlcpy(fontFamily, familyNameUTF8.data(), B_FONT_FAMILY_LENGTH);
+    if (BFont().SetFamilyAndStyle(familyNameUTF8.legacyCStringPointer(), 0) == B_OK)
+        strlcpy(fontFamily, familyNameUTF8.legacyCStringPointer(), B_FONT_FAMILY_LENGTH);
     else {
         // If no font family is found for the given name, we use a generic font.
 

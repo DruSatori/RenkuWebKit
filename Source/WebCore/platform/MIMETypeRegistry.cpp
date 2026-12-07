@@ -445,7 +445,7 @@ String MIMETypeRegistry::mimeTypeForPath(StringView path)
     // have a mime type file attribute.
     // If this is a local path, get an entry while also resolving symbolic
     // links and get the mime type info.
-    BString localPath(path.utf8().data());
+    BString localPath(makeUTF8CString(path).legacyCStringPointer());
     int offset = 0;
     if (localPath.FindFirst("file://") == 0 && localPath.Length() > 7) {
         offset = 7;

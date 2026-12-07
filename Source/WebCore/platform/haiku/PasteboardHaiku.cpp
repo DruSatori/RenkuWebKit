@@ -112,10 +112,10 @@ void Pasteboard::writeString(const String& type, const String& data)
 
         if (bdata) {
             UTF8CString typeUTF8 = makeUTF8CString(type);
-            bdata->RemoveName(typeUTF8.data());
+            bdata->RemoveName(typeUTF8.legacyCStringPointer());
 
             UTF8CString dataUTF8 = makeUTF8CString(data);
-            if (bdata->AddData(typeUTF8.data(), B_MIME_TYPE,
+            if (bdata->AddData(typeUTF8.legacyCStringPointer(), B_MIME_TYPE,
                     dataUTF8.data(), dataUTF8.length()) == B_OK)
                 result = true;
         }

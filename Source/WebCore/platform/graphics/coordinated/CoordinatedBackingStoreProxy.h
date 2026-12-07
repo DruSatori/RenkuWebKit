@@ -204,7 +204,7 @@ private:
 #else
     IntSize m_scrollDirection;
 #endif
-#if USE(CAIRO)
+#if USE(CAIRO) || USE(HAIKU)
     bool m_pendingTileCreation { false };
 #endif
     IntRect m_contentsRect;
