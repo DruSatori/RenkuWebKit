@@ -42,8 +42,8 @@ class ImageBufferHaikuSurfaceBackend : public ImageBufferBackend {
     WTF_DEPRECATED_MAKE_FAST_ALLOCATED(ImageBufferHaikuSurfaceBackend);
     WTF_MAKE_NONCOPYABLE(ImageBufferHaikuSurfaceBackend);
 public:
-    static std::unique_ptr<ImageBufferHaikuSurfaceBackend> create(const ImageBufferBackend::Parameters&, const ImageBufferCreationContext&);
-    static std::unique_ptr<ImageBufferHaikuSurfaceBackend> create(const ImageBufferBackend::Parameters&, const GraphicsContext&);
+    static std::unique_ptr<ImageBufferHaikuSurfaceBackend> create(const ImageBufferParameters&, const ImageBufferCreationContext&);
+    static std::unique_ptr<ImageBufferHaikuSurfaceBackend> create(const ImageBufferParameters&, const GraphicsContext&);
     ~ImageBufferHaikuSurfaceBackend();
 
     GraphicsContext& context() override;
@@ -55,13 +55,13 @@ public:
     unsigned bytesPerRow() const override;
     bool canMapBackingStore() const override { return true; }
 
-    static size_t calculateMemoryCost(const Parameters&);
+    static size_t calculateMemoryCost(const ImageBufferParameters&);
 
     String debugDescription() const override { return ASCIILiteral::fromLiteralUnsafe("haiku image"); }
 
 protected:
-    ImageBufferHaikuSurfaceBackend(const Parameters& parameters, const IntSize& backendSize);
-    ImageBufferHaikuSurfaceBackend(const Parameters& parameters);
+    ImageBufferHaikuSurfaceBackend(const ImageBufferParameters& parameters, const IntSize& backendSize);
+    ImageBufferHaikuSurfaceBackend(const ImageBufferParameters& parameters);
 
 private:
     ImageBufferData m_data;

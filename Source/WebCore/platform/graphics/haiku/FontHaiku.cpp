@@ -42,7 +42,7 @@
 
 namespace WebCore {
 
-void FontCascade::drawGlyphs(GraphicsContext& graphicsContext, const Font& font,
+void FontCascade::drawGlyphs(GraphicsContext& graphicsContext, const FontBase& font,
     std::span<const GlyphBufferGlyph> glyphs, std::span<const GlyphBufferAdvance> advances,
     const FloatPoint& point, WebCore::FontSmoothingMode smoothing)
 {

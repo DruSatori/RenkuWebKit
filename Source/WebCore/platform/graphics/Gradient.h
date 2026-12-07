@@ -118,7 +118,7 @@ public:
 #endif
 
 #if USE(HAIKU)
-    const BGradient& getHaikuGradient();
+    const BGradient& getHaikuGradient() const;
 #endif
 
 #if USE(CG)
@@ -148,7 +148,7 @@ private:
 #endif
 
 #if USE(HAIKU)
-    std::unique_ptr<BGradient> m_gradient;
+    mutable std::unique_ptr<BGradient> m_gradient;
 #endif
 
     mutable WeakHashSet<RenderingResourceObserver> m_observers;

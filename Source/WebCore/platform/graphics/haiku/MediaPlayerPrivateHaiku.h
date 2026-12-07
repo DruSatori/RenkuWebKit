@@ -95,7 +95,7 @@ public:
         bool didLoadingProgress() const override;
 
         void paint(GraphicsContext&, const FloatRect&) override;
-        DestinationColorSpace colorSpace() override;
+        ColorSpace colorSpace() override;
 
     constexpr MediaPlayerType mediaPlayerType() const final { return MediaPlayerType::Haiku; }
 private:

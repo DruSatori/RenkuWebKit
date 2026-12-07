@@ -49,7 +49,7 @@ namespace WebCore {
 static const float smallCapsFraction = 0.7;
 static const float emphasisMarkFraction = 0.5;
 
-void Font::platformInit()
+void FontBase::platformInit()
 {
     const BFont* font = m_platformData.font();
     if (!font)
@@ -83,7 +83,7 @@ void Font::platformDestroy()
 
 RefPtr<Font> Font::platformCreateScaledFont(const FontDescription& fontDescription, float scaleFactor) const
 {
-    const float scaledSize = lroundf(fontDescription.computedSize() * scaleFactor);
+    const float scaledSize = lroundf(fontDescription.usedSize() * scaleFactor);
     return Font::create(FontPlatformData::cloneWithSize(m_platformData, scaledSize));
 }
 

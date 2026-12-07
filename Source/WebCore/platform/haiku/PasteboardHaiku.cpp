@@ -40,6 +40,7 @@
 #include "markup.h"
 #include "Image.h"
 #include "NativeImage.h"
+#include "ShareableBitmap.h"
 
 #include <support/Locker.h>
 #include <app/Clipboard.h>
@@ -110,10 +111,10 @@ void Pasteboard::writeString(const String& type, const String& data)
         BMessage* bdata = be_clipboard->Data();
 
         if (bdata) {
-            CString typeUTF8 = type.utf8();
+            UTF8CString typeUTF8 = makeUTF8CString(type);
             bdata->RemoveName(typeUTF8.data());
 
-            CString dataUTF8 = data.utf8();
+            UTF8CString dataUTF8 = makeUTF8CString(data);
             if (bdata->AddData(typeUTF8.data(), B_MIME_TYPE,
                     dataUTF8.data(), dataUTF8.length()) == B_OK)
                 result = true;
@@ -169,10 +170,9 @@ void Pasteboard::writePlainText(const String& text, SmartReplaceOption smartRepl
 }
 
 
-void WebCore::Pasteboard::write(WebCore::PasteboardImage const& pasteboardImage)
+void WebCore::Pasteboard::write(WebCore::PasteboardImage&& pasteboardImage)
 {
-    RefPtr nativeImage = pasteboardImage.image ? pasteboardImage.image->currentNativeImage() : nullptr;
-    PlatformImagePtr bitmap = nativeImage ? nativeImage->platformImage() : nullptr;
+    PlatformImagePtr bitmap = pasteboardImage.bitmap ? pasteboardImage.bitmap->createPlatformImage() : nullptr;
     BMessage archive;
     if (!bitmap || bitmap->Archive(&archive) != B_OK)
         return;
@@ -212,9 +212,9 @@ void WebCore::Pasteboard::write(WebCore::PasteboardWebContent const& content)
     if (!data)
         return;
 
-    data->AddData("text/html", B_MIME_TYPE, content.markup.utf8().data(), content.markup.utf8().length());
+    data->AddData("text/html", B_MIME_TYPE, makeUTF8CString(content.markup).legacyCStringPointer(), makeUTF8CString(content.markup).length());
 
-    data->AddData("text/plain", B_MIME_TYPE, content.text.utf8().data(), content.text.utf8().length());
+    data->AddData("text/plain", B_MIME_TYPE, makeUTF8CString(content.text).legacyCStringPointer(), makeUTF8CString(content.text).length());
 
     be_clipboard->Commit();
 }
@@ -312,7 +312,7 @@ RefPtr<DocumentFragment> Pasteboard::documentFragment(LocalFrame& frame, const S
     const char* buffer = 0;
     ssize_t bufferLength;
     if (data->FindData("text/html", B_MIME_TYPE, reinterpret_cast<const void**>(&buffer), &bufferLength) == B_OK) {
-        RefPtr<TextResourceDecoder> decoder = TextResourceDecoder::create(ASCIILiteral::fromLiteralUnsafe("text/plain"), PAL::UTF8Encoding(), true);
+        RefPtr<TextResourceDecoder> decoder = TextResourceDecoder::create(TextResourceDecoder::ContentType::PlainText, PAL::UTF8Encoding(), true);
         StringBuilder html;
         html.append(decoder->decode(std::span<const unsigned char>((const unsigned char*)buffer, bufferLength)));
         html.append(decoder->flush());
@@ -385,7 +385,7 @@ String Pasteboard::readString(const String& type)
         const char* buffer;
         ssize_t bufferLength;
         if (data) {
-            data->FindData(type.utf8().data(), B_MIME_TYPE, 
+            data->FindData(makeUTF8CString(type).legacyCStringPointer(), B_MIME_TYPE, 
                 reinterpret_cast<const void**>(&buffer), &bufferLength);
         }
         result.SetTo(buffer, bufferLength);
@@ -412,7 +412,7 @@ void Pasteboard::clear()
 }
 
 #if ENABLE(DRAG_SUPPORT)
-void Pasteboard::setDragImage(DragImage, const IntPoint&)
+void Pasteboard::setDragImage(DragImage&&, const IntPoint&)
 {
     notImplemented();
 }

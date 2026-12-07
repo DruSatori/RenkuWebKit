@@ -65,7 +65,7 @@ ScrollbarThemeHaiku::~ScrollbarThemeHaiku()
 {
 }
 
-int ScrollbarThemeHaiku::scrollbarThickness(ScrollbarWidth scrollbarWidth, OverlayScrollbarSizeRelevancy overlayRelavancy)
+int ScrollbarThemeHaiku::scrollbarThickness(ScrollbarStyle, ScrollbarWidth scrollbarWidth, OverlayScrollbarSizeRelevancy overlayRelavancy)
 {
     if (scrollbarWidth == ScrollbarWidth::None || overlayRelavancy == OverlayScrollbarSizeRelevancy::IgnoreOverlayScrollbarSize)
         return 0;

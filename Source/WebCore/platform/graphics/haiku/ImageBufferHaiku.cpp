@@ -150,19 +150,19 @@ WTF::RefPtr<WebCore::NativeImage> ImageBufferHaikuSurfaceBackend::createNativeIm
 
 
 std::unique_ptr<ImageBufferHaikuSurfaceBackend>
-ImageBufferHaikuSurfaceBackend::create(const ImageBufferBackend::Parameters& parameters,
+ImageBufferHaikuSurfaceBackend::create(const ImageBufferParameters& parameters,
     const ImageBufferCreationContext&)
 {
-    if (parameters.backendSize.isEmpty())
+    if (parameters.backendSize().isEmpty())
         return nullptr;
 
     return std::unique_ptr<ImageBufferHaikuSurfaceBackend>(
-        new ImageBufferHaikuSurfaceBackend(parameters, parameters.backendSize));
+        new ImageBufferHaikuSurfaceBackend(parameters, parameters.backendSize()));
 }
 
 
 std::unique_ptr<ImageBufferHaikuSurfaceBackend>
-ImageBufferHaikuSurfaceBackend::create(const ImageBufferBackend::Parameters& parameters,
+ImageBufferHaikuSurfaceBackend::create(const ImageBufferParameters& parameters,
     const GraphicsContext&)
 {
     return create(parameters, ImageBufferCreationContext());
@@ -170,14 +170,14 @@ ImageBufferHaikuSurfaceBackend::create(const ImageBufferBackend::Parameters& par
 
 
 ImageBufferHaikuSurfaceBackend::ImageBufferHaikuSurfaceBackend(
-    const Parameters& parameters, const IntSize& backendSize)
+    const ImageBufferParameters& parameters, const IntSize& backendSize)
     : ImageBufferBackend(parameters)
     , m_data(backendSize)
 {
 }
 
 ImageBufferHaikuSurfaceBackend::ImageBufferHaikuSurfaceBackend(
-    const Parameters& parameters)
+    const ImageBufferParameters& parameters)
     : ImageBufferBackend(parameters)
     , m_data({0, 0})
 {
@@ -273,7 +273,7 @@ Vector<uint8_t> platformEncodeData(const NativeImage& image, const String& mimeT
     BBitmapStream bitmapStream(bitmap);
     BBitmap* tmp = NULL;
     if (roster->Translate(&bitmapStream, 0, 0, &translatedStream, translatorType,
-                          B_TRANSLATOR_BITMAP, mimeType.utf8().data()) != B_OK) {
+                          B_TRANSLATOR_BITMAP, makeUTF8CString(mimeType).legacyCStringPointer()) != B_OK) {
         bitmapStream.DetachBitmap(&tmp);
         return Vector<uint8_t>();
     }
@@ -289,10 +289,10 @@ Vector<uint8_t> platformEncodeData(const NativeImage& image, const String& mimeT
     return result;
 }
 
-size_t ImageBufferHaikuSurfaceBackend::calculateMemoryCost(const Parameters& parameters)
+size_t ImageBufferHaikuSurfaceBackend::calculateMemoryCost(const ImageBufferParameters& parameters)
 {
-    int bytesPerRow = parameters.backendSize.width() * 4;
-    return ImageBufferBackend::calculateMemoryCost(parameters.backendSize, bytesPerRow);
+    int bytesPerRow = parameters.backendSize().width() * 4;
+    return ImageBufferBackend::calculateMemoryCost(parameters.backendSize(), bytesPerRow);
 }
 
 } // namespace WebCore

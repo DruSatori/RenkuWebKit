@@ -505,13 +505,13 @@ void MediaPlayerPrivate::IdentifyTracks(const String& url)
         // where a read across the end of the data waits out a 10 s timeout and fails, so an MP4 with
         // its moov atom at the end needed ~40 s to fail with "moov atom not found".
         entry_ref ref;
-        get_ref_for_path(mediaURL.fileSystemPath().utf8().data(), &ref);
+        get_ref_for_path(makeUTF8CString(mediaURL.fileSystemPath()).legacyCStringPointer(), &ref);
         m_mediaFile = new BMediaFile(&ref);
     } else {
 #if B_HAIKU_VERSION <= B_HAIKU_VERSION_1_BETA_5
-        m_mediaFile = new BMediaFile(BUrl(url.utf8().data()));
+        m_mediaFile = new BMediaFile(BUrl(makeUTF8CString(url).legacyCStringPointer()));
 #else
-        m_mediaFile = new BMediaFile(BUrl(url.utf8().data(), false));
+        m_mediaFile = new BMediaFile(BUrl(makeUTF8CString(url).legacyCStringPointer(), false));
 #endif
     }
 
@@ -631,14 +631,14 @@ static bool canDecodeCodec(StringView codec)
 
 MediaPlayer::SupportsType MediaPlayerPrivate::supportsType(const MediaEngineSupportParameters& parameters)
 {
-    if (parameters.type.isEmpty())
+    if (!parameters.type)
         return MediaPlayer::SupportsType::IsNotSupported;
 
-    if (!mimeTypeCache().contains(parameters.type.containerType()))
+    if (!mimeTypeCache().contains(parameters.type->essence()))
         return MediaPlayer::SupportsType::IsNotSupported;
 
     // spec says we should not return "probably" if the codecs string is empty
-    auto codecs = parameters.type.codecs();
+    auto codecs = parameters.type->codecs();
     if (codecs.isEmpty())
         return MediaPlayer::SupportsType::MayBeSupported;
 
@@ -649,9 +649,9 @@ MediaPlayer::SupportsType MediaPlayerPrivate::supportsType(const MediaEngineSupp
     return MediaPlayer::SupportsType::IsSupported;
 }
 
-DestinationColorSpace MediaPlayerPrivate::colorSpace()
+ColorSpace MediaPlayerPrivate::colorSpace()
 {
-    return DestinationColorSpace::SRGB();
+    return ColorSpace::SRGB();
 }
 
 }

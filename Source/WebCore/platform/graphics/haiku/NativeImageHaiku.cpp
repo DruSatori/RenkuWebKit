@@ -43,10 +43,10 @@ bool NativeImage::hasAlpha() const
     return platformImage()->ColorSpace() == B_RGBA32;
 }
 
-DestinationColorSpace NativeImage::colorSpace() const
+ColorSpace NativeImage::colorSpace() const
 {
     notImplemented();
-    return DestinationColorSpace::SRGB();
+    return ColorSpace::SRGB();
 }
 
 std::optional<Color> NativeImage::singlePixelSolidColor() const

@@ -133,7 +133,7 @@ struct PasteboardImage {
     String dataInHTMLFormat;
     String resourceUTI;
 #endif
-#if PLATFORM(GTK) || PLATFORM(WPE) || PLATFORM(WIN)
+#if PLATFORM(GTK) || PLATFORM(WPE) || PLATFORM(WIN) || PLATFORM(HAIKU)
     RefPtr<ShareableBitmap> bitmap;
 #endif
 #if !PLATFORM(WIN)

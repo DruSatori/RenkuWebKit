@@ -83,7 +83,7 @@ public:
     void strokePath(const Path&) override;
     void fillRect(const FloatRect&, RequiresClipToRect) override;
     void fillRect(const FloatRect&, const Color&) override;
-    void fillRect(const WebCore::FloatRect&, WebCore::Gradient&, const WebCore::AffineTransform&, RequiresClipToRect) override;
+    void fillRect(const WebCore::FloatRect&, const WebCore::Gradient&, const WebCore::AffineTransform&, RequiresClipToRect) override;
     void fillRoundedRectImpl(const FloatRoundedRect&, const Color&) override;
     void fillRectWithRoundedHole(const FloatRect&, const FloatRoundedRect& roundedHoleRect, const Color& color);
     void clearRect(const FloatRect&) override;
@@ -92,13 +92,13 @@ public:
     void setLineDash(const DashArray&, float dashOffset) override;
     void setLineJoin(LineJoin) override;
     void setMiterLimit(float) override;
-    void drawNativeImage(const NativeImage&, const FloatRect& destRect, const FloatRect& srcRect, ImagePaintingOptions) override;
-    void drawPattern(const NativeImage&, const FloatRect& destRect, const FloatRect& tileRect, const AffineTransform& patternTransform, const FloatPoint& phase, const FloatSize& spacing, ImagePaintingOptions = { }) override;
+    void drawNativeImage(const NativeImage&, const FloatRect& destRect, const FloatRect& srcRect, RasterDrawingOptions) override;
+    void drawPattern(const NativeImage&, const FloatRect& destRect, const FloatRect& tileRect, const AffineTransform& patternTransform, const FloatPoint& phase, const FloatSize& spacing, RasterDrawingOptions = { }) override;
     void clip(const FloatRect&) override;
     void clipOut(const FloatRect&) override;
     void clipOut(const Path&) override;
     void clipPath(const Path&, WindRule = WindRule::EvenOdd) override;
-    void clipToImageBuffer(ImageBuffer&, const FloatRect&) override;
+    void clipToNativeImage(const NativeImage&, const FloatRect&) override;
     void resetClip() override;
     void drawLinesForText(const FloatPoint&, float thickness, std::span<const FloatSegment> lineSegments, bool printing, bool doubleLines = false, StrokeStyle = WebCore::StrokeStyle::SolidStroke) override;
     void drawDotsForDocumentMarker(const FloatRect&, DocumentMarkerLineStyle) override;
@@ -117,10 +117,10 @@ public:
     IntRect clipBounds() const override;
 
     void save(GraphicsContextState::Purpose = GraphicsContextState::Purpose::SaveRestore) override;
-    void restore(GraphicsContextState::Purpose = GraphicsContextState::Purpose::SaveRestore) override;
+    bool restore(GraphicsContextState::Purpose = GraphicsContextState::Purpose::SaveRestore) override;
 
-    void drawBitmap(BBitmap*, const FloatRect& destRect, const FloatRect& srcRect, const ImagePaintingOptions& = { });
-    void drawBitmap(BBitmap*, const FloatSize& imageSize, const FloatRect& destRect, const FloatRect& tileRect, const AffineTransform& patternTransform, const FloatPoint& phase, const FloatSize& spacing, const ImagePaintingOptions& = { });
+    void drawBitmap(BBitmap*, const FloatRect& destRect, const FloatRect& srcRect, const RasterDrawingOptions& = { });
+    void drawBitmap(BBitmap*, const FloatSize& imageSize, const FloatRect& destRect, const FloatRect& tileRect, const AffineTransform& patternTransform, const FloatPoint& phase, const FloatSize& spacing, const RasterDrawingOptions& = { });
     RefPtr<BitmapRef> m_bitmap;
         // Holds a reference to our backing bitmap. This could be a nullptr
         // and is not meant to be used directly. Use m_view instead.

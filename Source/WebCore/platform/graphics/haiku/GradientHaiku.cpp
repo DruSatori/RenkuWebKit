@@ -37,12 +37,7 @@
 
 namespace WebCore {
 
-void Gradient::stopsChanged()
-{
-	m_gradient.reset();
-}
-
-const BGradient& Gradient::getHaikuGradient()
+const BGradient& Gradient::getHaikuGradient() const
 {
 	if (m_gradient)
 		return *m_gradient;
@@ -71,7 +66,7 @@ const BGradient& Gradient::getHaikuGradient()
 	return *m_gradient;
 }
 
-void Gradient::fill(GraphicsContext& context, const FloatRect& rect)
+void Gradient::fill(GraphicsContext& context, const FloatRect& rect) const
 {
     // Through the context, not its BView, so blend modes (background-blend-mode) apply.
     context.fillRect(rect, *this, { }, RequiresClipToRect::No);

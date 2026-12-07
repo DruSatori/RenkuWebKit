@@ -59,6 +59,9 @@ WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_END
 #else
 #include <GLES2/gl2.h>
 #include <GLES2/gl2ext.h>
+#if PLATFORM(HAIKU)
+#include <EGL/egl.h>
+#endif
 
 #ifndef GL_BGRA
 #define GL_BGRA 0x80E1
@@ -226,7 +229,13 @@ BitmapTexture::BitmapTexture(EGLImage image, const IntSize& size, OptionSet<Flag
     glGetIntegerv(m_binding, &boundTexture);
 
     createTexture();
+#if PLATFORM(HAIKU)
+    // Haiku's Mesa exports the OES_EGL_image entry point only through eglGetProcAddress.
+    static auto imageTargetTexture2D = reinterpret_cast<PFNGLEGLIMAGETARGETTEXTURE2DOESPROC>(eglGetProcAddress("glEGLImageTargetTexture2DOES"));
+    imageTargetTexture2D(m_renderTarget, image);
+#else
     glEGLImageTargetTexture2DOES(m_renderTarget, image);
+#endif
 
     glBindTexture(m_renderTarget, boundTexture);
 }

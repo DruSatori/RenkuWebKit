@@ -55,7 +55,7 @@ PlatformMouseEvent::PlatformMouseEvent(const BMessage* message)
     else if (buttons & B_TERTIARY_MOUSE_BUTTON)
         m_button = MouseButton::Middle;
     else
-        m_button = MouseButton::None;
+        m_button = std::unexpected { MouseButtonState::None };
 
     switch (message->what) {
     case B_MOUSE_DOWN:

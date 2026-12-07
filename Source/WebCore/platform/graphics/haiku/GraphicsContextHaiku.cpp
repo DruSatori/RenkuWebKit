@@ -339,12 +339,12 @@ void GraphicsContextHaiku::drawRect(const FloatRect& rect, float borderThickness
     strokeRect(rect, borderThickness);
 }
 
-void GraphicsContextHaiku::drawNativeImage(const NativeImage& image, const FloatRect& destRect, const FloatRect& srcRect, ImagePaintingOptions options)
+void GraphicsContextHaiku::drawNativeImage(const NativeImage& image, const FloatRect& destRect, const FloatRect& srcRect, RasterDrawingOptions options)
 {
     HGTRACE(("drawNativeImage:  src([%f:%f] [%f:%f])\n", srcRect.x(), srcRect.y(), srcRect.width(), srcRect.height()));
     HGTRACE(("                 dest([%f:%f] [%f:%f])\n", destRect.x(), destRect.y(), destRect.width(), destRect.height()));
     RefPtr<BitmapRef> bitmap = image.platformImage();
-    if (bitmap && options.interpolationQuality() != InterpolationQuality::DoNotInterpolate && !srcRect.isEmpty()) {
+    if (bitmap && imageInterpolationQualityForOptions(options) != InterpolationQuality::DoNotInterpolate && !srcRect.isEmpty()) {
         AffineTransform ctm = viewTransform();
         int levelX, levelY;
         if (auto reduced = reducedBitmapFor(*bitmap, destRect.width() * ctm.xScale() / srcRect.width(),
@@ -358,7 +358,7 @@ void GraphicsContextHaiku::drawNativeImage(const NativeImage& image, const Float
     drawBitmap(bitmap.get(), destRect, srcRect, options);
 }
 
-void GraphicsContextHaiku::drawBitmap(BBitmap* image, const FloatRect& destRect, const FloatRect& srcRect, const ImagePaintingOptions& options)
+void GraphicsContextHaiku::drawBitmap(BBitmap* image, const FloatRect& destRect, const FloatRect& srcRect, const RasterDrawingOptions& options)
 {
     m_hasPendingDrawing = true;
     HGTRACE(("drawBitmap:  src([%f:%f] [%f:%f])\n", srcRect.x(), srcRect.y(), srcRect.width(), srcRect.height()));
@@ -378,7 +378,7 @@ void GraphicsContextHaiku::drawBitmap(BBitmap* image, const FloatRect& destRect,
 
     // Default (most images) and Low also smooth, as the Cairo and Skia ports do;
     // only image-rendering: pixelated / crisp-edges asks for nearest neighbour.
-    if (options.interpolationQuality() != InterpolationQuality::DoNotInterpolate)
+    if (imageInterpolationQualityForOptions(options) != InterpolationQuality::DoNotInterpolate)
         flags |= B_FILTER_BITMAP_BILINEAR;
 
     // FIXME: Async doesn't draw shadows (rarely they do appear,
@@ -540,7 +540,7 @@ void GraphicsContextHaiku::fillRect(const FloatRect& rect, RequiresClipToRect re
     fillRectWithColor(rect, state().fillBrush().color());
 }
 
-void GraphicsContextHaiku::fillRect(const WebCore::FloatRect& r, WebCore::Gradient& g, const WebCore::AffineTransform&, RequiresClipToRect)
+void GraphicsContextHaiku::fillRect(const WebCore::FloatRect& r, const WebCore::Gradient& g, const WebCore::AffineTransform&, RequiresClipToRect)
 {
     m_hasPendingDrawing = true;
     HGTRACE(("fillRect(gradient): [%f:%f] [%f:%f]\n", r.x(), r.y(), r.width(), r.height()));
@@ -766,16 +766,12 @@ void GraphicsContextHaiku::clipPath(const Path& path, WindRule windRule)
     m_view->SetFillRule(fillRule);
 }
 
-void GraphicsContextHaiku::clipToImageBuffer(WebCore::ImageBuffer& imageBuffer, WebCore::FloatRect const& destRect)
+void GraphicsContextHaiku::clipToNativeImage(const NativeImage& nativeImage, const FloatRect& destRect)
 {
-    HGTRACE(("clipToImageBuffer [%f:%f] [%f:%f]\n", destRect.x(), destRect.y(), destRect.width(), destRect.height()));
-    auto nativeImage = imageBuffer.createNativeImageReference();
-    if(!nativeImage)
-        return;
-    
+    HGTRACE(("clipToNativeImage [%f:%f] [%f:%f]\n", destRect.x(), destRect.y(), destRect.width(), destRect.height()));
     BPicture picture;
     m_view->BeginPicture(&picture);
-    BBitmap* bmp = nativeImage->platformImage().get();
+    BBitmap* bmp = nativeImage.platformImage().get();
     
 	m_view->SetDrawingMode(B_OP_ALPHA);
 	m_view->SetBlendingMode(B_PIXEL_ALPHA, B_ALPHA_COMPOSITE);
@@ -795,7 +791,7 @@ void GraphicsContextHaiku::resetClip()
 
 void GraphicsContextHaiku::drawPattern(const NativeImage& image, const FloatRect& destRect,
     const FloatRect& tileRect, const AffineTransform& transform,
-    const FloatPoint& phase, const FloatSize& spacing, ImagePaintingOptions options)
+    const FloatPoint& phase, const FloatSize& spacing, RasterDrawingOptions options)
 {
     HGTRACE(("drawPattern: (--todo print values)\n"));
     drawBitmap(image.platformImage().get(), image.size(), destRect, tileRect, transform, phase, spacing, options);
@@ -803,7 +799,7 @@ void GraphicsContextHaiku::drawPattern(const NativeImage& image, const FloatRect
 
 void GraphicsContextHaiku::drawBitmap(BBitmap* image, const WebCore::FloatSize& size, const FloatRect& destRect,
     const FloatRect& tileRect, const AffineTransform&,
-    const FloatPoint& phase, const FloatSize& spacing, const ImagePaintingOptions& options)
+    const FloatPoint& phase, const FloatSize& spacing, const RasterDrawingOptions& options)
 {
     m_hasPendingDrawing = true;
     HGTRACE(("drawBitmap: (--todo print values)\n"));
@@ -1091,7 +1087,7 @@ static alpha_function alphaFunctionFor(CompositeOperator operation, BlendMode bl
             break;
         default:
             fprintf(stderr, "GraphicsContext::setCompositeOperation: Unsupported composite operation %s\n",
-                    compositeOperatorName(operation, blendMode).utf8().data());
+                    makeUTF8CString(compositeOperatorName(operation, blendMode)).legacyCStringPointer());
     }
     // The blend modes app_server has natively override the operator; the others draw as source-over
     // here and are blended by popLayer (transparency layers, SoftwareBlendScope draws).
@@ -1443,7 +1439,7 @@ rgb_color GraphicsContextHaiku::highColor() const
 }
 
 
-void GraphicsContextHaiku::save(GraphicsContextState::Purpose)
+void GraphicsContextHaiku::save(GraphicsContextState::Purpose purpose)
 {
     HGTRACE(("save: no values\n"));
     m_view->PushState();
@@ -1451,16 +1447,19 @@ void GraphicsContextHaiku::save(GraphicsContextState::Purpose)
     // A pushed state starts with an identity transform on top of the current one, and the same clip.
     m_cached.base = viewTransform();
     m_cached.local = AffineTransform();
-    GraphicsContext::save();
+    GraphicsContext::save(purpose);
 }
 
-void GraphicsContextHaiku::restore(GraphicsContextState::Purpose)
+bool GraphicsContextHaiku::restore(GraphicsContextState::Purpose purpose)
 {
     HGTRACE(("restore: no values\n"));
-    GraphicsContext::restore();
+    if (!canRestore(purpose))
+        return false;
+    GraphicsContext::restore(purpose);
     m_view->PopState();
     if (!m_cachedStack.isEmpty())
         m_cached = m_cachedStack.takeLast();
+    return true;
 }
 
 

@@ -104,9 +104,9 @@ bool screenIsMonochrome(Widget*)
     return screen.ColorSpace() == B_MONOCHROME_1_BIT;
 }
 
-DestinationColorSpace screenColorSpace(Widget*)
+ColorSpace screenColorSpace(Widget*)
 {
-    return DestinationColorSpace::SRGB();
+    return ColorSpace::SRGB();
 }
 
 } // namespace WebCore
