@@ -90,7 +90,7 @@
 #include <WebCore/ResourceMonitorThrottlerHolder.h>
 #endif
 
-#if PLATFORM(HAIKU)
+#if PLATFORM(HAIKU) && !USE(CURL)
 #include "NetworkSessionHaiku.h"
 #endif
 
@@ -183,8 +183,8 @@ std::unique_ptr<NetworkSession> NetworkSession::create(const NetworkSessionCreat
 #if USE(CURL)
     return NetworkSessionCurl::create(parameters);
 #endif
-#if PLATFORM(HAIKU)
-    return NetworkSessionHaiku::create(networkProcess, parameters);
+#if PLATFORM(HAIKU) && !USE(CURL)
+    return NetworkSessionHaiku::create(parameters);
 #endif
 }
 

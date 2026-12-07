@@ -70,7 +70,7 @@ FileTimes fileTimes(const String& path)
     return { WallTime::fromRawSeconds(fileInfo.st_birthtime), WallTime::fromRawSeconds(fileInfo.st_mtime) };
 #elif USE(HAIKU)
     struct stat fileInfo;
-    if (stat(FileSystem::fileSystemRepresentation(path).data(), &fileInfo))
+    if (stat(FileSystem::fileSystemRepresentation(path).legacyCStringPointer(), &fileInfo))
         return { };
     return { WallTime::fromRawSeconds(fileInfo.st_ctime), WallTime::fromRawSeconds(fileInfo.st_mtime) };
 #elif USE(SOUP)
