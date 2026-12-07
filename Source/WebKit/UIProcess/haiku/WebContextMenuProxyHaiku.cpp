@@ -136,7 +136,7 @@ static void appendItemToMenu(BMenu* menu, const WebContextMenuItemData& itemData
             menu->AddSeparatorItem();
         break;
     case ContextMenuItemType::Submenu: {
-        BMenu* submenu = new BMenu(itemData.title().utf8().data());
+        BMenu* submenu = new BMenu(makeUTF8CString(itemData.title()).legacyCStringPointer());
         for (const auto& childData : itemData.submenu())
             appendItemToMenu(submenu, childData, target);
         if (submenu->CountItems() == 0) {
@@ -155,7 +155,7 @@ static void appendItemToMenu(BMenu* menu, const WebContextMenuItemData& itemData
             break;
         BMessage* itemDataMessage = new BMessage(kMsgContextMenuItemSelected);
         itemDataMessage->AddPointer(kFieldItemDataPointer, &itemData);
-        BMenuItem* menuItem = new BMenuItem(itemData.title().utf8().data(), itemDataMessage);
+        BMenuItem* menuItem = new BMenuItem(makeUTF8CString(itemData.title()).legacyCStringPointer(), itemDataMessage);
         menuItem->SetEnabled(itemData.enabled());
         if (itemData.type() == ContextMenuItemType::CheckableAction)
             menuItem->SetMarked(itemData.checked());
@@ -258,7 +258,7 @@ void WebContextMenuProxyHaiku::handleItemSelected(const WebContextMenuItemData& 
             // What a middle click on the link asks for (NavigationClient):
             // a new tab, opened in the background.
             BMessage message(NEW_WINDOW_REQUESTED);
-            message.AddString("url", url.utf8().data());
+            message.AddString("url", makeUTF8CString(url).legacyCStringPointer());
             message.AddBool("primary", false);
             view->_Notify(message);
         });

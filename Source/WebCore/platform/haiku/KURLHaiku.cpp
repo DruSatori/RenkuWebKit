@@ -47,16 +47,16 @@ URL::URL(const BUrl& url)
 URL::operator BUrl() const
 {
     BUrl converted;
-    converted.SetProtocol(protocol().utf8().data());
+    converted.SetProtocol(makeUTF8CString(protocol()).legacyCStringPointer());
     converted.SetUserName(user());
     converted.SetPassword(password());
-    converted.SetHost(host().utf8().data());
+    converted.SetHost(makeUTF8CString(host()).legacyCStringPointer());
     if (port())
         converted.SetPort(*port());
-    converted.SetPath(path().utf8().data());
-    converted.SetRequest(query().utf8().data());
+    converted.SetPath(makeUTF8CString(path()).legacyCStringPointer());
+    converted.SetRequest(makeUTF8CString(query()).legacyCStringPointer());
     if (hasFragmentIdentifier())
-        converted.SetFragment(fragmentIdentifier().utf8().data());
+        converted.SetFragment(makeUTF8CString(fragmentIdentifier()).legacyCStringPointer());
     return converted;
 }
 

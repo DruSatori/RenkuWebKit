@@ -77,7 +77,7 @@ DateTimePickerWindow::DateTimePickerWindow(WebDateTimePickerHaiku& picker)
 
 static void splitDateTimeValue(const WTF::String& value, BString& datePart, BString& timePart)
 {
-    BString str(value.utf8().data());
+    BString str(makeUTF8CString(value).legacyCStringPointer());
     int32 tPos = str.FindFirst('T');
     if (tPos >= 0) {
         datePart = str;

@@ -94,7 +94,7 @@ String MIMETypeRegistry::mimeTypeForExtension(const StringView ext)
 
 String MIMETypeRegistry::preferredExtensionForMIMEType(const String& type)
 {
-	BMimeType mimeType(type.utf8().data());
+	BMimeType mimeType(makeUTF8CString(type).legacyCStringPointer());
 	BMessage storage;
 	mimeType.GetFileExtensions(&storage);
 	const char* extension = storage.FindString("extensions");

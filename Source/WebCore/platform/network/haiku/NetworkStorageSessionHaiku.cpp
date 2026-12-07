@@ -74,8 +74,8 @@ void NetworkStorageSession::setCookiesFromDOM(const URL& firstParty,
 
 #if TRACE_COOKIE_JAR
     printf("CookieJar: Add %s for %s\n", heapCookie->RawCookie(true).String(),
-        url.string().utf8().data());
-    printf("  from %s\n", value.utf8().data());
+        makeUTF8CString(url.string()).legacyCStringPointer());
+    printf("  from %s\n", makeUTF8CString(value).legacyCStringPointer());
 #endif
     platformSession().GetCookieJar().AddCookie(heapCookie);
 }
@@ -92,7 +92,7 @@ std::pair<String, bool> NetworkStorageSession::cookiesForDOM(const URL& firstPar
         ShouldRelaxThirdPartyCookieBlocking) const
 {
 #if TRACE_COOKIE_JAR
-	printf("CookieJar: Request for %s\n", url.string().utf8().data());
+	printf("CookieJar: Request for %s\n", makeUTF8CString(url.string()).legacyCStringPointer());
 #endif
 
 	BString result;
@@ -141,7 +141,7 @@ void NetworkStorageSession::deleteCookie(const Cookie&, WTF::CompletionHandler<v
 void NetworkStorageSession::deleteCookie(const URL& url, const String& cookie, WTF::CompletionHandler<void()>&&) const
 {
 #if TRACE_COOKIE_JAR
-	printf("CookieJar: delete cookie for %s (NOT IMPLEMENTED)\n", url.string().utf8().data());
+	printf("CookieJar: delete cookie for %s (NOT IMPLEMENTED)\n", makeUTF8CString(url.string()).legacyCStringPointer());
 #endif
 	notImplemented();
 }
@@ -190,7 +190,7 @@ bool NetworkStorageSession::getRawCookies(const URL& firstParty,
 	std::optional<PageIdentifier> pageID, ApplyTrackingPrevention, ShouldRelaxThirdPartyCookieBlocking, Vector<Cookie>& rawCookies) const
 {
 #if TRACE_COOKIE_JAR
-	printf("CookieJar: get raw cookies for %s (NOT IMPLEMENTED)\n", url.string().utf8().data());
+	printf("CookieJar: get raw cookies for %s (NOT IMPLEMENTED)\n", makeUTF8CString(url.string()).legacyCStringPointer());
 #endif
 	notImplemented();
 
@@ -204,7 +204,7 @@ std::pair<String, bool> NetworkStorageSession::cookieRequestHeaderFieldValue(con
 	ShouldRelaxThirdPartyCookieBlocking) const
 {
 #if TRACE_COOKIE_JAR
-	printf("CookieJar: RequestHeaderField for %s\n", url.string().utf8().data());
+	printf("CookieJar: RequestHeaderField for %s\n", makeUTF8CString(url.string()).legacyCStringPointer());
 #endif
 
 	BString result;

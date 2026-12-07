@@ -250,11 +250,11 @@ void BWebPage::SendPageSource()
 {
     callOnMainRunLoop([view = RefPtr { fWebView }] {
         RefPtr frame = view->page()->mainFrame();
-        BString url = frame ? frame->url().string().utf8().data() : "";
-        BString type = frame ? frame->mimeType().utf8().data() : "";
+        BString url = frame ? makeUTF8CString(frame->url().string()).legacyCStringPointer() : "";
+        BString type = frame ? makeUTF8CString(frame->mimeType()).legacyCStringPointer() : "";
         view->page()->getSourceForFrame(frame.get(), [view, url, type](const String& source) {
             BMessage message(B_PAGE_SOURCE_RESULT);
-            message.AddString("source", source.utf8().data());
+            message.AddString("source", makeUTF8CString(source).legacyCStringPointer());
             message.AddString("url", url);
             message.AddString("type", type);
             view->_Notify(message);

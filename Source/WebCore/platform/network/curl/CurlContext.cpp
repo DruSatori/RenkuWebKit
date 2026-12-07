@@ -364,9 +364,9 @@ void CurlHandle::disableServerTrustEvaluation()
 /// the one the user approved: curl checks the pin even with verification off.
 void CurlHandle::disableServerTrustEvaluation(const CertificateInfo& trustedCertificate)
 {
-    auto pin = trustedCertificate.isEmpty() ? CString() : OpenSSL::publicKeyPin(trustedCertificate.certificateChain()[0]);
+    auto pin = trustedCertificate.isEmpty() ? UTF8CString() : OpenSSL::publicKeyPin(trustedCertificate.certificateChain()[0]);
     // An empty pin list matches no key, so the load fails rather than trusting anything.
-    curl_easy_setopt(m_handle, CURLOPT_PINNEDPUBLICKEY, pin.isNull() ? "sha256//" : pin.data());
+    curl_easy_setopt(m_handle, CURLOPT_PINNEDPUBLICKEY, pin.isNull() ? "sha256//" : pin.legacyCStringPointer());
     disableServerTrustEvaluation();
 }
 

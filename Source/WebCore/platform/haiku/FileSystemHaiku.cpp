@@ -40,9 +40,9 @@ namespace WebCore {
 
 namespace FileSystem {
 
-CString fileSystemRepresentation(const String& path)
+UTF8CString fileSystemRepresentation(const String& path)
 {
-    return path.utf8();
+    return makeUTF8CString(path);
 }
 
 String stringFromFileSystemRepresentation(const char* fileSystemRepresentation)

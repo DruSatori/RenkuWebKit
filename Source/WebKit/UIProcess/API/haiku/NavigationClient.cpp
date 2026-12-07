@@ -70,7 +70,7 @@ using WebCore::ProtectionSpace;
 
 static BString toBString(const WTF::String& string)
 {
-    return BString(string.utf8().data());
+    return BString(makeUTF8CString(string).legacyCStringPointer());
 }
 
 void NavigationClient::didStartProvisionalNavigation(WebPageProxy&, const WebCore::ResourceRequest& request, API::Navigation*, API::Object*)

@@ -42,7 +42,7 @@ font_family FontPlatformData::m_FallbackStandardFontFamily = "Noto Sans";
 void
 FontPlatformData::findMatchingFontFamily(const AtomString& familyName, font_family& fontFamily)
 {
-    CString familyNameUTF8 = familyName.string().utf8();
+    UTF8CString familyNameUTF8 = makeUTF8CString(familyName.string());
     if (BFont().SetFamilyAndStyle(familyNameUTF8.data(), 0) == B_OK)
         strlcpy(fontFamily, familyNameUTF8.data(), B_FONT_FAMILY_LENGTH);
     else {
@@ -98,7 +98,7 @@ static void findMatchingFontStyle(const font_family& fontFamily, bool bold, bool
 FontPlatformData::FontPlatformData(const FontDescription& fontDescription, const AtomString& familyName)
 {
     m_font = std::make_unique<BFont>();
-    m_font->SetSize(fontDescription.computedSize());
+    m_font->SetSize(fontDescription.usedSize());
 
     font_family fontFamily;
     findMatchingFontFamily(familyName, fontFamily);
@@ -114,7 +114,7 @@ FontPlatformData::FontPlatformData(const FontDescription& fontDescription, const
 FontPlatformData::FontPlatformData(const BFont& font, const FontDescription& fontDescription)
 {
     m_font = std::make_unique<BFont>(font);
-    m_font->SetSize(fontDescription.computedSize());
+    m_font->SetSize(fontDescription.usedSize());
 
     font_family fontFamily;
     font_style fontStyle;

@@ -373,8 +373,8 @@ String canonicalizeIPv6Address(std::span<uint8_t, 16> data)
 }
 
 /// Returns the CURLOPT_PINNEDPUBLICKEY value for the certificate in \a pem:
-/// "sha256//" and the base64 SHA-256 of its SubjectPublicKeyInfo, or a null CString.
-CString publicKeyPin(const Vector<uint8_t>& pem)
+/// "sha256//" and the base64 SHA-256 of its SubjectPublicKeyInfo, or a null string.
+UTF8CString publicKeyPin(const Vector<uint8_t>& pem)
 {
     BIO bio { pem };
     auto x509 = bio.readX509();
@@ -389,7 +389,7 @@ CString publicKeyPin(const Vector<uint8_t>& pem)
     std::array<uint8_t, SHA256_DIGEST_LENGTH> digest;
     SHA256(der, length, digest.data());
     OPENSSL_free(der);
-    return makeString("sha256//"_s, base64Encoded(digest)).utf8();
+    return makeUTF8CString(makeString("sha256//"_s, base64Encoded(digest)));
 }
 
 std::optional<WebCore::CertificateSummary> createSummaryInfo(const Vector<uint8_t>& pem)

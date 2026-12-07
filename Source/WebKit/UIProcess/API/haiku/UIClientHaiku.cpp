@@ -105,7 +105,7 @@ void UIClientHaiku::close(WebPageProxy*)
 
 void UIClientHaiku::mouseDidMoveOverElement(WebPageProxy&, const WebHitTestResultData& data, OptionSet<WebEventModifier>)
 {
-    m_webView->WebPage()->_LinkHovered(BString(data.absoluteLinkURL.utf8().data()));
+    m_webView->WebPage()->_LinkHovered(BString(makeUTF8CString(data.absoluteLinkURL).legacyCStringPointer()));
 }
 
 void UIClientHaiku::toolbarsAreVisible(WebPageProxy&, Function<void(bool)>&& completionHandler)
@@ -175,7 +175,7 @@ void UIClientHaiku::windowFrame(WebPageProxy&, Function<void(WebCore::FloatRect)
 void UIClientHaiku::runJavaScriptAlert(WebPageProxy&, const String& text, WebFrameProxy*, FrameInfoData&&, Function<void()>&& completionHandler)
 {
     BMessage message(SHOW_JS_ALERT);
-    message.AddString("text", BString(text.utf8().data()));
+    message.AddString("text", BString(makeUTF8CString(text).legacyCStringPointer()));
     NavigationClient::askWindow(m_webView, message, [completionHandler = WTF::move(completionHandler)](BMessage&) {
         completionHandler();
     });
@@ -184,7 +184,7 @@ void UIClientHaiku::runJavaScriptAlert(WebPageProxy&, const String& text, WebFra
 void UIClientHaiku::runJavaScriptConfirm(WebPageProxy&, const String& text, WebFrameProxy*, FrameInfoData&&, Function<void(bool)>&& completionHandler)
 {
     BMessage message(SHOW_JS_CONFIRM);
-    message.AddString("text", BString(text.utf8().data()));
+    message.AddString("text", BString(makeUTF8CString(text).legacyCStringPointer()));
     NavigationClient::askWindow(m_webView, message, [completionHandler = WTF::move(completionHandler)](BMessage& reply) {
         completionHandler(reply.GetBool("result", false));
     });
@@ -193,8 +193,8 @@ void UIClientHaiku::runJavaScriptConfirm(WebPageProxy&, const String& text, WebF
 void UIClientHaiku::runJavaScriptPrompt(WebPageProxy&, const String& text, const String& defaultValue, WebFrameProxy*, FrameInfoData&&, Function<void(const String&)>&& completionHandler)
 {
     BMessage message(SHOW_JS_PROMPT);
-    message.AddString("text", BString(text.utf8().data()));
-    message.AddString("default", BString(defaultValue.utf8().data()));
+    message.AddString("text", BString(makeUTF8CString(text).legacyCStringPointer()));
+    message.AddString("default", BString(makeUTF8CString(defaultValue).legacyCStringPointer()));
     NavigationClient::askWindow(m_webView, message, [completionHandler = WTF::move(completionHandler)](BMessage& reply) {
         // No "result" is Cancel, which prompt() returns as null.
         BString result;
@@ -220,10 +220,10 @@ void UIClientHaiku::addMessageToConsole(WebPageProxy&, String&& text, unsigned l
 {
     // Same keys as WebKitLegacy's BWebPage::addMessageToConsole().
     BMessage message(ADD_CONSOLE_MESSAGE);
-    message.AddString("source", BString(sourceID.utf8().data()));
+    message.AddString("source", BString(makeUTF8CString(sourceID).legacyCStringPointer()));
     message.AddInt32("line", lineNumber);
     message.AddInt32("column", columnNumber);
-    message.AddString("string", BString(text.utf8().data()));
+    message.AddString("string", BString(makeUTF8CString(text).legacyCStringPointer()));
     m_webView->_Notify(message);
 }
 

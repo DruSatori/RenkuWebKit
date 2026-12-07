@@ -53,7 +53,7 @@ bool KeyedDecoderHaiku::decodeBytes(const String& key, std::span<const uint8_t>&
 {
     const void* storage;
     ssize_t storeSize;
-    if (currentMessage->FindData(key.utf8().data(), B_RAW_TYPE, &storage, &storeSize) == B_OK)
+    if (currentMessage->FindData(makeUTF8CString(key).legacyCStringPointer(), B_RAW_TYPE, &storage, &storeSize) == B_OK)
     {
         bytes = std::span<const uint8_t>((const uint8_t*)storage, storeSize);
         return true;
@@ -64,43 +64,43 @@ bool KeyedDecoderHaiku::decodeBytes(const String& key, std::span<const uint8_t>&
 
 bool KeyedDecoderHaiku::decodeBool(const String& key, bool& result)
 {
-    return currentMessage->FindBool(key.utf8().data(), &result) == B_OK;
+    return currentMessage->FindBool(makeUTF8CString(key).legacyCStringPointer(), &result) == B_OK;
 }
 
 bool KeyedDecoderHaiku::decodeUInt32(const String& key, uint32_t& result)
 {
-    return currentMessage->FindUInt32(key.utf8().data(), (uint32*)&result) == B_OK;
+    return currentMessage->FindUInt32(makeUTF8CString(key).legacyCStringPointer(), (uint32*)&result) == B_OK;
 }
 
 bool KeyedDecoderHaiku::decodeInt32(const String& key, int32_t& result)
 {
-    return currentMessage->FindInt32(key.utf8().data(), (int32*)&result) == B_OK;
+    return currentMessage->FindInt32(makeUTF8CString(key).legacyCStringPointer(), (int32*)&result) == B_OK;
 }
 
 bool KeyedDecoderHaiku::decodeInt64(const String& key, int64_t& result)
 {
-    return currentMessage->FindInt64(key.utf8().data(), &result) == B_OK;
+    return currentMessage->FindInt64(makeUTF8CString(key).legacyCStringPointer(), &result) == B_OK;
 }
 
 bool KeyedDecoderHaiku::decodeUInt64(const String& key, uint64_t& result)
 {
-    return currentMessage->FindUInt64(key.utf8().data(), &result) == B_OK;
+    return currentMessage->FindUInt64(makeUTF8CString(key).legacyCStringPointer(), &result) == B_OK;
 }
 
 bool KeyedDecoderHaiku::decodeFloat(const String& key, float& result)
 {
-    return currentMessage->FindFloat(key.utf8().data(), &result) == B_OK;
+    return currentMessage->FindFloat(makeUTF8CString(key).legacyCStringPointer(), &result) == B_OK;
 }
 
 bool KeyedDecoderHaiku::decodeDouble(const String& key, double& result)
 {
-    return currentMessage->FindDouble(key.utf8().data(), &result) == B_OK;
+    return currentMessage->FindDouble(makeUTF8CString(key).legacyCStringPointer(), &result) == B_OK;
 }
 
 bool KeyedDecoderHaiku::decodeString(const String& key, String& result)
 {
     BString tmp;
-    if (currentMessage->FindString(key.utf8().data(), &tmp) == B_OK) {
+    if (currentMessage->FindString(makeUTF8CString(key).legacyCStringPointer(), &tmp) == B_OK) {
         result = String::fromUTF8(tmp.String());
         return true;
     }
@@ -111,7 +111,7 @@ bool KeyedDecoderHaiku::decodeString(const String& key, String& result)
 bool KeyedDecoderHaiku::beginObject(const String& key)
 {
     BMessage* message = new BMessage();
-    if (currentMessage->FindMessage(key.utf8().data(), message) == B_OK) {
+    if (currentMessage->FindMessage(makeUTF8CString(key).legacyCStringPointer(), message) == B_OK) {
         m_messageStack.append(message);
         currentMessage = message;
         return true;
@@ -129,7 +129,7 @@ void KeyedDecoderHaiku::endObject()
 
 bool KeyedDecoderHaiku::beginArray(const String& key)
 {
-    if (!currentMessage->HasMessage(key.utf8().data()))
+    if (!currentMessage->HasMessage(makeUTF8CString(key).legacyCStringPointer()))
         return false;
     m_keyStack.append(std::make_pair(key, 0));
     return true;
@@ -138,7 +138,7 @@ bool KeyedDecoderHaiku::beginArray(const String& key)
 bool KeyedDecoderHaiku::beginArrayElement()
 {
     BMessage* message = new BMessage();
-    if (currentMessage->FindMessage(m_keyStack.last().first.utf8().data(),
+    if (currentMessage->FindMessage(makeUTF8CString(m_keyStack.last().first).legacyCStringPointer(),
             m_keyStack.last().second, message) == B_OK) {
         m_messageStack.append(message);
         currentMessage = message;

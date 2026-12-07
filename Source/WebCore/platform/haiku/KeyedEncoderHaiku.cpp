@@ -74,47 +74,47 @@ RefPtr<WebCore::SharedBuffer> KeyedEncoderHaiku::finishEncoding()
 
 void KeyedEncoderHaiku::encodeBytes(const String& key, std::span<const uint8_t> data)
 {
-    currentMessage->AddData(key.utf8().data(), B_RAW_TYPE, data.data(), data.size(), false);
+    currentMessage->AddData(makeUTF8CString(key).legacyCStringPointer(), B_RAW_TYPE, data.data(), data.size(), false);
 }
 
 void KeyedEncoderHaiku::encodeBool(const String& key, bool value)
 {
-    currentMessage->AddBool(key.utf8().data(), value);
+    currentMessage->AddBool(makeUTF8CString(key).legacyCStringPointer(), value);
 }
 
 void KeyedEncoderHaiku::encodeUInt32(const String& key, uint32_t value)
 {
-    currentMessage->AddUInt32(key.utf8().data(), value);
+    currentMessage->AddUInt32(makeUTF8CString(key).legacyCStringPointer(), value);
 }
 
 void KeyedEncoderHaiku::encodeInt32(const String& key, int32_t value)
 {
-    currentMessage->AddInt32(key.utf8().data(), value);
+    currentMessage->AddInt32(makeUTF8CString(key).legacyCStringPointer(), value);
 }
 
 void KeyedEncoderHaiku::encodeUInt64(const String& key, uint64_t value)
 {
-    currentMessage->AddUInt64(key.utf8().data(), value);
+    currentMessage->AddUInt64(makeUTF8CString(key).legacyCStringPointer(), value);
 }
 
 void KeyedEncoderHaiku::encodeInt64(const String& key, int64_t value)
 {
-    currentMessage->AddInt64(key.utf8().data(), value);
+    currentMessage->AddInt64(makeUTF8CString(key).legacyCStringPointer(), value);
 }
 
 void KeyedEncoderHaiku::encodeFloat(const String& key, float value)
 {
-    currentMessage->AddFloat(key.utf8().data(), value);
+    currentMessage->AddFloat(makeUTF8CString(key).legacyCStringPointer(), value);
 }
 
 void KeyedEncoderHaiku::encodeDouble(const String& key, double value)
 {
-    currentMessage->AddDouble(key.utf8().data(), value);
+    currentMessage->AddDouble(makeUTF8CString(key).legacyCStringPointer(), value);
 }
 
 void KeyedEncoderHaiku::encodeString(const String& key, const String& value)
 {
-    currentMessage->AddString(key.utf8().data(), value.utf8().data());
+    currentMessage->AddString(makeUTF8CString(key).legacyCStringPointer(), makeUTF8CString(value).legacyCStringPointer());
 }
 
 
@@ -129,7 +129,7 @@ void KeyedEncoderHaiku::endObject()
     std::pair<String, BMessage*> pair = m_messageStack.takeLast();
     BMessage* parentMessage = m_messageStack.last().second;
 
-    parentMessage->AddMessage(pair.first.utf8().data(), pair.second);
+    parentMessage->AddMessage(makeUTF8CString(pair.first).legacyCStringPointer(), pair.second);
     delete currentMessage;
     currentMessage = parentMessage;
 }
@@ -151,7 +151,7 @@ void KeyedEncoderHaiku::endArrayElement()
 
     BMessage* parentMessage = m_messageStack.at(m_messageStack.size() - 2).second;
 
-    parentMessage->AddMessage(pair.first.utf8().data(), pair.second);
+    parentMessage->AddMessage(makeUTF8CString(pair.first).legacyCStringPointer(), pair.second);
     delete currentMessage;
     currentMessage = parentMessage;
 }

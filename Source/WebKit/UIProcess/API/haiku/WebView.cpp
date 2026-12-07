@@ -601,7 +601,7 @@ void BWebView::LoadURL(const char* urlString, bool aquireFocus)
 
     {
         BAutolock lock(fStateLock);
-        fRequestedURL = url.string().utf8().data();
+        fRequestedURL = makeUTF8CString(url.string()).legacyCStringPointer();
     }
 
     callOnMainRunLoop([protectedThis = RefPtr { this }, url = url.isolatedCopy()]() mutable {
@@ -648,7 +648,7 @@ void BWebView::StopLoading()
         // reports it as a cancellation, which is not passed on.
         if (wasLoading) {
             BMessage message(LOAD_DOC_COMPLETED);
-            message.AddString("url", page.pageLoadState().url().string().utf8().data());
+            message.AddString("url", makeUTF8CString(page.pageLoadState().url().string()).legacyCStringPointer());
             protectedThis->_Notify(message);
         }
     });
@@ -925,8 +925,8 @@ void BWebView::_UpdateCachedState()
     ASSERT(isMainRunLoop());
     auto& state = fPage->pageLoadState();
     BAutolock lock(fStateLock);
-    fTitle = state.title().utf8().data();
-    fURL = state.url().string().utf8().data();
+    fTitle = makeUTF8CString(state.title()).legacyCStringPointer();
+    fURL = makeUTF8CString(state.url().string()).legacyCStringPointer();
 }
 
 void BWebView::_SendNavigationCapabilities()

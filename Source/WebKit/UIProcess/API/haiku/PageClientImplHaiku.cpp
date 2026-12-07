@@ -191,7 +191,7 @@ void PageClientImpl::toolTipChanged(const String&, const String& newToolTip)
     // The tip belongs to the window thread; never wait for a busy window.
     // shortcut: dropped if the window's port is full, fine for a hover hint.
     BMessage message(kMsgWebViewSetToolTip);
-    message.AddString("text", newToolTip.utf8().data());
+    message.AddString("text", makeUTF8CString(newToolTip).legacyCStringPointer());
     BMessenger(&fWebView).SendMessage(&message, static_cast<BHandler*>(nullptr), 0);
 }
 

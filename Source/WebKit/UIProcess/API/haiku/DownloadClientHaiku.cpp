@@ -93,7 +93,7 @@ BPath findAvailableFilename(const BPath& dir, const BString& suggested)
 // Same check as WebKitLegacy: no MIME type is better than an invalid one.
 BString validMIMEType(const WTF::String& mimeType)
 {
-    BString type(mimeType.utf8().data());
+    BString type(makeUTF8CString(mimeType).legacyCStringPointer());
     BMimeType mime(type);
     BMimeType superType;
     if (type.Length() && mime.IsValid() && mime.GetSupertype(&superType) == B_OK
@@ -123,9 +123,9 @@ void DownloadClientHaiku::decideDestinationWithSuggestedFilename(WebKit::Downloa
     m_download = &download;
     m_downloadID = download.downloadID().toUInt64();
     m_decideDestination = WTF::move(completionHandler);
-    m_url = BString(response.url().string().utf8().data());
+    m_url = BString(makeUTF8CString(response.url().string()).legacyCStringPointer());
     m_mimeType = validMIMEType(response.mimeType());
-    m_filename = suggestedFilename.isEmpty() ? BString("download") : BString(suggestedFilename.utf8().data());
+    m_filename = suggestedFilename.isEmpty() ? BString("download") : BString(makeUTF8CString(suggestedFilename).legacyCStringPointer());
     m_expectedSize = response.expectedContentLength();
 
     // As WebKitLegacy, the application gets the download before its
@@ -227,8 +227,8 @@ void DownloadClientHaiku::didCreateDestination(WebKit::DownloadProxy&, const WTF
 {
     BMessage added(B_WEBKIT_DOWNLOAD_ADDED);
     added.AddString("url", m_url);
-    added.AddString("path", path.utf8().data());
-    added.AddString("filename", BPath(path.utf8().data()).Leaf());
+    added.AddString("path", makeUTF8CString(path).legacyCStringPointer());
+    added.AddString("filename", BPath(makeUTF8CString(path).legacyCStringPointer()).Leaf());
     notify(WTF::move(added));
 
     // TODO: resume-on-restart.
@@ -280,7 +280,7 @@ void DownloadClientHaiku::didFail(WebKit::DownloadProxy&, const WebCore::Resourc
     failed.AddString("path", path().Path());
     failed.AddString("filename", m_filename);
     failed.AddString("url", m_url);
-    failed.AddString("error", error.localizedDescription().utf8().data());
+    failed.AddString("error", makeUTF8CString(error.localizedDescription()).legacyCStringPointer());
     notify(WTF::move(failed));
     finish();
 }

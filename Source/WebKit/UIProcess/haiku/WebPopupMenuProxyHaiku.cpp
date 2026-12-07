@@ -135,7 +135,7 @@ void WebPopupMenuProxyHaiku::showPopupMenu(const WebCore::IntRect& rect, WebCore
             menu->AddSeparatorItem();
             continue;
         }
-        auto* menuItem = new SelectMenuItem(item.m_text.utf8().data(), static_cast<int32_t>(i));
+        auto* menuItem = new SelectMenuItem(makeUTF8CString(item.m_text).legacyCStringPointer(), static_cast<int32_t>(i));
         // Group labels (<optgroup>) are shown but cannot be picked.
         menuItem->SetEnabled(item.m_isEnabled && !item.m_isLabel);
         menuItem->SetMarked(static_cast<int32_t>(i) == selectedIndex);

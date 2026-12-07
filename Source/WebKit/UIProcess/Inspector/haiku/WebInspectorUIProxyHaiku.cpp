@@ -366,7 +366,7 @@ void WebInspectorUIProxy::platformInspectedURLChanged(const String& url)
         return;
     auto title = makeString("Web Inspector "_s, emDash, ' ', url);
     if (m_inspectorHaikuWindow->Lock()) {
-        m_inspectorHaikuWindow->SetTitle(title.utf8().data());
+        m_inspectorHaikuWindow->SetTitle(makeUTF8CString(title).legacyCStringPointer());
         m_inspectorHaikuWindow->Unlock();
     }
 }

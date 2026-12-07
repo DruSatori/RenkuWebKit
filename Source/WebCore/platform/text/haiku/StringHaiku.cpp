@@ -34,7 +34,7 @@ namespace WTF {
 String::operator BString() const
 {
     BString string;
-    string.SetTo(utf8().data());
+    string.SetTo(makeUTF8CString(*this).legacyCStringPointer());
 
     return string;
 }

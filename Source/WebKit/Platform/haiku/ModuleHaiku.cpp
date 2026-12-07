@@ -26,7 +26,7 @@ namespace WebKit {
 
 bool Module::load()
 {
-    m_module = load_add_on(m_path.utf8().data());
+    m_module = load_add_on(makeUTF8CString(m_path).legacyCStringPointer());
     if (!m_module) {
         return false;
     }

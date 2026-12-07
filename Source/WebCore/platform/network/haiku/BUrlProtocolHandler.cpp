@@ -100,7 +100,7 @@ BUrlRequestWrapper::BUrlRequestWrapper(BUrlProtocolHandler* handler, NetworkStor
             }
         }
 
-        httpRequest->SetMethod(request.httpMethod().utf8().data());
+        httpRequest->SetMethod(makeUTF8CString(request.httpMethod()).legacyCStringPointer());
         // Redirections will be handled by this class.
         httpRequest->SetFollowLocation(false);
     } else if (request.httpMethod() != ASCIILiteral::fromLiteralUnsafe("GET")) {
@@ -445,7 +445,7 @@ bool BUrlProtocolHandler::didReceiveAuthenticationChallenge(const ResourceRespon
     if (!d->m_user.isEmpty()) {
         ResourceRequest request = m_resourceRequest;
         ResourceResponse responseCopy = response;
-        request.setCredentials(d->m_user.utf8().data(), d->m_password.utf8().data());
+        request.setCredentials(makeUTF8CString(d->m_user).legacyCStringPointer(), makeUTF8CString(d->m_password).legacyCStringPointer());
         m_request->abort();
         m_resourceHandle->client()->willSendRequestAsync(m_resourceHandle,
                 WTFMove(request), WTFMove(responseCopy), [this] (ResourceRequest&& request) {
